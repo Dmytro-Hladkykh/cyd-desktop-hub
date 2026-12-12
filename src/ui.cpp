@@ -82,7 +82,10 @@ static LiveRow l_rows[2][5];
 static lv_obj_t *l_hdr[2][2];
 
 static lv_obj_t *m_disc, *m_disc_in, *m_art_img, *m_title, *m_artist, *m_bar, *m_pos, *m_dur, *m_play_lbl, *m_overlay, *m_overlay_ip;
-static bool s_mediaPlaying = false;
+static bool s_mediaValid = false, s_mediaPlaying = false;
+static uint16_t s_mediaPosBase = 0, s_mediaDur = 0, s_mediaShownPos = 0;
+static uint32_t s_mediaSyncMs = 0;
+static void fmtMmSs(char *buf, size_t n, uint16_t sec);
 static bool s_artValid = false;
 static lv_img_dsc_t s_artDsc = {
     .header = {.cf = LV_IMG_CF_TRUE_COLOR, .always_zero = 0, .reserved = 0, .w = MEDIA_ART_SIZE, .h = MEDIA_ART_SIZE},
@@ -2530,6 +2533,22 @@ void uiTick() {
         }
     }
     tickMascot();
+
+    if (s_mediaValid && s_mediaPlaying && m_pos && m_bar) {
+        uint32_t elapsed = (millis() - s_mediaSyncMs) / 1000UL;
+        uint32_t cap = s_mediaDur > 0 ? (uint32_t)s_mediaDur : (uint32_t)MAX_MEDIA_SEC;
+        uint16_t curPos = (uint16_t)min((uint32_t)s_mediaPosBase + elapsed, cap);
+        if (curPos != s_mediaShownPos) {
+            s_mediaShownPos = curPos;
+            char b1[12];
+            fmtMmSs(b1, sizeof(b1), curPos);
+            lv_label_set_text(m_pos, b1);
+            if (s_mediaDur > 0) {
+                int pct = constrain((int)((uint32_t)curPos * 100UL / s_mediaDur), 0, 100);
+                lv_bar_set_value(m_bar, pct, LV_ANIM_OFF);
+            }
+        }
+    }
 }
 
 void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline, bool pcViaSerial) {
@@ -2973,6 +2992,17 @@ static void fmtMmSs(char *buf, size_t n, uint16_t sec) {
 }
 
 void uiSetMedia(const MediaData &m, bool pcOnline) {
+    if (!pcOnline || !m.valid) {
+        s_mediaValid = false;
+        s_mediaPlaying = false;
+    } else {
+        s_mediaValid = true;
+        s_mediaPlaying = m.playing;
+        s_mediaPosBase = m.pos;
+        s_mediaDur = m.dur;
+        s_mediaSyncMs = millis();
+        s_mediaShownPos = m.pos;
+    }
     if (s_tileForScreen[SCR_MEDIA] < 0) return;
     if (!pcOnline) {
         lv_obj_clear_flag(m_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -2980,14 +3010,15 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
     }
     lv_obj_add_flag(m_overlay, LV_OBJ_FLAG_HIDDEN);
 
-    s_mediaPlaying = m.valid && m.playing;
     lv_label_set_text(m_play_lbl, s_mediaPlaying ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
 
     if (!m.valid) {
         lv_label_set_text(m_title, T(S_MEDIA_IDLE));
-        lv_label_set_text(m_artist, T(S_MEDIA_IDLE_HINT));
-        lv_label_set_text(m_pos, "0:00");
-        lv_label_set_text(m_dur, "0:00");
+        lv_obj_set_style_text_color(m_title, COL(s_th.subtext0), 0);
+        lv_obj_align(m_title, s_portrait ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, s_portrait ? 0 : 66, s_portrait ? 86 : 18);
+        lv_label_set_text(m_artist, "");
+        lv_label_set_text(m_pos, "--:--");
+        lv_label_set_text(m_dur, "--:--");
         lv_bar_set_value(m_bar, 0, LV_ANIM_OFF);
         lv_obj_set_style_bg_opa(m_disc, LV_OPA_50, 0);
         if (s_artValid) {
@@ -2998,6 +3029,8 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
     }
 
     lv_obj_set_style_bg_opa(m_disc, m.playing ? LV_OPA_COVER : LV_OPA_60, 0);
+    lv_obj_set_style_text_color(m_title, COL(s_th.text), 0);
+    lv_obj_align(m_title, s_portrait ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, s_portrait ? 0 : 66, s_portrait ? 76 : 4);
     lv_label_set_text(m_title, m.title);
     lv_label_set_text(m_artist, m.artist[0] ? m.artist : T(m.playing ? S_MEDIA_PLAYING : S_MEDIA_PAUSED));
 

@@ -54,8 +54,8 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_PC_OFFLINE,       "PC not connected",                                        "ПК не підключено") \
     X(S_PC_OFFLINE_HINT,  "Launch the CYD Desktop Hub app on your PC\nor install it from the web panel", \
                           "Запустіть CYD Desktop Hub на ПК\nабо встановіть через веб-панель") \
-    X(S_MEDIA_IDLE,       "Nothing playing",                                         "Нічого не грає") \
-    X(S_MEDIA_IDLE_HINT,  "Start Spotify, YouTube Music or any player",              "Увімкніть Spotify, YouTube Music або плеєр") \
+    X(S_MEDIA_IDLE,       "No media",                                                "Тиша") \
+    X(S_MEDIA_IDLE_HINT,  "",                                                        "") \
     X(S_MEDIA_PLAYING,    "PLAYING",                                                 "ГРАЄ") \
     X(S_MEDIA_PAUSED,     "PAUSED",                                                  "ПАУЗА") \
     X(S_CHART_RR_TITLE,   "ACT RR HISTORY",                                          "ГРАФІК RR · АКТ") \
