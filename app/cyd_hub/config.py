@@ -8,7 +8,10 @@ from logging.handlers import RotatingFileHandler
 from .utils import normalize_host
 
 APP_NAME = "CYD Desktop Hub"
-APP_VERSION = "1.0.0"
+try:
+    from ._version import VERSION as APP_VERSION  # written by CI from the release tag
+except ImportError:
+    APP_VERSION = "dev"
 LOG_MAX_BYTES = 512_000
 LOG_BACKUP_COUNT = 2
 CONFIG_FILE_MODE = 0o600
