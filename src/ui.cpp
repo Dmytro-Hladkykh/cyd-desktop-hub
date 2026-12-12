@@ -82,9 +82,9 @@ static LiveRow l_rows[2][5];
 static lv_obj_t *l_hdr[2][2];
 
 static lv_obj_t *m_disc, *m_disc_in, *m_art_img, *m_title, *m_artist, *m_bar, *m_pos, *m_dur, *m_play_lbl, *m_overlay, *m_overlay_ip;
-static bool s_mediaValid = false, s_mediaPlaying = false;
+static bool s_mediaValid = false, s_mediaPlaying = false, s_mediaHoldTarget = false;
 static uint16_t s_mediaPosBase = 0, s_mediaDur = 0, s_mediaShownPos = 0;
-static uint32_t s_mediaSyncMs = 0;
+static uint32_t s_mediaSyncMs = 0, s_mediaPlayHoldUntil = 0;
 static void fmtMmSs(char *buf, size_t n, uint16_t sec);
 static bool s_artValid = false;
 static lv_img_dsc_t s_artDsc = {
@@ -1335,9 +1335,17 @@ static void onMediaCmd(lv_event_t *e) {
     stateLock();
     strlcpy(g_state.pendingCmd, cmd, sizeof(g_state.pendingCmd));
     stateUnlock();
-    if (strcmp(cmd, "play_pause") == 0 && m_play_lbl) {
+    if (strcmp(cmd, "play_pause") == 0 && m_play_lbl && s_mediaValid) {
         s_mediaPlaying = !s_mediaPlaying;
+        s_mediaHoldTarget = s_mediaPlaying;
+        uint32_t hold = millis() + MACRO_SYNC_HOLD_MS;
+        s_mediaPlayHoldUntil = hold ? hold : 1;
+        s_mediaPosBase = s_mediaShownPos;
+        s_mediaSyncMs = millis();
         lv_label_set_text(m_play_lbl, s_mediaPlaying ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+        if (m_disc) lv_obj_set_style_bg_opa(m_disc, s_mediaPlaying ? LV_OPA_COVER : LV_OPA_60, 0);
+    } else if (strcmp(cmd, "next") == 0 || strcmp(cmd, "prev") == 0) {
+        s_mediaPlayHoldUntil = 0;
     }
 }
 
@@ -2995,16 +3003,35 @@ static void fmtMmSs(char *buf, size_t n, uint16_t sec) {
 }
 
 void uiSetMedia(const MediaData &m, bool pcOnline) {
+    uint32_t nowMs = millis();
+    bool effectivePlaying = m.valid && m.playing;
     if (!pcOnline || !m.valid) {
         s_mediaValid = false;
         s_mediaPlaying = false;
+        s_mediaPlayHoldUntil = 0;
     } else {
+        const char *prevTitle = m_title ? lv_label_get_text(m_title) : nullptr;
+        if (s_mediaPlayHoldUntil && ((m.dur != s_mediaDur) || (prevTitle && strcmp(prevTitle, m.title) != 0))) {
+            s_mediaPlayHoldUntil = 0;
+        }
+        bool holding = s_mediaPlayHoldUntil && (int32_t)(s_mediaPlayHoldUntil - nowMs) > 0;
+        if (holding) {
+            if (m.playing == s_mediaHoldTarget) {
+                s_mediaPlayHoldUntil = 0;
+            } else {
+                effectivePlaying = s_mediaHoldTarget;
+            }
+        } else {
+            s_mediaPlayHoldUntil = 0;
+        }
         s_mediaValid = true;
-        s_mediaPlaying = m.playing;
-        s_mediaPosBase = m.pos;
-        s_mediaDur = m.dur;
-        s_mediaSyncMs = millis();
-        s_mediaShownPos = m.pos;
+        s_mediaPlaying = effectivePlaying;
+        if (!holding || m.playing == s_mediaHoldTarget) {
+            s_mediaPosBase = m.pos;
+            s_mediaDur = m.dur;
+            s_mediaSyncMs = nowMs;
+            s_mediaShownPos = m.pos;
+        }
     }
     if (s_tileForScreen[SCR_MEDIA] < 0) return;
     if (!pcOnline) {
@@ -3031,26 +3058,27 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
         return;
     }
 
-    lv_obj_set_style_bg_opa(m_disc, m.playing ? LV_OPA_COVER : LV_OPA_60, 0);
+    lv_obj_set_style_bg_opa(m_disc, effectivePlaying ? LV_OPA_COVER : LV_OPA_60, 0);
     lv_obj_set_style_text_color(m_title, COL(s_th.text), 0);
     lv_obj_align(m_title, s_portrait ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, s_portrait ? 0 : 66, s_portrait ? 76 : 4);
     lv_label_set_text(m_title, m.title);
-    lv_label_set_text(m_artist, m.artist[0] ? m.artist : T(m.playing ? S_MEDIA_PLAYING : S_MEDIA_PAUSED));
+    lv_label_set_text(m_artist, m.artist[0] ? m.artist : T(effectivePlaying ? S_MEDIA_PLAYING : S_MEDIA_PAUSED));
 
     char b1[12], b2[12];
     if (m.dur > 0) {
-        fmtMmSs(b1, sizeof(b1), m.pos);
+        uint16_t dispPos = min(s_mediaShownPos, m.dur);
+        fmtMmSs(b1, sizeof(b1), dispPos);
         fmtMmSs(b2, sizeof(b2), m.dur);
         lv_label_set_text(m_pos, b1);
         lv_label_set_text(m_dur, b2);
-        int pct = constrain((int)((uint32_t)m.pos * 100UL / m.dur), 0, 100);
+        int pct = constrain((int)((uint32_t)dispPos * 100UL / m.dur), 0, 100);
         lv_bar_set_value(m_bar, pct, LV_ANIM_ON);
     } else {
-        if (m.pos > 0) fmtMmSs(b1, sizeof(b1), m.pos);
+        if (s_mediaShownPos > 0) fmtMmSs(b1, sizeof(b1), s_mediaShownPos);
         else strlcpy(b1, "", sizeof(b1));
         lv_label_set_text(m_pos, b1);
-        lv_label_set_text(m_dur, m.playing ? "LIVE" : "--:--");
-        lv_bar_set_value(m_bar, m.playing ? 100 : 0, LV_ANIM_OFF);
+        lv_label_set_text(m_dur, effectivePlaying ? "LIVE" : "--:--");
+        lv_bar_set_value(m_bar, effectivePlaying ? 100 : 0, LV_ANIM_OFF);
     }
 }
 
