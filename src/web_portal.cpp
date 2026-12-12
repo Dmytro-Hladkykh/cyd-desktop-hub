@@ -401,6 +401,7 @@ public:
     void feed(const uint8_t *p, size_t n) {
         for (size_t i = 0; i < n && !_bad; ++i) feedChar((char)p[i]);
     }
+    void operator()(const uint8_t *p, size_t n) { feed(p, n); }  // readRawBody() sink
     void fail() { _bad = true; }
     // True when all input was valid base64 that decoded to exactly `cap` bytes.
     bool complete() const { return !_bad && _quadLen == 0 && _out == _cap; }
@@ -441,7 +442,8 @@ static const uint32_t RAW_BODY_IDLE_MS = 2000;
 // socket timeout. Marking the body consumed makes WebServer skip that loop.
 // Returns the number of bytes read; fewer than Content-Length means the client
 // stopped sending.
-static size_t readRawBody(HTTPRaw &r, B64Stream &dec) {
+template <class Sink>
+static size_t readRawBody(HTTPRaw &r, Sink &&sink) {
     size_t want = (size_t)server.clientContentLength();
     size_t got = 0;
     WiFiClient client = server.client();
@@ -454,7 +456,7 @@ static size_t readRawBody(HTTPRaw &r, B64Stream &dec) {
             if (n > sizeof(r.buf)) n = sizeof(r.buf);
             int rd = client.read(r.buf, n);
             if (rd > 0) {
-                dec.feed(r.buf, (size_t)rd);
+                sink(r.buf, (size_t)rd);
                 got += (size_t)rd;
                 lastData = millis();
                 continue;
