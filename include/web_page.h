@@ -488,6 +488,7 @@ dialog p{margin:0 0 18px;color:var(--sub);font-size:13.5px;line-height:1.5}
       </div>
     </div>
   </section>
+  <div class="banner warn" id="crashBox" style="display:none;align-items:center;gap:10px"><span id="crashTxt" style="flex:1;word-break:break-all"></span><button class="btn btn-ghost btn-sm" id="crashClr" type="button"></button></div>
 
   <nav class="stepper" role="tablist" id="stepper">
     <button type="button" class="step-btn active" role="tab" data-step="0" aria-selected="true">
@@ -921,7 +922,7 @@ en:{
   t_err:"Could not save settings",t_refresh:"Refreshing weather & Valorant…",
   t_tcal:"Follow the targets on the display",t_reboot:"Rebooting into setup mode…",
   t_unpaired:"Computer disconnected",t_lang:"Language updated",
-  offline:"Offline",lasterr:"Valorant: ",up:"Uptime ",d:"d",h:"h",m:"m",
+  offline:"Offline",lasterr:"Valorant: ",crash:"Unexpected restarts: {n}. Last: ",crash_clear:"Clear",drops:"link drops since boot: {n}",up:"Uptime ",d:"d",h:"h",m:"m",
   sub_ready:"Ready",sub_setup:"Set up",sub_pcs:"{n} paired"
 },
 uk:{
@@ -1016,7 +1017,7 @@ uk:{
   t_err:"Не вдалося зберегти",t_refresh:"Оновлюю погоду та Valorant…",
   t_tcal:"Натискайте мішені на екрані пристрою",t_reboot:"Перезавантаження…",
   t_unpaired:"Комп'ютер відключено",t_lang:"Мову змінено",
-  offline:"Немає зв'язку",lasterr:"Valorant: ",up:"Працює ",d:"д",h:"год",m:"хв",
+  offline:"Немає зв'язку",lasterr:"Valorant: ",crash:"Неочікуваних перезапусків: {n}. Останній: ",crash_clear:"Очистити",drops:"обривів з моменту запуску: {n}",up:"Працює ",d:"д",h:"год",m:"хв",
   sub_ready:"Готово",sub_setup:"Налаштувати",sub_pcs:"Підкл.: {n}"
 }};
 
@@ -1329,14 +1330,17 @@ function renderStatus(st){
   $("connDot").className="dot";
   $("hdr").textContent=st.ip;
   $("s_wifi").textContent=rssiLabel(st.rssi);
-  $("s_wifi").title=st.rssi+" dBm";
+  $("s_wifi").title=st.rssi+" dBm"+(st.wifi_drops?" · "+t("drops").replace("{n}",st.wifi_drops)+(st.wifi_reason?" ("+st.wifi_reason+")":""):"");
   $("icoWifi").className="st-ico "+(st.rssi>=-75?"ok":"warn");
   $("s_pc").textContent=st.pc?t("pc_on"):t("pc_off");
   $("icoPc").className="st-ico "+(st.pc?"ok":"");
   const hasVal=$("rname").value.trim()&&$("rtag").value.trim()&&keyMask;
   $("s_val").textContent=hasVal?t("val_on"):t("val_off");
   $("icoVal").className="st-ico "+(hasVal?"ok":"");
-  $("fw").textContent="v"+st.fw;
+  $("fw").textContent="v"+String(st.fw).replace(/^v/,"");
+  const cb=$("crashBox"),cr=st.crash;
+  if(cr&&cr.crashes&&cr.last){const l=cr.last;cb.style.display="flex";$("crashClr").textContent=t("crash_clear");$("crashTxt").textContent=t("crash").replace("{n}",cr.crashes)+[l.exc,l.reason,"v"+String(l.fw).replace(/^v/,""),l.uptime?(l.uptime<60?l.uptime+"s":fmtUp(l.uptime)):"",(l.tasks||[]).join("/"),l.bt].filter(Boolean).join(" · ");}
+  else{cb.style.display="none";}
   $("upTxt").textContent=t("up")+fmtUp(st.uptime);
   const vb=$("valerrBox");
   if(st.val_error){vb.style.display="flex";vb.textContent=t("lasterr")+st.val_error;}
@@ -1550,6 +1554,7 @@ const dlg=$("resetDlg");
 $("wifireset").onclick=()=>dlg.showModal();
 $("dlgCancel").onclick=()=>dlg.close();
 dlg.addEventListener("click",e=>{if(e.target===dlg)dlg.close();});
+$("crashClr").onclick=async()=>{await apiPost("/api/crash-clear").catch(()=>{});$("crashBox").style.display="none";};
 $("dlgConfirm").onclick=async()=>{
   dlg.close();
   await apiPost("/api/wifi-reset").catch(()=>{});

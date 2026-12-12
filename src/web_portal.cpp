@@ -1,4 +1,5 @@
 #include "web_portal.h"
+#include "crash_log.h"
 #include "storage.h"
 #include "web_page.h"
 #include <WiFi.h>
@@ -446,6 +447,40 @@ private:
     char _quad[4];
 };
 
+// handleClient() watchdog. WebServer has two multipart reads that can block the loop
+// task, so UI and HTTP, for good: the file loop waits for each byte with no timeout
+// while the socket is open (_uploadReadByte), and the text-field loop retries
+// readStringUntil() without checking for a disconnect. Any POST with a multipart
+// body reaches them, whatever the route. A periodic timer watches each
+// handleClient() call: after WEB_STALL_US without progress it shuts the client
+// socket down, which ends the file loop; if the call still has not returned
+// WEB_HANG_US later, it records "web_hang" and restarts the board.
+static const int64_t WEB_STALL_US = 10LL * 1000 * 1000;
+static const int64_t WEB_HANG_US = 20LL * 1000 * 1000;
+static esp_timer_handle_t s_webWdt = nullptr;
+static volatile bool s_webBusy = false;
+static volatile bool s_webShut = false;
+static volatile int64_t s_webDeadline = 0;
+
+static void webProgress() { s_webDeadline = esp_timer_get_time() + WEB_STALL_US; }
+
+static void webWdtTick(void *) {
+    if (!s_webBusy) return;
+    int64_t now = esp_timer_get_time();
+    if (now < s_webDeadline) return;
+    if (!s_webShut) {
+        // The loop task is stuck inside handleClient(), so the current client is
+        // not changing under us.
+        s_webShut = true;
+        s_webDeadline = now + WEB_HANG_US;
+        int fd = server.client().fd();
+        Serial.printf("[web] request stalled, closing client (fd %d)\n", fd);
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        return;
+    }
+    crashLogRestart(CrashRestart::WebHang);
+}
+
 static const uint32_t RAW_BODY_IDLE_MS = 2000;
 
 // Reads the request body at RAW_START in min(remaining, buf) pieces, the way
@@ -469,6 +504,7 @@ static size_t readRawBody(HTTPRaw &r, Sink &&sink) {
             int rd = client.read(r.buf, n);
             if (rd > 0) {
                 sink(r.buf, (size_t)rd);
+                webProgress();
                 got += (size_t)rd;
                 lastData = millis();
                 continue;
@@ -778,12 +814,15 @@ static void handleState() {
     st["id"] = boardId();
     st["ip"] = WiFi.localIP().toString();
     st["rssi"] = WiFi.RSSI();
+    st["wifi_drops"] = g_state.wifiDrops;
+    if (g_state.wifiDrops) st["wifi_reason"] = WiFi.disconnectReasonName((wifi_err_reason_t)g_state.wifiLastReason);
     st["uptime"] = millis() / 1000;
     st["heap"] = ESP.getFreeHeap();
     st["pc"] = pcOnline;
     st["ldr"] = ldr;
     st["val_error"] = valErr;
     st["fw"] = FW_VERSION;
+    crashLogToJson(st["crash"].to<JsonObject>());
     st["app_url"] = APP_RELEASES_URL;
     st["install_cmd"] = APP_INSTALL_CMD;
     sendJson(doc);
@@ -1195,51 +1234,9 @@ static bool s_otaStarted = false;
 static size_t s_otaWritten = 0;
 static char s_otaErr[32] = "";
 
-// WebServer reads a multipart upload byte by byte and waits for each byte with no
-// timeout while the socket is open (_uploadReadByte). A client that stops sending
-// mid-upload, or vanishes without closing the connection, blocks the loop task, so
-// UI and HTTP, until TCP gives up, which for a silent peer may be never. This timer
-// shuts the socket down after OTA_STALL_US without progress; the library then sees
-// the disconnect and aborts the upload.
-static const uint64_t OTA_STALL_US = 10ULL * 1000 * 1000;
-static esp_timer_handle_t s_otaStallTimer = nullptr;
-static volatile int s_otaStallFd = -1;
-
-static void otaStallFire(void *) {
-    int fd = s_otaStallFd;
-    s_otaStallFd = -1;
-    if (fd >= 0) shutdown(fd, SHUT_RDWR);
-}
-
-static void otaStallKick() {
-    if (!s_otaStallTimer || s_otaStallFd < 0) return;
-    esp_timer_stop(s_otaStallTimer);
-    esp_timer_start_once(s_otaStallTimer, OTA_STALL_US);
-}
-
-static void otaStallArm(int fd) {
-    if (!s_otaStallTimer) {
-        esp_timer_create_args_t args = {};
-        args.callback = otaStallFire;
-        args.name = "ota_stall";
-        if (esp_timer_create(&args, &s_otaStallTimer) != ESP_OK) return;
-    }
-    s_otaStallFd = fd;
-    otaStallKick();
-}
-
-static void otaStallDisarm() {
-    s_otaStallFd = -1;
-    if (s_otaStallTimer) esp_timer_stop(s_otaStallTimer);
-}
-
 static void handleOtaUpload() {
     HTTPUpload &up = server.upload();
-    // Armed for every upload, rejected ones included: the library reads the whole
-    // file either way.
-    if (up.status == UPLOAD_FILE_START) otaStallArm(server.client().fd());
-    else if (up.status == UPLOAD_FILE_WRITE) otaStallKick();
-    else otaStallDisarm();
+    webProgress();  // every 1436-byte chunk, so a slow but moving upload is never cut
     if (up.status == UPLOAD_FILE_START) {
         s_otaAuthOk = validHostHeader() && server.header("X-CYD-UI") == "1";
         String origin = server.header("Origin");
@@ -1315,7 +1312,6 @@ static void handleOtaUpload() {
 }
 
 static void handleOtaDone() {
-    otaStallDisarm();
     if (!s_otaAuthOk) {
         sendErr(403, s_otaErr[0] ? s_otaErr : "csrf");
         return;
@@ -1351,11 +1347,22 @@ void webBegin() {
         g_state.startTouchCal = true;
         sendOk();
     });
+    server.on("/api/crash-clear", HTTP_POST, [] {
+        if (!sameOriginOk(true)) return;
+        crashLogClear();
+        sendOk();
+    });
     server.on("/favicon.ico", HTTP_GET, [] { server.send(204); });
     server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
     static const char *headers[] = {"X-CYD-Token", "X-CYD-UI", "Origin"};
     server.collectHeaders(headers, 3);
     server.begin();
+    if (!s_webWdt) {
+        esp_timer_create_args_t args = {};
+        args.callback = webWdtTick;
+        args.name = "web_wdt";
+        if (esp_timer_create(&args, &s_webWdt) == ESP_OK) esp_timer_start_periodic(s_webWdt, 1000 * 1000);
+    }
     s_udp.begin(DISCOVERY_PORT);
     s_started = true;
     Serial.printf("[web] http://%s/\n", WiFi.localIP().toString().c_str());
@@ -1363,6 +1370,10 @@ void webBegin() {
 
 void webLoop() {
     if (!s_started) return;
+    s_webShut = false;
+    webProgress();
+    s_webBusy = true;
     server.handleClient();
+    s_webBusy = false;
     discoveryLoop();
 }
