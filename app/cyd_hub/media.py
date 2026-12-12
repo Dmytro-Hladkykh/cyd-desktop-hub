@@ -3,6 +3,7 @@ import datetime
 import io
 import logging
 import threading
+import time
 
 from . import audio
 from .utils import IS_WIN, board_text
@@ -12,6 +13,7 @@ log = logging.getLogger("media")
 KEYEVENTF_KEYUP = 0x0002
 SMTC_STATUS_PLAYING = 4
 WINRT_TICKS_PER_SEC = 10_000_000
+WINRT_EPOCH_DIFF_SEC = 11_644_473_600.0  # seconds between 1601-01-01 and 1970-01-01
 MAX_TITLE_LEN = 46
 MAX_ARTIST_LEN = 34
 MAX_MEDIA_SEC = 36000
@@ -68,15 +70,47 @@ def execute_command(cmd):
         return False
 
 
-def _td_sec(val):
+def _td_sec_float(val):
     if val is None:
-        return 0
+        return 0.0
     if isinstance(val, datetime.timedelta):
-        return max(0, int(val.total_seconds()))
+        return max(0.0, float(val.total_seconds()))
     dur = getattr(val, "duration", None)
     if dur is not None:
-        return max(0, int(dur // WINRT_TICKS_PER_SEC))
-    return 0
+        return max(0.0, float(dur) / WINRT_TICKS_PER_SEC)
+    return 0.0
+
+
+def _dt_utc_ts(val):
+    """Convert WinRT DateTime or Python datetime into a UTC POSIX timestamp (or None)."""
+    if val is None:
+        return None
+    if isinstance(val, datetime.datetime):
+        if val.year < 2000:
+            return None
+        if val.tzinfo is None:
+            val = val.replace(tzinfo=datetime.timezone.utc)
+        return val.timestamp()
+    ut = getattr(val, "universal_time", None)
+    if ut is not None and ut > 0:
+        ts = (float(ut) / WINRT_TICKS_PER_SEC) - WINRT_EPOCH_DIFF_SEC
+        return ts if ts > 946684800.0 else None
+    return None
+
+
+def _timeline_pos_sec(tl, playing, rate=1.0, now_utc=None):
+    """Return accurate playback position in seconds, extrapolating SMTC last_updated_time."""
+    if tl is None:
+        return 0.0
+    pos = _td_sec_float(getattr(tl, "position", None))
+    if playing:
+        upd_ts = _dt_utc_ts(getattr(tl, "last_updated_time", None))
+        if upd_ts is not None:
+            now_ts = time.time() if now_utc is None else now_utc
+            elapsed = now_ts - upd_ts
+            if 0.0 < elapsed < 86400.0:
+                pos += elapsed * rate
+    return max(0.0, pos)
 
 
 def encode_album_art(raw_bytes, size=ART_SIZE):
@@ -145,25 +179,46 @@ async def _read_thumbnail(props):
 class MediaWatcher(threading.Thread):
     """Lightweight Windows SMTC watcher for Spotify, YouTube Music, browsers, VLC, etc."""
 
-    POLL_ACTIVE = 1.5
+    POLL_ACTIVE = 1.0
     POLL_IDLE = 3.0
 
     def __init__(self):
         super().__init__(daemon=True, name="media")
         self._lock = threading.Lock()
         self._enabled = False
-        self.latest = None
+        self._snap = None
         self.art = (None, b"")
         self._art_tries = 0
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
+
+    @property
+    def latest(self):
+        with self._lock:
+            snap = self._snap
+        if not snap:
+            return None
+        pos = snap["pos_f"]
+        dur = snap["dur"]
+        if snap["playing"]:
+            dt = max(0.0, time.monotonic() - snap["at"])
+            pos += dt * snap["rate"]
+        if dur > 0 and pos > dur:
+            pos = float(dur)
+        return {
+            "title": snap["title"],
+            "artist": snap["artist"],
+            "playing": snap["playing"],
+            "pos": min(int(pos), MAX_MEDIA_SEC),
+            "dur": min(dur, MAX_MEDIA_SEC),
+        }
 
     def set_enabled(self, enabled):
         with self._lock:
             changed = self._enabled != bool(enabled)
             self._enabled = bool(enabled)
             if not self._enabled:
-                self.latest = None
+                self._snap = None
                 self.art = (None, b"")
                 self._art_tries = 0
         if changed:
@@ -203,17 +258,21 @@ class MediaWatcher(threading.Thread):
                 self.art = (key, art_bytes)
         pb = session.get_playback_info()
         playing = bool(pb and int(pb.playback_status) == SMTC_STATUS_PLAYING)
+        raw_rate = getattr(pb, "playback_rate", None) if pb else None
+        rate = float(raw_rate) if (raw_rate is not None and 0.1 <= float(raw_rate) <= 4.0) else 1.0
         tl = session.get_timeline_properties()
-        pos = _td_sec(getattr(tl, "position", None)) if tl else 0
-        dur = _td_sec(getattr(tl, "end_time", None)) if tl else 0
-        if dur > 0 and pos > dur:
-            pos = dur
+        dur = int(_td_sec_float(getattr(tl, "end_time", None))) if tl else 0
+        pos_f = _timeline_pos_sec(tl, playing, rate)
+        if dur > 0 and pos_f > dur:
+            pos_f = float(dur)
         return {
             "title": title,
             "artist": artist,
             "playing": playing,
-            "pos": min(pos, MAX_MEDIA_SEC),
+            "pos_f": min(pos_f, float(MAX_MEDIA_SEC)),
             "dur": min(dur, MAX_MEDIA_SEC),
+            "rate": rate,
+            "at": time.monotonic(),
         }
 
     def run(self):
@@ -242,14 +301,16 @@ class MediaWatcher(threading.Thread):
                         mgr = loop.run_until_complete(SMTC.request_async())
                     res = loop.run_until_complete(self._query(mgr))
                     with self._lock:
-                        self.latest = res if self._enabled else None
+                        self._snap = res if self._enabled else None
                 except Exception as exc:
                     log.debug("SMTC poll error: %r", exc)
                     mgr = None
-                    self.latest = None
+                    with self._lock:
+                        self._snap = None
                     self.art = (None, b"")
                     self._art_tries = 0
-                delay = self.POLL_ACTIVE if (self.latest and self.latest.get("playing")) else self.POLL_IDLE
+                with self._lock:
+                    delay = self.POLL_ACTIVE if (self._snap and self._snap.get("playing")) else self.POLL_IDLE
                 if self.wake_event.wait(delay):
                     self.wake_event.clear()
                     self.stop_event.wait(NUDGE_SETTLE_SEC)
