@@ -139,10 +139,13 @@ jobs:
             0xe000 $P/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
             0x10000 $B/firmware.bin
           cp $B/firmware.bin cyd-desktop-hub-${{ matrix.env }}-update.bin
+          cp $B/firmware.elf cyd-desktop-hub-${{ matrix.env }}.elf
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.env }}
-          path: cyd-desktop-hub-${{ matrix.env }}-*.bin
+          path: |
+            cyd-desktop-hub-${{ matrix.env }}-*.bin
+            cyd-desktop-hub-${{ matrix.env }}.elf
 
   release:
     needs: [windows-app, installer-test, firmware]
