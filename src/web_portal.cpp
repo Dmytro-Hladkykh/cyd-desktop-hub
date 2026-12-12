@@ -433,6 +433,45 @@ private:
     char _quad[4];
 };
 
+static const uint32_t RAW_BODY_IDLE_MS = 2000;
+
+// Reads the request body at RAW_START in min(remaining, buf) pieces, the way
+// ESPHome loops over httpd_req_recv(). WebServer's own raw loop asks readBytes()
+// for a full buffer every time, so it stalls on a short last piece until the
+// socket timeout. Marking the body consumed makes WebServer skip that loop.
+// Returns the number of bytes read; fewer than Content-Length means the client
+// stopped sending.
+static size_t readRawBody(HTTPRaw &r, B64Stream &dec) {
+    size_t want = (size_t)server.clientContentLength();
+    size_t got = 0;
+    WiFiClient client = server.client();
+    uint32_t lastData = millis();
+    while (got < want) {
+        int avail = client.available();
+        if (avail > 0) {
+            size_t n = want - got;
+            if (n > (size_t)avail) n = (size_t)avail;
+            if (n > sizeof(r.buf)) n = sizeof(r.buf);
+            int rd = client.read(r.buf, n);
+            if (rd > 0) {
+                dec.feed(r.buf, (size_t)rd);
+                got += (size_t)rd;
+                lastData = millis();
+                continue;
+            }
+        }
+        if (!client.connected() || millis() - lastData > RAW_BODY_IDLE_MS) break;
+        delay(1);
+    }
+    return got;
+}
+
+// Tells WebServer the body has been dealt with (read, or deliberately left unread
+// for a request we are going to reject), so it skips its own read loop.
+static void markRawBodyDone(HTTPRaw &r) {
+    r.totalSize = (size_t)server.clientContentLength();
+}
+
 // /api/media-art receives the body as a raw stream and base64-decodes it chunk by
 // chunk straight into g_state.mediaArt. The default WebServer path buffers the body
 // with realloc() and then copies it into a String (two ~8 KB heap blocks); while
@@ -440,8 +479,6 @@ private:
 // (LoadProhibited in WebServer::_parseRequest).
 // Safe to write g_state.mediaArt here: it is read only by the UI, which runs in
 // this same loop task after handleClient() returns.
-static_assert(MEDIA_ART_B64_LEN % HTTP_RAW_BUFLEN == 0,
-              "HTTP_RAW_BUFLEN must divide MEDIA_ART_B64_LEN (see platformio.ini)");
 class MediaArtHandler : public RequestHandler {
 public:
     bool canHandle(HTTPMethod method, String uri) override {
@@ -455,11 +492,8 @@ public:
             _tooLarge = contentTooLarge(MEDIA_ART_B64_LEN);
             _total = 0;
             _dec.begin(g_state.mediaArt, MEDIA_ART_BYTES);
-            return;
-        }
-        if (r.status == RAW_WRITE) {
-            _total += r.currentSize;
-            if (_authed && !_tooLarge) _dec.feed(r.buf, r.currentSize);
+            if (_authed && !_tooLarge) _total = readRawBody(r, _dec);
+            markRawBodyDone(r);
             return;
         }
         if (r.status == RAW_ABORTED) _dec.fail();
