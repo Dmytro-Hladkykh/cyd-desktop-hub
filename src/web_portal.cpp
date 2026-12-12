@@ -387,37 +387,101 @@ static size_t b64DecodeExact(const char *src, size_t len, uint8_t *dst, size_t c
     return out;
 }
 
-static void handleMediaArt() {
-    if (!requireToken()) return;
-    if (contentTooLarge(MEDIA_ART_B64_LEN)) {
-        sendErr(413, "too_large");
-        return;
+// /api/media-art receives the body as a raw stream and base64-decodes it chunk by
+// chunk straight into g_state.mediaArt. The default WebServer path buffers the body
+// with realloc() and then copies it into a String (two ~8 KB heap blocks); while
+// netTask holds TLS buffers that copy fails and String::move() dereferences NULL
+// (LoadProhibited in WebServer::_parseRequest).
+// Safe to write g_state.mediaArt here: it is read only by the UI, which runs in
+// this same loop task after handleClient() returns.
+static_assert(MEDIA_ART_B64_LEN % HTTP_RAW_BUFLEN == 0,
+              "HTTP_RAW_BUFLEN must divide MEDIA_ART_B64_LEN (see platformio.ini)");
+class MediaArtHandler : public RequestHandler {
+public:
+    bool canHandle(HTTPMethod method, String uri) override {
+        return method == HTTP_POST && uri == "/api/media-art";
     }
-    const String &body = server.arg("plain");
-    size_t n = body.length();
-    if (n == 0) {
+    bool canRaw(String uri) override { return uri == "/api/media-art"; }
+
+    void raw(WebServer &, String, HTTPRaw &r) override {
+        if (r.status == RAW_START) {
+            _authed = tokenSlot() >= 0;
+            _tooLarge = contentTooLarge(MEDIA_ART_B64_LEN);
+            _total = 0;
+            _out = 0;
+            _quadLen = 0;
+            _padded = false;
+            _bad = false;
+            return;
+        }
+        if (r.status == RAW_WRITE) {
+            _total += r.currentSize;
+            if (!_authed || _tooLarge || _bad) return;
+            for (size_t i = 0; i < r.currentSize && !_bad; ++i) feed((char)r.buf[i]);
+            return;
+        }
+        if (r.status == RAW_ABORTED) _bad = true;
+    }
+
+    bool handle(WebServer &, HTTPMethod method, String uri) override {
+        if (!canHandle(method, uri)) return false;
+        if (!_authed) {
+            sendErr(401, "unpaired");
+            return true;
+        }
+        if (_tooLarge) {
+            sendErr(413, "too_large");
+            return true;
+        }
+        if (_total == 0) {
+            stateLock();
+            g_state.mediaArtValid = false;
+            g_state.dirtyMediaArt = true;
+            stateUnlock();
+            sendOk();
+            return true;
+        }
+        bool ok = !_bad && _total == MEDIA_ART_B64_LEN && _quadLen == 0 && _out == MEDIA_ART_BYTES;
         stateLock();
-        g_state.mediaArtValid = false;
+        g_state.mediaArtValid = ok;
         g_state.dirtyMediaArt = true;
         stateUnlock();
+        if (!ok) {
+            sendErr(400, _total != MEDIA_ART_B64_LEN ? "bad_size" : "bad_b64");
+            return true;
+        }
         sendOk();
-        return;
+        return true;
     }
-    if (n != MEDIA_ART_B64_LEN) {
-        sendErr(400, "bad_size");
-        return;
+
+private:
+    void feed(char ch) {
+        if (_padded) {  // nothing may follow '=' padding
+            _bad = true;
+            return;
+        }
+        _quad[_quadLen++] = ch;
+        if (_quadLen < 4) return;
+        _quadLen = 0;
+        size_t room = MEDIA_ART_BYTES - _out;
+        size_t n = b64DecodeExact(_quad, 4, g_state.mediaArt + _out, room < 3 ? room : 3);
+        if (n == 0) {
+            _bad = true;
+            return;
+        }
+        _out += n;
+        _padded = (_quad[3] == '=');
     }
-    stateLock();
-    size_t decoded = b64DecodeExact(body.c_str(), n, g_state.mediaArt, MEDIA_ART_BYTES);
-    g_state.mediaArtValid = (decoded == MEDIA_ART_BYTES);
-    g_state.dirtyMediaArt = true;
-    stateUnlock();
-    if (decoded != MEDIA_ART_BYTES) {
-        sendErr(400, "bad_b64");
-        return;
-    }
-    sendOk();
-}
+
+    bool _authed = false;
+    bool _tooLarge = false;
+    bool _padded = false;
+    bool _bad = false;
+    size_t _total = 0;
+    size_t _out = 0;
+    size_t _quadLen = 0;
+    char _quad[4];
+};
 
 static void handleMacroIcon() {
     if (!sameOriginOk(true)) return;
@@ -1077,7 +1141,7 @@ void webBegin() {
     server.on("/api/refresh", HTTP_POST, handleRefresh);
     server.on("/api/wifi-reset", HTTP_POST, handleWifiReset);
     server.on("/api/pc", HTTP_POST, handlePc);
-    server.on("/api/media-art", HTTP_POST, handleMediaArt);
+    server.addHandler(new MediaArtHandler());
     server.on("/api/macro-icon", HTTP_POST, handleMacroIcon);
     server.on("/api/pair/start", HTTP_POST, handlePairStart);
     server.on("/api/pair", HTTP_POST, handlePair);
