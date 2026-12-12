@@ -20,6 +20,17 @@ static const size_t MAX_SETTINGS_BODY = 3072;
 static const size_t MAX_PAIR_BODY = 512;
 static const size_t MAX_UNPAIR_BODY = 256;
 
+// Body of the current JSON POST, filled by JsonBodyHandler. Requests are handled one
+// at a time in the loop task, so one static buffer serves every route and nothing is
+// allocated per request.
+static const size_t MAX_JSON_BODY = MAX_PC_BODY;
+static_assert(MAX_SETTINGS_BODY <= MAX_JSON_BODY && MAX_PAIR_BODY <= MAX_JSON_BODY &&
+                  MAX_UNPAIR_BODY <= MAX_JSON_BODY,
+              "s_jsonBody must fit every JSON route");
+static char s_jsonBody[MAX_JSON_BODY + 1];
+static size_t s_jsonLen = 0;
+static bool s_jsonShort = false;  // client sent less than Content-Length
+
 static void sendApiHeaders() {
     server.sendHeader("Cache-Control", "no-store");
     server.sendHeader("X-Content-Type-Options", "nosniff");
@@ -306,8 +317,7 @@ static void handlePc() {
         sendErr(413, "too_large");
         return;
     }
-    const String &body = server.arg("plain");
-    if (!pcIngestJson(body.c_str(), body.length(), false)) {
+    if (s_jsonShort || !pcIngestJson(s_jsonBody, s_jsonLen, false)) {
         sendErr(400);
         return;
     }
@@ -634,6 +644,45 @@ private:
     size_t _total = 0;
 };
 
+// JSON POST routes read their body through the raw path into s_jsonBody instead of
+// WebServer's plain-body String copy, which has the same NULL-String crash as
+// media-art had when the heap has no block of that size. The route function still
+// does its own auth and size checks and then parses s_jsonBody.
+class JsonBodyHandler : public RequestHandler {
+public:
+    JsonBodyHandler(const char *uri, size_t maxLen, void (*fn)()) : _uri(uri), _maxLen(maxLen), _fn(fn) {}
+
+    bool canHandle(HTTPMethod method, String uri) override { return method == HTTP_POST && uri == _uri; }
+    bool canRaw(String uri) override { return uri == _uri; }
+
+    void raw(WebServer &, String, HTTPRaw &r) override {
+        if (r.status != RAW_START) return;
+        s_jsonLen = 0;
+        s_jsonShort = false;
+        if (!contentTooLarge(_maxLen)) {
+            // readRawBody stops at Content-Length, which is <= _maxLen <= MAX_JSON_BODY.
+            size_t got = readRawBody(r, [](const uint8_t *p, size_t n) {
+                memcpy(s_jsonBody + s_jsonLen, p, n);
+                s_jsonLen += n;
+            });
+            s_jsonShort = got < (size_t)server.clientContentLength();
+        }
+        s_jsonBody[s_jsonLen] = '\0';
+        markRawBodyDone(r);
+    }
+
+    bool handle(WebServer &, HTTPMethod method, String uri) override {
+        if (!canHandle(method, uri)) return false;
+        _fn();
+        return true;
+    }
+
+private:
+    const char *_uri;
+    size_t _maxLen;
+    void (*_fn)();
+};
+
 static void handleIndex() {
     server.sendHeader("Cache-Control", "no-store");
     server.sendHeader("X-Content-Type-Options", "nosniff");
@@ -764,8 +813,7 @@ static void handleSettings() {
         return;
     }
     JsonDocument doc;
-    const String &body = server.arg("plain");
-    if (body.length() > MAX_SETTINGS_BODY || deserializeJson(doc, body)) {
+    if (s_jsonShort || deserializeJson(doc, (const char *)s_jsonBody, s_jsonLen)) {
         sendErr(400);
         return;
     }
@@ -1025,8 +1073,7 @@ static void handlePair() {
         return;
     }
     JsonDocument req;
-    const String &body = server.arg("plain");
-    if (body.length() > MAX_PAIR_BODY || deserializeJson(req, body)) {
+    if (s_jsonShort || deserializeJson(req, (const char *)s_jsonBody, s_jsonLen)) {
         sendErr(400);
         return;
     }
@@ -1104,13 +1151,12 @@ static void handleUnpair() {
         sendErr(413, "too_large");
         return;
     }
-    const String &body = server.arg("plain");
-    if (body.length() > MAX_UNPAIR_BODY) {
-        sendErr(413, "too_large");
+    if (s_jsonShort) {  // a cut-off body must not fall through to "unpair all"
+        sendErr(400);
         return;
     }
     JsonDocument req;
-    deserializeJson(req, body);
+    deserializeJson(req, (const char *)s_jsonBody, s_jsonLen);
     int slot = req["slot"] | -1;
     stateLock();
     for (int i = 0; i < MAX_PAIRED; ++i)
@@ -1243,16 +1289,16 @@ void webBegin() {
     if (s_started) return;
     server.on("/", HTTP_GET, handleIndex);
     server.on("/api/state", HTTP_GET, handleState);
-    server.on("/api/settings", HTTP_POST, handleSettings);
+    server.addHandler(new JsonBodyHandler("/api/settings", MAX_SETTINGS_BODY, handleSettings));
     server.on("/api/refresh", HTTP_POST, handleRefresh);
     server.on("/api/wifi-reset", HTTP_POST, handleWifiReset);
-    server.on("/api/pc", HTTP_POST, handlePc);
+    server.addHandler(new JsonBodyHandler("/api/pc", MAX_PC_BODY, handlePc));
     server.addHandler(new MediaArtHandler());
     server.addHandler(new MacroIconHandler());
     server.on("/api/pair/start", HTTP_POST, handlePairStart);
-    server.on("/api/pair", HTTP_POST, handlePair);
+    server.addHandler(new JsonBodyHandler("/api/pair", MAX_PAIR_BODY, handlePair));
     server.on("/api/agent-config", HTTP_GET, handleAgentConfig);
-    server.on("/api/unpair", HTTP_POST, handleUnpair);
+    server.addHandler(new JsonBodyHandler("/api/unpair", MAX_UNPAIR_BODY, handleUnpair));
     server.on("/api/ota", HTTP_POST, handleOtaDone, handleOtaUpload);
     server.on("/api/touch-calibrate", HTTP_POST, [] {
         if (!sameOriginOk(true)) return;
