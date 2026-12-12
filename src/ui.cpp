@@ -392,7 +392,7 @@ static uint8_t activeScreen() {
 
 static void goTile(int idx) {
     if (idx < 0 || idx >= s_visCount || idx == activeTile()) return;
-    lv_obj_set_tile_id(tv, idx, 0, LV_ANIM_ON);
+    lv_obj_set_tile_id(tv, idx, 0, LV_ANIM_OFF);
     tabsSync(idx);
 }
 
@@ -1349,9 +1349,8 @@ static lv_obj_t *mkMediaBtn(lv_obj_t *parent, int w, int h, bool primary, const 
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     if (primary) {
         lv_obj_set_style_bg_color(b, COL(s_th.teal), 0);
-        lv_obj_set_style_bg_grad_color(b, COL(s_th.blue), 0);
-        lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_HOR, 0);
-        lv_obj_set_style_bg_opa(b, LV_OPA_80, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(b, COL(s_th.sky), LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(b, 0, 0);
     } else {
         lv_obj_set_style_bg_color(b, COL(s_th.mantle), 0);
         lv_obj_set_style_border_color(b, COL(s_th.surface0), 0);
@@ -1392,9 +1391,10 @@ static void buildMedia(lv_obj_t *tile) {
         lv_obj_set_style_border_width(m_disc, 2, 0);
         lv_obj_set_style_border_color(m_disc, COL(s_th.surface0), 0);
         lv_obj_set_style_bg_opa(m_disc, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(m_disc, COL(s_th.teal), 0);
-        lv_obj_set_style_bg_grad_color(m_disc, COL(s_th.blue), 0);
-        lv_obj_set_style_bg_grad_dir(m_disc, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_color(m_disc, COL(s_th.surface0), 0);
+        lv_obj_set_style_border_width(m_disc, 1, 0);
+        lv_obj_set_style_border_color(m_disc, COL(s_th.teal), 0);
+        lv_obj_set_style_border_opa(m_disc, LV_OPA_40, 0);
         m_disc_in = mkBox(m_disc);
         lv_obj_set_size(m_disc_in, 40, 40);
         lv_obj_center(m_disc_in);
@@ -1453,9 +1453,10 @@ static void buildMedia(lv_obj_t *tile) {
         lv_obj_set_style_radius(m_disc, 12, 0);
         lv_obj_set_style_clip_corner(m_disc, true, 0);
         lv_obj_set_style_bg_opa(m_disc, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(m_disc, COL(s_th.teal), 0);
-        lv_obj_set_style_bg_grad_color(m_disc, COL(s_th.blue), 0);
-        lv_obj_set_style_bg_grad_dir(m_disc, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_color(m_disc, COL(s_th.surface0), 0);
+        lv_obj_set_style_border_width(m_disc, 1, 0);
+        lv_obj_set_style_border_color(m_disc, COL(s_th.teal), 0);
+        lv_obj_set_style_border_opa(m_disc, LV_OPA_40, 0);
         m_disc_in = mkBox(m_disc);
         lv_obj_set_size(m_disc_in, 36, 36);
         lv_obj_center(m_disc_in);
