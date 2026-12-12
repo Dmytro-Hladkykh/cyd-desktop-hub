@@ -57,6 +57,7 @@ static void applyDisplayRotation(uint8_t rot) {
     s_dispDrv.ver_res = port ? SCREEN_W : SCREEN_H;
     lv_disp_t *disp = lv_disp_get_default();
     if (disp) lv_disp_drv_update(disp, &s_dispDrv);
+    lv_indev_reset(nullptr, nullptr);
 }
 
 static void startTouchCalibration(bool firstBoot) {
@@ -99,14 +100,14 @@ static void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
         }
         int x = lx, y = ly;
         if (s_rotation == 1) {
-            x = SCREEN_H - 1 - ly;
-            y = lx;
+            x = ly;
+            y = SCREEN_W - 1 - lx;
         } else if (s_rotation == 2) {
             x = SCREEN_W - 1 - lx;
             y = SCREEN_H - 1 - ly;
         } else if (s_rotation == 3) {
-            x = ly;
-            y = SCREEN_W - 1 - lx;
+            x = SCREEN_H - 1 - ly;
+            y = lx;
         }
         int maxX = isPortraitRot(s_rotation) ? SCREEN_H - 1 : SCREEN_W - 1;
         int maxY = isPortraitRot(s_rotation) ? SCREEN_W - 1 : SCREEN_H - 1;
