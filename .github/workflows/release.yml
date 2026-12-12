@@ -12,12 +12,15 @@ jobs:
   windows-app:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r app/requirements.txt pyinstaller==6.11.1
+      - name: Stamp app version
+        shell: bash
+        run: echo "VERSION = \"${GITHUB_REF_NAME#v}\"" > app/cyd_hub/_version.py
       - name: Sensor smoke test (no driver, no admin)
         working-directory: app
         run: |
@@ -37,7 +40,7 @@ jobs:
           app/main.py
       - name: Rename for release
         run: Copy-Item "dist/CYD Desktop Hub.exe" "dist/CYD-Desktop-Hub.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-app
           path: dist/CYD-Desktop-Hub.exe
@@ -49,8 +52,8 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: windows-app
           path: rel
@@ -117,11 +120,11 @@ jobs:
     env:
       PLATFORMIO_BUILD_FLAGS: -DGITHUB_REPO=\"${{ github.repository }}\" -DFW_VERSION=\"${{ github.ref_name }}\"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: pio-${{ hashFiles('platformio.ini') }}
@@ -140,7 +143,7 @@ jobs:
             0x10000 $B/firmware.bin
           cp $B/firmware.bin cyd-desktop-hub-${{ matrix.env }}-update.bin
           cp $B/firmware.elf cyd-desktop-hub-${{ matrix.env }}.elf
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.env }}
           path: |
@@ -154,8 +157,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
@@ -178,7 +181,7 @@ jobs:
                   json.dump(m, f, indent=2)
           '
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: out/*
           generate_release_notes: true
