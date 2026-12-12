@@ -506,6 +506,10 @@ void setup() {
     lv_indev_drv_register(&s_indevDrv);
 
     uiInit(g_state.settings, isPortraitRot(s_rotation));
+    lv_mem_monitor_t lvMon;
+    lv_mem_monitor(&lvMon);
+    Serial.printf("[boot] lvgl mem %u%% used (free %u, max %u)\n",
+                  (unsigned)lvMon.used_pct, (unsigned)lvMon.free_size, (unsigned)lvMon.free_biggest_size);
     uiSetWeather(g_state.weather, g_state.settings.city);
     uiSetValorant(g_state.val, false, settingsValConfigured(g_state.settings), "...");
     uiSetPc(g_state.pc, false, "...");

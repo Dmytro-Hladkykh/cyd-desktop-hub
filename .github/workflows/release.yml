@@ -115,7 +115,7 @@ jobs:
       matrix:
         env: [cyd2usb, cyd]
     env:
-      PLATFORMIO_BUILD_FLAGS: -DGITHUB_REPO=\"${{ github.repository }}\"
+      PLATFORMIO_BUILD_FLAGS: -DGITHUB_REPO=\"${{ github.repository }}\" -DFW_VERSION=\"${{ github.ref_name }}\"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -2,7 +2,9 @@
 
 #include <Arduino.h>
 
-#define FW_VERSION       "1.0.0"
+#ifndef FW_VERSION
+#define FW_VERSION       "1.0.2"
+#endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
 #define HOSTNAME         "cyd-desktop-hub"
