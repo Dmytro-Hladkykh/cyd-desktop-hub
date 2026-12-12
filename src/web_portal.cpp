@@ -397,27 +397,15 @@ static void handleMediaArt() {
         sendErr(400, "bad_size");
         return;
     }
-    uint8_t *tmp = (uint8_t *)malloc(MEDIA_ART_BYTES);
-    if (!tmp) {
-        sendErr(500, "oom");
-        return;
-    }
-    if (b64DecodeExact(body.c_str(), n, tmp, MEDIA_ART_BYTES) != MEDIA_ART_BYTES) {
-        free(tmp);
+    stateLock();
+    size_t decoded = b64DecodeExact(body.c_str(), n, g_state.mediaArt, MEDIA_ART_BYTES);
+    g_state.mediaArtValid = (decoded == MEDIA_ART_BYTES);
+    g_state.dirtyMediaArt = true;
+    stateUnlock();
+    if (decoded != MEDIA_ART_BYTES) {
         sendErr(400, "bad_b64");
         return;
     }
-    stateLock();
-    if (!g_state.mediaArt) {
-        g_state.mediaArt = tmp;
-        tmp = nullptr;
-    } else {
-        memcpy(g_state.mediaArt, tmp, MEDIA_ART_BYTES);
-    }
-    g_state.mediaArtValid = true;
-    g_state.dirtyMediaArt = true;
-    stateUnlock();
-    if (tmp) free(tmp);
     sendOk();
 }
 

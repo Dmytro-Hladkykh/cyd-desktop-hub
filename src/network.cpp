@@ -119,6 +119,7 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
     }
     http.end();
     client.stop();
+    vTaskDelay(pdMS_TO_TICKS(250));
     return code;
 }
 

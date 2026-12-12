@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION       "1.0.4"
+#define FW_VERSION       "1.0.5"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
@@ -93,7 +93,7 @@
 #define NET_CONNECT_TIMEOUT_MS 10000
 #define NET_MIN_HEAP           44000U
 #define NET_MIN_BLOCK          24000U
-#define NET_TASK_STACK         12288U
+#define NET_TASK_STACK         9216U
 #define TIME_VALID_EPOCH       1700000000L
 
 #define VAL_RECENT_MATCHES     10
@@ -309,7 +309,7 @@ struct AppState {
     volatile bool dirtySettings;
     volatile bool agentConfigDirty;
     bool     mediaArtValid;
-    uint8_t *mediaArt;
+    uint8_t  mediaArt[MEDIA_ART_BYTES];
     uint8_t  macroIconMask;
     uint8_t *macroIcons[MACRO_COUNT];
     uint8_t  macroActiveMask;

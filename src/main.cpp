@@ -197,9 +197,9 @@ static void serialPoll() {
 }
 
 static void onWifiConnected() {
-    static bool s_netTaskStarted = false;
     strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof(s_ip));
-    Serial.printf("[wifi] connected, IP %s, free heap %u\n", s_ip, ESP.getFreeHeap());
+    Serial.printf("[wifi] connected, IP %s, free heap %u (block %u)\n",
+                  s_ip, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     char tz[48];
     stateLock();
     strlcpy(tz, g_state.settings.tz, sizeof(tz));
@@ -208,10 +208,6 @@ static void onWifiConnected() {
     strlcpy(s_appliedTz, tz, sizeof(s_appliedTz));
     if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
     webBegin();
-    if (!s_netTaskStarted) {
-        networkStart();
-        s_netTaskStarted = true;
-    }
     uiShowMainScreen();
     s_netUp = true;
     s_portalActive = false;
@@ -534,6 +530,7 @@ void setup() {
     if (touchCalNeeded()) startTouchCalibration(true);
     lv_timer_handler();
 
+    networkStart();
     setupWifi();
     Serial.printf("[boot] free heap %u, max block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
