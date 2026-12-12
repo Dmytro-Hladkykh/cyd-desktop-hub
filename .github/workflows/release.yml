@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r app/requirements.txt pyinstaller==6.11.1
+      - name: Sensor smoke test (no driver, no admin)
+        working-directory: app
+        run: |
+          python -c "import time; from cyd_hub.winsensors import WindowsSensors; from cyd_hub.telemetry import Telemetry; s = WindowsSensors(); print(s.describe()); t = Telemetry(); [print(s.read(), t.sample()) or time.sleep(1.5) for _ in range(4)]"
+      - name: Build icon
+        run: python app/cyd_hub/icon.py app/icon.ico
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name "CYD Desktop Hub"
+          --icon app/icon.ico
+          --paths app
+          --hidden-import pystray._win32
+          --hidden-import winrt.windows.foundation
+          --hidden-import winrt.windows.media.control
+          --hidden-import winrt.windows.storage.streams
+          app/main.py
+      - name: Rename for release
+        run: Copy-Item "dist/CYD Desktop Hub.exe" "dist/CYD-Desktop-Hub.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: dist/CYD-Desktop-Hub.exe
+
+  installer-test:
+    needs: windows-app
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app
+          path: rel
+      - name: Prepare a local release folder
+        run: |
+          $h = (Get-FileHash rel/CYD-Desktop-Hub.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content rel/SHA256SUMS.txt "$h  CYD-Desktop-Hub.exe" -Encoding ASCII
+          (Get-Content installer/install.ps1 -Raw).Replace("https://github.com/__GITHUB_REPO__/releases/latest/download", "http://127.0.0.1:8765") | Set-Content rel/install.ps1 -Encoding ASCII
+      - name: Parse check (Windows PowerShell 5.1)
+        run: |
+          $errs = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/installer/install.ps1", [ref]$null, [ref]$errs) | Out-Null
+          if ($errs) { $errs; exit 1 }
+          "PowerShell $($PSVersionTable.PSVersion) parsed OK"
+      - name: Install from folder
+        run: |
+          ./installer/install.ps1 -Source "$PWD/rel" -NoLaunch
+          $exe = "$env:LOCALAPPDATA\Programs\CYD Desktop Hub\CYD Desktop Hub.exe"
+          if (-not (Test-Path $exe)) { throw "exe not installed" }
+          if (Get-Item $exe -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw "Mark-of-the-Web still present" }
+          $run = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")."CYD Desktop Hub"
+          if ($run -ne "`"$exe`" --background") { throw "autostart entry wrong: $run" }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\CYD Desktop Hub.lnk")) { throw "no shortcut" }
+          $u = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CYDDesktopHub"
+          if (-not $u.UninstallString) { throw "no uninstall entry" }
+          "install OK"
+      - name: Uninstall via Apps & features command
+        run: |
+          $u = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CYDDesktopHub").UninstallString
+          cmd /c $u
+          Start-Sleep 2
+          if (Test-Path "$env:LOCALAPPDATA\Programs\CYD Desktop Hub") { throw "folder left" }
+          if ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")."CYD Desktop Hub") { throw "autostart left" }
+          if (Test-Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CYDDesktopHub") { throw "uninstall key left" }
+          "uninstall OK"
+      - name: One-command install (irm | iex) from a local web server
+        run: |
+          $srv = Start-Process python -ArgumentList "-m","http.server","8765","--directory","rel" -PassThru -WindowStyle Hidden
+          Start-Sleep 2
+          try {
+            powershell -NoProfile -Command "irm http://127.0.0.1:8765/install.ps1 | iex"
+            if (-not (Test-Path "$env:LOCALAPPDATA\Programs\CYD Desktop Hub\CYD Desktop Hub.exe")) { throw "irm|iex install failed" }
+            Get-Process "CYD Desktop Hub" -ErrorAction SilentlyContinue | Stop-Process -Force
+            ./installer/install.ps1 -Uninstall
+            "irm|iex OK"
+          } finally { Stop-Process $srv -Force }
+      - name: Tampered download is rejected
+        run: |
+          New-Item bad -ItemType Directory | Out-Null
+          Copy-Item rel/SHA256SUMS.txt bad/
+          [IO.File]::WriteAllBytes("$PWD/bad/CYD-Desktop-Hub.exe", [byte[]](1..64))
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./installer/install.ps1 -Source "$PWD/bad" -NoLaunch
+          $code = $LASTEXITCODE
+          $LASTEXITCODE = 0
+          if ($code -eq 0) { throw "tampered exe did not fail with non-zero exit code" }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\CYD Desktop Hub\CYD Desktop Hub.exe") { throw "tampered exe was installed" }
+          "tamper check OK"
+
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        env: [cyd2usb, cyd]
+    env:
+      PLATFORMIO_BUILD_FLAGS: -DGITHUB_REPO=\"${{ github.repository }}\"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install platformio==6.1.16
+      - name: Build
+        run: pio run -e ${{ matrix.env }}
+      - name: Merge into a single flashable image
+        run: |
+          B=.pio/build/${{ matrix.env }}
+          P=~/.platformio/packages
+          ~/.platformio/penv/bin/python $P/tool-esptoolpy/esptool.py --chip esp32 merge_bin -o cyd-desktop-hub-${{ matrix.env }}-full.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin \
+            0xe000 $P/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+            0x10000 $B/firmware.bin
+          cp $B/firmware.bin cyd-desktop-hub-${{ matrix.env }}-update.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.env }}
+          path: cyd-desktop-hub-${{ matrix.env }}-*.bin
+
+  release:
+    needs: [windows-app, installer-test, firmware]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Installer, Web Flasher manifests and checksums
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          sed "s#__GITHUB_REPO__#${GITHUB_REPO}#g" installer/install.ps1 > out/install.ps1
+          python3 -c '
+          import json, os
+          tag = os.environ["TAG_NAME"]
+          for env in ("cyd2usb", "cyd"):
+              m = {
+                  "name": f"CYD Desktop Hub ({env})",
+                  "version": tag,
+                  "builds": [{"chipFamily": "ESP32", "parts": [{"path": f"cyd-desktop-hub-{env}-full.bin", "offset": 0}]}],
+              }
+              with open(f"out/manifest-{env}.json", "w") as f:
+                  json.dump(m, f, indent=2)
+          '
+          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true

@@ -1,0 +1,10 @@
+.pio/
+.vscode/
+.DS_Store
+__pycache__/
+*.py[cod]
+dist/
+build/
+*.spec
+app/icon.ico
+

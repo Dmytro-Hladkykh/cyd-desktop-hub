@@ -1,0 +1,1088 @@
+#include "web_portal.h"
+#include "storage.h"
+#include "web_page.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include <WiFiUdp.h>
+#include <Update.h>
+#include <esp_random.h>
+#include <ArduinoJson.h>
+#include <math.h>
+
+static WebServer server(HTTP_PORT);
+static WiFiUDP s_udp;
+static bool s_started = false;
+
+static const char *const CT_JSON = "application/json";
+static const char *const DISCOVERY_MAGIC = "CYDHUB?";
+static const size_t MAX_PC_BODY = 4096;
+static const size_t MAX_SETTINGS_BODY = 3072;
+static const size_t MAX_PAIR_BODY = 512;
+static const size_t MAX_UNPAIR_BODY = 256;
+
+static void sendApiHeaders() {
+    server.sendHeader("Cache-Control", "no-store");
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+}
+
+static void sendOk() {
+    sendApiHeaders();
+    server.send(200, CT_JSON, "{\"ok\":true}");
+}
+
+static void sendErr(int code, const char *err = nullptr) {
+    sendApiHeaders();
+    if (err) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}", err);
+        server.send(code, CT_JSON, buf);
+    } else {
+        server.send(code, CT_JSON, "{\"ok\":false}");
+    }
+}
+
+static bool constTimeEq(const char *a, const char *b, size_t len) {
+    uint8_t diff = 0;
+    for (size_t i = 0; i < len; ++i) diff |= (uint8_t)a[i] ^ (uint8_t)b[i];
+    return diff == 0;
+}
+
+static bool contentTooLarge(size_t maxLen) {
+    int cl = server.clientContentLength();
+    return cl < 0 || (size_t)cl > maxLen;
+}
+
+static bool normalizedHost(String &hostOut) {
+    String host = server.hostHeader();
+    if (!host.length()) return false;
+    int colon = host.lastIndexOf(':');
+    if (colon > 0) {
+        String port = host.substring(colon + 1);
+        if (port == String(HTTP_PORT)) host = host.substring(0, colon);
+        else return false;
+    }
+    if (!host.equalsIgnoreCase(WiFi.localIP().toString()) &&
+        !host.equalsIgnoreCase(HOSTNAME ".local") &&
+        !host.equalsIgnoreCase(HOSTNAME)) {
+        return false;
+    }
+    hostOut = host;
+    return true;
+}
+
+static bool validHostHeader() {
+    String host;
+    return normalizedHost(host);
+}
+
+static bool sameOriginOk(bool requireUiHeader) {
+    String normHost;
+    if (!normalizedHost(normHost)) {
+        sendErr(403, "host");
+        return false;
+    }
+    String origin = server.header("Origin");
+    if (origin.length() > 0) {
+        String rawHost = server.hostHeader();
+        if (!origin.equalsIgnoreCase("http://" + normHost) &&
+            !origin.equalsIgnoreCase("http://" + rawHost)) {
+            sendErr(403, "origin");
+            return false;
+        }
+    }
+    if (requireUiHeader && server.header("X-CYD-UI") != "1") {
+        sendErr(403, "csrf");
+        return false;
+    }
+    return true;
+}
+
+static size_t utf8CharLen(uint8_t lead) {
+    if (lead < 0x80) return 1;
+    if ((lead & 0xE0) == 0xC0) return 2;
+    if ((lead & 0xF0) == 0xE0) return 3;
+    if ((lead & 0xF8) == 0xF0) return 4;
+    return 0;
+}
+
+static void sanitizeText(const char *src, char *dst, size_t cap) {
+    if (!cap) return;
+    size_t j = 0;
+    for (size_t i = 0; src && src[i] && j + 1 < cap; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 0x20 && c != 0x7F) dst[j++] = (char)c;
+    }
+    while (j > 0) {
+        size_t k = j - 1;
+        while (k > 0 && ((unsigned char)dst[k] & 0xC0) == 0x80) --k;
+        size_t need = utf8CharLen((uint8_t)dst[k]);
+        if (need == 0 || (j - k) < need) j = k;
+        else break;
+    }
+    dst[j] = '\0';
+}
+
+static int tokenSlot() {
+    String tok = server.header("X-CYD-Token");
+    if (tok.length() != TOKEN_LEN) return -1;
+    int slot = -1;
+    stateLock();
+    for (int i = 0; i < MAX_PAIRED; ++i) {
+        const char *stored = g_state.settings.paired[i].token;
+        if (stored[0] && strlen(stored) == TOKEN_LEN && constTimeEq(tok.c_str(), stored, TOKEN_LEN)) slot = i;
+    }
+    stateUnlock();
+    return slot;
+}
+
+static bool requireToken() {
+    if (tokenSlot() >= 0) return true;
+    sendErr(401, "unpaired");
+    return false;
+}
+
+static void sendJson(JsonDocument &doc, int code = 200) {
+    String out;
+    serializeJson(doc, out);
+    sendApiHeaders();
+    server.send(code, CT_JSON, out);
+}
+
+static String boardId() {
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    char buf[13];
+    snprintf(buf, sizeof(buf), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return buf;
+}
+
+static bool liveEqual(const LiveData &a, const LiveData &b) {
+    if (a.active != b.active || a.pregame != b.pregame || a.ally != b.ally || a.enemy != b.enemy || a.n != b.n) return false;
+    if (strcmp(a.map, b.map) != 0 || strcmp(a.mode, b.mode) != 0) return false;
+    for (uint8_t i = 0; i < a.n; ++i) {
+        const LivePlayer &x = a.p[i], &y = b.p[i];
+        if (x.tier != y.tier || x.peak != y.peak || x.ally != y.ally || x.me != y.me) return false;
+        if (fabsf(x.kd - y.kd) > 1e-3f) return false;
+        if (strcmp(x.agent, y.agent) != 0) return false;
+    }
+    return true;
+}
+
+static bool mediaEqual(const MediaData &a, const MediaData &b) {
+    return a.valid == b.valid && a.playing == b.playing && a.pos == b.pos && a.dur == b.dur &&
+           strcmp(a.title, b.title) == 0 && strcmp(a.artist, b.artist) == 0;
+}
+
+bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
+    if (!json || len == 0 || len > MAX_PC_BODY) return false;
+    JsonDocument doc;
+    if (deserializeJson(doc, json, len)) return false;
+    if (!doc["cpu"].is<float>() && !doc["ram"].is<float>()) return false;
+
+    stateLock();
+    PcData &p = g_state.pc;
+    float fcpu = doc["cpu"] | 0.0f;
+    float fcpuT = doc["cpu_t"] | 0.0f;
+    float fg = doc["gpu"] | -1.0f;
+    float fgpuT = doc["gpu_t"] | 0.0f;
+    float fram = doc["ram"] | 0.0f;
+    float fup = doc["net_up"] | -1.0f;
+    float fdn = doc["net_down"] | -1.0f;
+    p.cpu = isfinite(fcpu) ? constrain(fcpu, 0.0f, 100.0f) : 0.0f;
+    p.cpuT = isfinite(fcpuT) ? constrain(fcpuT, 0.0f, 150.0f) : 0.0f;
+    p.cpuTApprox = doc["cpu_t_approx"] | false;
+    p.gpu = (!isfinite(fg) || fg < 0.0f) ? -1.0f : constrain(fg, 0.0f, 100.0f);
+    p.gpuT = isfinite(fgpuT) ? constrain(fgpuT, 0.0f, 150.0f) : 0.0f;
+    p.ram = isfinite(fram) ? constrain(fram, 0.0f, 100.0f) : 0.0f;
+    sanitizeText(doc["ram_gb"] | "", p.ramGb, sizeof(p.ramGb));
+    p.netUp = (isfinite(fup) && fup >= 0.0f) ? min(fup, 10000000.0f) : -1.0f;
+    p.netDown = (isfinite(fdn) && fdn >= 0.0f) ? min(fdn, 10000000.0f) : -1.0f;
+    p.lastRxMs = millis();
+    if (p.lastRxMs == 0) p.lastRxMs = 1;
+    p.viaSerial = viaSerial;
+    p.gameValorant = strcasecmp(doc["game"] | "", "valorant") == 0;
+    if (doc["audio_muted"].is<bool>()) { p.audioMuted = doc["audio_muted"].as<bool>(); p.hasAudioState = true; }
+    if (doc["mic_muted"].is<bool>()) { p.micMuted = doc["mic_muted"].as<bool>(); p.hasMicState = true; }
+
+    LiveData lv;
+    memset(&lv, 0, sizeof(lv));
+    JsonObject jl = doc["live"];
+    if (!jl.isNull()) {
+        const char *st = jl["state"] | "";
+        lv.active = true;
+        lv.pregame = strcmp(st, "PREGAME") == 0;
+        sanitizeText(jl["map"] | "", lv.map, sizeof(lv.map));
+        sanitizeText(jl["mode"] | "", lv.mode, sizeof(lv.mode));
+        lv.ally = constrain(jl["ally"] | 0, 0, 99);
+        lv.enemy = constrain(jl["enemy"] | 0, 0, 99);
+        for (JsonObject jp : jl["players"].as<JsonArray>()) {
+            if (lv.n >= MAX_LIVE_PLAYERS) break;
+            LivePlayer &pl = lv.p[lv.n++];
+            sanitizeText(jp["a"] | "", pl.agent, sizeof(pl.agent));
+            float fkd = jp["k"] | -1.0f;
+            pl.kd = isfinite(fkd) ? constrain(fkd, -2.0f, 99.9f) : -1.0f;
+            pl.tier = constrain(jp["r"] | 0, 0, MAX_VAL_TIER);
+            pl.peak = constrain(jp["p"] | 0, 0, MAX_VAL_TIER);
+            pl.ally = (jp["t"] | 0) == 0;
+            pl.me = (jp["me"] | 0) != 0;
+        }
+    }
+    if (!liveEqual(lv, g_state.live)) {
+        g_state.live = lv;
+        g_state.dirtyLive = true;
+    }
+
+    MediaData md;
+    memset(&md, 0, sizeof(md));
+    JsonObject jm = doc["media"];
+    if (!jm.isNull()) {
+        const char *ttl = jm["title"] | "";
+        if (ttl[0]) {
+            md.valid = true;
+            md.playing = jm["playing"] | false;
+            sanitizeText(ttl, md.title, sizeof(md.title));
+            sanitizeText(jm["artist"] | "", md.artist, sizeof(md.artist));
+            md.pos = (uint16_t)constrain(jm["pos"] | 0, 0, MAX_MEDIA_SEC);
+            md.dur = (uint16_t)constrain(jm["dur"] | 0, 0, MAX_MEDIA_SEC);
+        }
+    }
+    if (!mediaEqual(md, g_state.media)) {
+        bool wasValid = g_state.media.valid;
+        g_state.media = md;
+        g_state.dirtyMedia = true;
+        if (wasValid && !md.valid && g_state.mediaArtValid) {
+            g_state.mediaArtValid = false;
+            g_state.dirtyMediaArt = true;
+        }
+    }
+
+    static uint32_t s_lastTempHistMs = 0;
+    uint32_t nowMs = millis();
+    if (!s_lastTempHistMs || nowMs - s_lastTempHistMs >= TEMP_HIST_INTERVAL_MS) {
+        s_lastTempHistMs = nowMs;
+        TempHistory &th = g_state.tempHist;
+        th.cpu[th.head] = (uint8_t)constrain((int)lroundf(p.cpuT), 0, 120);
+        th.gpu[th.head] = (uint8_t)constrain((int)lroundf(p.gpuT), 0, 120);
+        th.head = (th.head + 1) % TEMP_HIST_LEN;
+        if (th.count < TEMP_HIST_LEN) th.count++;
+    }
+
+    uint8_t newMask = g_state.macroActiveMask;
+    for (int i = 0; i < MACRO_COUNT; ++i) {
+        const MacroSlot &ms = g_state.settings.macros[i];
+        if (!ms.toggle) continue;
+        uint8_t bit = (uint8_t)(1U << i);
+        if (strcmp(ms.action, "media:mute") == 0 && p.hasAudioState) {
+            if (p.audioMuted) newMask |= bit; else newMask &= (uint8_t)~bit;
+        } else if (strcmp(ms.action, "sys:mic_mute") == 0 && p.hasMicState) {
+            if (p.micMuted) newMask |= bit; else newMask &= (uint8_t)~bit;
+        } else if (strcmp(ms.action, "media:play_pause") == 0) {
+            if (md.valid && md.playing) newMask |= bit; else newMask &= (uint8_t)~bit;
+        }
+    }
+    if (newMask != g_state.macroActiveMask) {
+        g_state.macroActiveMask = newMask;
+        g_state.dirtyMacroState = true;
+    }
+
+    g_state.dirtyPc = true;
+    stateUnlock();
+    return true;
+}
+
+static void handlePc() {
+    if (!requireToken()) return;
+    if (contentTooLarge(MAX_PC_BODY)) {
+        sendErr(413, "too_large");
+        return;
+    }
+    const String &body = server.arg("plain");
+    if (!pcIngestJson(body.c_str(), body.length(), false)) {
+        sendErr(400);
+        return;
+    }
+    char cmd[16] = "";
+    bool syncCfg = false;
+    stateLock();
+    if (g_state.pendingCmd[0]) {
+        strlcpy(cmd, g_state.pendingCmd, sizeof(cmd));
+        g_state.pendingCmd[0] = '\0';
+    }
+    if (g_state.agentConfigDirty) {
+        syncCfg = true;
+        g_state.agentConfigDirty = false;
+    }
+    stateUnlock();
+    if (cmd[0] || syncCfg) {
+        JsonDocument resp;
+        resp["ok"] = true;
+        if (cmd[0]) resp["cmd"] = cmd;
+        if (syncCfg) resp["sync"] = true;
+        sendJson(resp);
+    } else {
+        sendOk();
+    }
+}
+
+static bool parseHexColor(const char *s, uint32_t &out) {
+    if (!s) return false;
+    if (*s == '#') ++s;
+    if (strlen(s) != 6) return false;
+    uint32_t v = 0;
+    for (int i = 0; i < 6; ++i) {
+        char c = s[i];
+        uint8_t d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+        else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+static int b64Val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
+    if (c >= '0' && c <= '9') return 52 + (c - '0');
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static size_t b64DecodeExact(const char *src, size_t len, uint8_t *dst, size_t cap) {
+    if (len == 0 || (len & 3) != 0) return 0;
+    size_t out = 0;
+    for (size_t i = 0; i < len; i += 4) {
+        int a = b64Val(src[i]), b = b64Val(src[i + 1]);
+        bool p2 = (src[i + 2] == '='), p3 = (src[i + 3] == '=');
+        int c = p2 ? 0 : b64Val(src[i + 2]);
+        int d = p3 ? 0 : b64Val(src[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0) return 0;
+        if (p2 && !p3) return 0;
+        if ((p2 || p3) && i + 4 != len) return 0;
+        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
+        if (out >= cap) return 0;
+        dst[out++] = (uint8_t)((v >> 16) & 0xFF);
+        if (!p2) {
+            if (out >= cap) return 0;
+            dst[out++] = (uint8_t)((v >> 8) & 0xFF);
+        }
+        if (!p3) {
+            if (out >= cap) return 0;
+            dst[out++] = (uint8_t)(v & 0xFF);
+        }
+    }
+    return out;
+}
+
+static void handleMediaArt() {
+    if (!requireToken()) return;
+    if (contentTooLarge(MEDIA_ART_B64_LEN)) {
+        sendErr(413, "too_large");
+        return;
+    }
+    const String &body = server.arg("plain");
+    size_t n = body.length();
+    if (n == 0) {
+        stateLock();
+        g_state.mediaArtValid = false;
+        g_state.dirtyMediaArt = true;
+        stateUnlock();
+        sendOk();
+        return;
+    }
+    if (n != MEDIA_ART_B64_LEN) {
+        sendErr(400, "bad_size");
+        return;
+    }
+    static uint8_t s_artScratch[MEDIA_ART_BYTES];
+    if (b64DecodeExact(body.c_str(), n, s_artScratch, MEDIA_ART_BYTES) != MEDIA_ART_BYTES) {
+        sendErr(400, "bad_b64");
+        return;
+    }
+    stateLock();
+    memcpy(g_state.mediaArt, s_artScratch, MEDIA_ART_BYTES);
+    g_state.mediaArtValid = true;
+    g_state.dirtyMediaArt = true;
+    stateUnlock();
+    sendOk();
+}
+
+static void handleMacroIcon() {
+    if (!sameOriginOk(true)) return;
+    if (!server.hasArg("slot")) { sendErr(400, "bad_slot"); return; }
+    int slot = server.arg("slot").toInt();
+    if (slot < 0 || slot >= MACRO_COUNT) { sendErr(400, "bad_slot"); return; }
+    if (contentTooLarge(MACRO_ICON_B64_LEN)) { sendErr(413, "too_large"); return; }
+
+    const String &body = server.arg("plain");
+    size_t n = body.length();
+    if (n == 0) {
+        storageSaveMacroIcon((uint8_t)slot, nullptr);
+        stateLock();
+        g_state.macroIconMask &= (uint8_t)~(1U << slot);
+        g_state.dirtyMacroIcons = true;
+        stateUnlock();
+        sendOk();
+        return;
+    }
+    if (n != MACRO_ICON_B64_LEN) { sendErr(400, "bad_size"); return; }
+    static uint8_t s_iconScratch[MACRO_ICON_BYTES];
+    if (b64DecodeExact(body.c_str(), n, s_iconScratch, MACRO_ICON_BYTES) != MACRO_ICON_BYTES) {
+        sendErr(400, "bad_b64");
+        return;
+    }
+    if (!storageSaveMacroIcon((uint8_t)slot, s_iconScratch)) {
+        sendErr(500, "flash");
+        return;
+    }
+    stateLock();
+    memcpy(g_state.macroIcons[slot], s_iconScratch, MACRO_ICON_BYTES);
+    g_state.macroIconMask |= (uint8_t)(1U << slot);
+    g_state.dirtyMacroIcons = true;
+    stateUnlock();
+    sendOk();
+}
+
+static void handleIndex() {
+    server.sendHeader("Cache-Control", "no-store");
+    server.sendHeader("X-Content-Type-Options", "nosniff");
+    server.sendHeader("X-Frame-Options", "DENY");
+    server.sendHeader("Referrer-Policy", "no-referrer");
+    server.sendHeader(
+        "Content-Security-Policy",
+        "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'");
+    server.send_P(200, "text/html; charset=utf-8", WEB_INDEX_HTML, sizeof(WEB_INDEX_HTML) - 1);
+}
+
+static void handleState() {
+    if (!validHostHeader()) {
+        sendErr(403, "host");
+        return;
+    }
+    UserSettings s;
+    bool pcOnline;
+    char valErr[48];
+    int ldr;
+    uint8_t iconMask;
+    stateLock();
+    s = g_state.settings;
+    pcOnline = g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS;
+    strlcpy(valErr, g_state.val.error, sizeof(valErr));
+    ldr = g_state.ldrRaw;
+    iconMask = g_state.macroIconMask;
+    stateUnlock();
+
+    JsonDocument doc;
+    JsonObject js = doc["settings"].to<JsonObject>();
+    js["city"] = s.city;
+    js["lat"] = serialized(String(s.lat, 4));
+    js["lon"] = serialized(String(s.lon, 4));
+    js["tz"] = s.tz;
+    js["region"] = s.region;
+    js["rname"] = s.riotName;
+    js["rtag"] = s.riotTag;
+
+    size_t kl = strlen(s.apiKey);
+    if (kl) {
+        char masked[24];
+        snprintf(masked, sizeof(masked), "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2%s", kl > 4 ? s.apiKey + kl - 4 : "");
+        js["apikey"] = masked;
+    } else {
+        js["apikey"] = "";
+    }
+    js["brightness"] = s.brightness;
+    js["autodim"] = s.autoDim;
+    js["autoswitch"] = s.autoSwitch;
+    js["lang"] = s.lang == 1 ? "uk" : "en";
+    js["enemy_stats"] = s.showEnemyStats;
+    js["rotation"] = s.rotation;
+    js["night_clock"] = s.nightClock;
+    js["night_brightness"] = s.nightBrightness;
+    js["theme"] = s.theme;
+    JsonArray cc = js["custom_colors"].to<JsonArray>();
+    for (int i = 0; i < CUSTOM_COLOR_COUNT; ++i) {
+        char hx[8];
+        snprintf(hx, sizeof(hx), "#%06lx", (unsigned long)(s.customColors[i] & 0xFFFFFF));
+        cc.add(hx);
+    }
+    JsonArray scr = js["screens"].to<JsonArray>();
+    for (int i = 0; i < SCREEN_COUNT; ++i) {
+        JsonObject o = scr.add<JsonObject>();
+        uint8_t id = s.screenOrder[i];
+        o["id"] = id;
+        o["on"] = screenEnabled(s, id);
+    }
+    JsonArray tks = js["tickers"].to<JsonArray>();
+    for (int i = 0; i < TICKER_COUNT; ++i) tks.add(s.tickers[i]);
+    JsonArray mcs = js["macros"].to<JsonArray>();
+    for (int i = 0; i < MACRO_COUNT; ++i) {
+        JsonObject o = mcs.add<JsonObject>();
+        o["label"] = s.macros[i].label;
+        o["action"] = s.macros[i].action;
+        o["icon"] = s.macros[i].icon;
+        o["color"] = s.macros[i].color;
+        o["toggle"] = s.macros[i].toggle != 0;
+        o["has_icon"] = (iconMask & (1U << i)) != 0;
+    }
+    JsonArray pcs = doc["paired"].to<JsonArray>();
+    for (int i = 0; i < MAX_PAIRED; ++i) {
+        if (!s.paired[i].token[0]) continue;
+        JsonObject o = pcs.add<JsonObject>();
+        o["slot"] = i;
+        o["name"] = s.paired[i].name;
+    }
+
+    JsonObject st = doc["status"].to<JsonObject>();
+    st["id"] = boardId();
+    st["ip"] = WiFi.localIP().toString();
+    st["rssi"] = WiFi.RSSI();
+    st["uptime"] = millis() / 1000;
+    st["heap"] = ESP.getFreeHeap();
+    st["pc"] = pcOnline;
+    st["ldr"] = ldr;
+    st["val_error"] = valErr;
+    st["fw"] = FW_VERSION;
+    st["app_url"] = APP_RELEASES_URL;
+    st["install_cmd"] = APP_INSTALL_CMD;
+    sendJson(doc);
+}
+
+static void copyField(JsonDocument &doc, const char *key, char *dst, size_t cap, bool *changed = nullptr) {
+    if (!doc[key].is<const char *>()) return;
+    char clean[80];
+    sanitizeText(doc[key].as<const char *>(), clean, min(cap, sizeof(clean)));
+    if (strcmp(dst, clean) != 0) {
+        strlcpy(dst, clean, cap);
+        if (changed) *changed = true;
+    }
+}
+
+static bool validMacroAction(const char *a) {
+    if (!a || !a[0]) return true;
+    return strncmp(a, "hotkey:", 7) == 0 ||
+           strncmp(a, "media:", 6) == 0 ||
+           strcmp(a, "sys:mic_mute") == 0 ||
+           strncmp(a, "url:https://", 12) == 0 ||
+           strncmp(a, "url:http://", 11) == 0;
+}
+
+static void handleSettings() {
+    if (!sameOriginOk(true)) return;
+    if (contentTooLarge(MAX_SETTINGS_BODY)) {
+        sendErr(413, "too_large");
+        return;
+    }
+    JsonDocument doc;
+    const String &body = server.arg("plain");
+    if (body.length() > MAX_SETTINGS_BODY || deserializeJson(doc, body)) {
+        sendErr(400);
+        return;
+    }
+
+    bool preview = doc["preview"] | false;
+    bool locChanged = false, valChanged = false;
+
+    uint32_t parsedColors[CUSTOM_COLOR_COUNT];
+    bool hasColors = false;
+    if (doc["custom_colors"].is<JsonArray>()) {
+        JsonArray arr = doc["custom_colors"].as<JsonArray>();
+        if ((int)arr.size() != CUSTOM_COLOR_COUNT) { sendErr(400, "bad_colors"); return; }
+        for (int i = 0; i < CUSTOM_COLOR_COUNT; ++i) {
+            if (!arr[i].is<const char *>() || !parseHexColor(arr[i].as<const char *>(), parsedColors[i])) {
+                sendErr(400, "bad_colors");
+                return;
+            }
+        }
+        hasColors = true;
+    }
+
+    uint8_t parsedOrd[SCREEN_COUNT];
+    uint8_t parsedMask = 0;
+    bool hasScreens = false;
+    bool hasTickers = false, hasMacros = false;
+    char parsedTickers[TICKER_COUNT][12];
+    MacroSlot parsedMacros[MACRO_COUNT];
+    bool hasLat = false, hasLon = false, hasRegion = false, hasApiKey = false;
+    float parsedLat = 0.0f, parsedLon = 0.0f;
+    const char *parsedRegion = nullptr;
+    String parsedKey;
+
+    if (!preview) {
+        if (doc["screens"].is<JsonArray>()) {
+            JsonArray arr = doc["screens"].as<JsonArray>();
+            if ((int)arr.size() != SCREEN_COUNT) { sendErr(400, "bad_screens"); return; }
+            for (int i = 0; i < SCREEN_COUNT; ++i) {
+                int id = arr[i]["id"] | -1;
+                bool on = arr[i]["on"] | false;
+                if (id < 0 || id >= SCREEN_COUNT) { sendErr(400, "bad_screens"); return; }
+                parsedOrd[i] = (uint8_t)id;
+                if (on) parsedMask |= (uint8_t)(1U << id);
+            }
+            if (!screenOrderValid(parsedOrd) || parsedMask == 0) { sendErr(400, "bad_screens"); return; }
+            hasScreens = true;
+        }
+        if (doc["lat"].is<float>()) {
+            parsedLat = doc["lat"].as<float>();
+            if (!isfinite(parsedLat) || parsedLat < -90.0f || parsedLat > 90.0f) { sendErr(400, "bad_coords"); return; }
+            hasLat = true;
+        }
+        if (doc["lon"].is<float>()) {
+            parsedLon = doc["lon"].as<float>();
+            if (!isfinite(parsedLon) || parsedLon < -180.0f || parsedLon > 180.0f) { sendErr(400, "bad_coords"); return; }
+            hasLon = true;
+        }
+        if (doc["region"].is<const char *>()) {
+            parsedRegion = doc["region"].as<const char *>();
+            if (!validRegion(parsedRegion)) { sendErr(400, "bad_region"); return; }
+            hasRegion = true;
+        }
+        if (doc["apikey"].is<const char *>()) {
+            parsedKey = doc["apikey"].as<const char *>();
+            parsedKey.trim();
+            bool ok = parsedKey.length() > 0 && parsedKey.length() < sizeof(g_state.settings.apiKey);
+            for (size_t i = 0; ok && i < parsedKey.length(); ++i)
+                ok = isalnum((unsigned char)parsedKey[i]) || parsedKey[i] == '-' || parsedKey[i] == '_';
+            if (!ok) { sendErr(400, "bad_apikey"); return; }
+            hasApiKey = true;
+        }
+        if (doc["tickers"].is<JsonArray>()) {
+            JsonArray arr = doc["tickers"].as<JsonArray>();
+            if ((int)arr.size() != TICKER_COUNT) { sendErr(400, "bad_tickers"); return; }
+            for (int i = 0; i < TICKER_COUNT; ++i) {
+                if (!arr[i].is<const char *>() || !validTickerId(arr[i].as<const char *>())) {
+                    sendErr(400, "bad_tickers");
+                    return;
+                }
+                strlcpy(parsedTickers[i], arr[i].as<const char *>(), sizeof(parsedTickers[i]));
+            }
+            hasTickers = true;
+        }
+        if (doc["macros"].is<JsonArray>()) {
+            JsonArray arr = doc["macros"].as<JsonArray>();
+            if ((int)arr.size() != MACRO_COUNT) { sendErr(400, "bad_macros"); return; }
+            memset(parsedMacros, 0, sizeof(parsedMacros));
+            for (int i = 0; i < MACRO_COUNT; ++i) {
+                sanitizeText(arr[i]["label"] | "", parsedMacros[i].label, sizeof(parsedMacros[i].label));
+                sanitizeText(arr[i]["action"] | "", parsedMacros[i].action, sizeof(parsedMacros[i].action));
+                if (!validMacroAction(parsedMacros[i].action)) { sendErr(400, "bad_macros"); return; }
+                parsedMacros[i].icon = (uint8_t)constrain(arr[i]["icon"] | 0, 0, MACRO_ICON_COUNT - 1);
+                parsedMacros[i].color = (uint8_t)constrain(arr[i]["color"] | (i % MACRO_COLOR_COUNT), 0, MACRO_COLOR_COUNT - 1);
+                parsedMacros[i].toggle = (arr[i]["toggle"] | false) ? 1 : 0;
+            }
+            hasMacros = true;
+        }
+    }
+
+    stateLock();
+    UserSettings &s = g_state.settings;
+    if (doc["brightness"].is<int>()) s.brightness = constrain(doc["brightness"].as<int>(), BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+    if (doc["night_brightness"].is<int>())
+        s.nightBrightness = constrain(doc["night_brightness"].as<int>(), NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
+    if (doc["theme"].is<int>()) s.theme = (uint8_t)constrain(doc["theme"].as<int>(), 0, THEME_COUNT - 1);
+    if (hasColors) memcpy(s.customColors, parsedColors, sizeof(parsedColors));
+    if (!preview) {
+        copyField(doc, "city", s.city, sizeof(s.city), &locChanged);
+        if (hasLat && fabsf(parsedLat - s.lat) > 1e-5f) { s.lat = parsedLat; locChanged = true; }
+        if (hasLon && fabsf(parsedLon - s.lon) > 1e-5f) { s.lon = parsedLon; locChanged = true; }
+        copyField(doc, "tz", s.tz, sizeof(s.tz));
+        if (hasRegion && strcmp(s.region, parsedRegion) != 0) {
+            strlcpy(s.region, parsedRegion, sizeof(s.region));
+            valChanged = true;
+        }
+        copyField(doc, "rname", s.riotName, sizeof(s.riotName), &valChanged);
+        copyField(doc, "rtag", s.riotTag, sizeof(s.riotTag), &valChanged);
+        if (hasApiKey && parsedKey != s.apiKey) {
+            strlcpy(s.apiKey, parsedKey.c_str(), sizeof(s.apiKey));
+            valChanged = true;
+        }
+        if (doc["autodim"].is<bool>()) s.autoDim = doc["autodim"];
+        if (doc["autoswitch"].is<bool>()) s.autoSwitch = doc["autoswitch"];
+        if (doc["lang"].is<const char *>()) {
+            uint8_t nl = strcmp(doc["lang"].as<const char *>(), "uk") == 0 ? 1 : 0;
+            if (nl != s.lang) { s.lang = nl; g_state.agentConfigDirty = true; }
+        }
+        if (doc["enemy_stats"].is<bool>()) {
+            bool ne = doc["enemy_stats"];
+            if (ne != s.showEnemyStats) { s.showEnemyStats = ne; g_state.agentConfigDirty = true; }
+            g_state.dirtyLive = true;
+        }
+        if (hasScreens) {
+            uint8_t oldMask = s.screenMask;
+            bool liveWasOn = screenEnabled(s, SCR_LIVE);
+            bool valWasOn = screenEnabled(s, SCR_VALORANT);
+            bool wxWasOn = screenEnabled(s, SCR_WEATHER);
+            bool tkWasOn = screenEnabled(s, SCR_TICKER);
+            memcpy(s.screenOrder, parsedOrd, sizeof(parsedOrd));
+            s.screenMask = parsedMask;
+            if (oldMask != s.screenMask) g_state.agentConfigDirty = true;
+            bool liveNowOn = screenEnabled(s, SCR_LIVE);
+            if (liveWasOn != liveNowOn && !liveNowOn) {
+                memset(&g_state.live, 0, sizeof(g_state.live));
+                g_state.dirtyLive = true;
+            }
+            if (!valWasOn && screenEnabled(s, SCR_VALORANT)) g_state.forceValorant = true;
+            if (!wxWasOn && screenEnabled(s, SCR_WEATHER)) g_state.forceWeather = true;
+            if (!tkWasOn && screenEnabled(s, SCR_TICKER)) g_state.forceTickers = true;
+        }
+        if (hasTickers) {
+            bool tkDiff = false;
+            for (int i = 0; i < TICKER_COUNT; ++i) {
+                if (strcmp(s.tickers[i], parsedTickers[i]) != 0) {
+                    strlcpy(s.tickers[i], parsedTickers[i], sizeof(s.tickers[i]));
+                    memset(&g_state.tickers.items[i], 0, sizeof(TickerItem));
+                    strlcpy(g_state.tickers.items[i].id, parsedTickers[i], sizeof(g_state.tickers.items[i].id));
+                    tkDiff = true;
+                }
+            }
+            if (tkDiff) {
+                g_state.forceTickers = true;
+                g_state.dirtyTickers = true;
+            }
+        }
+        if (hasMacros) {
+            if (memcmp(s.macros, parsedMacros, sizeof(parsedMacros)) != 0) {
+                memcpy(s.macros, parsedMacros, sizeof(parsedMacros));
+                for (int i = 0; i < MACRO_COUNT; ++i)
+                    if (!s.macros[i].toggle) g_state.macroActiveMask &= (uint8_t)~(1U << i);
+                g_state.dirtyMacroState = true;
+                g_state.agentConfigDirty = true;
+            }
+        }
+        if (doc["rotation"].is<int>()) s.rotation = (uint8_t)constrain(doc["rotation"].as<int>(), 0, ROTATION_COUNT - 1);
+        else if (doc["flip180"].is<bool>()) s.rotation = doc["flip180"].as<bool>() ? 2 : 0;
+        if (doc["night_clock"].is<bool>()) s.nightClock = doc["night_clock"];
+        if (locChanged) g_state.forceWeather = true;
+        if (valChanged) {
+            g_state.valGen++;
+            memset(&g_state.val, 0, sizeof(g_state.val));
+            g_state.forceValorant = true;
+            g_state.dirtyValorant = true;
+            g_state.agentConfigDirty = true;
+        }
+    }
+    g_state.dirtySettings = true;
+    UserSettings copy = s;
+    stateUnlock();
+
+    if (!preview) storageSave(copy);
+    sendOk();
+}
+
+static void handleRefresh() {
+    if (!sameOriginOk(true)) return;
+    stateLock();
+    g_state.forceWeather = true;
+    g_state.forceValorant = true;
+    g_state.forceTickers = true;
+    stateUnlock();
+    sendOk();
+}
+
+static void handleWifiReset() {
+    if (!sameOriginOk(true)) return;
+    sendOk();
+    server.client().stop();
+    delay(250);
+    WiFi.disconnect(true, true);
+    delay(250);
+    ESP.restart();
+}
+
+static void handlePairStart() {
+    if (!sameOriginOk(false)) return;
+    uint32_t now = millis();
+    uint32_t ttlSec = PAIR_CODE_TTL_MS / 1000;
+
+    stateLock();
+    bool active = g_state.pairCode[0] && (int32_t)(g_state.pairUntil - now) > 0;
+    if (g_state.pairCooldownUntil && (int32_t)(g_state.pairCooldownUntil - now) > 0) {
+        if (active) {
+            ttlSec = (uint32_t)((g_state.pairUntil - now) / 1000);
+            stateUnlock();
+            JsonDocument doc;
+            doc["ok"] = true;
+            doc["ttl"] = ttlSec;
+            sendJson(doc);
+            return;
+        }
+        stateUnlock();
+        sendErr(429, "cooldown");
+        return;
+    }
+    char code[PAIR_CODE_LEN + 1];
+    snprintf(code, sizeof(code), "%04u", (unsigned)(esp_random() % 10000));
+    strlcpy(g_state.pairCode, code, sizeof(g_state.pairCode));
+    g_state.pairIssuedAt = now;
+    g_state.pairUntil = now + PAIR_CODE_TTL_MS;
+    if (g_state.pairUntil == 0) g_state.pairUntil = 1;
+    g_state.pairCooldownUntil = now + PAIR_COOLDOWN_MS;
+    if (g_state.pairCooldownUntil == 0) g_state.pairCooldownUntil = 1;
+    g_state.pairTries = 0;
+    g_state.dirtyPair = true;
+    stateUnlock();
+
+    JsonDocument doc;
+    doc["ok"] = true;
+    doc["ttl"] = ttlSec;
+    sendJson(doc);
+}
+
+static void handlePair() {
+    if (!sameOriginOk(false)) return;
+    if (contentTooLarge(MAX_PAIR_BODY)) {
+        sendErr(413, "too_large");
+        return;
+    }
+    JsonDocument req;
+    const String &body = server.arg("plain");
+    if (body.length() > MAX_PAIR_BODY || deserializeJson(req, body)) {
+        sendErr(400);
+        return;
+    }
+    const char *code = req["code"] | "";
+    char name[24];
+    sanitizeText(req["name"] | "PC", name, sizeof(name));
+    if (!name[0]) strlcpy(name, "PC", sizeof(name));
+
+    uint32_t now = millis();
+    stateLock();
+    bool active = g_state.pairCode[0] && (int32_t)(g_state.pairUntil - now) > 0;
+    bool match = active && g_state.pairTries < PAIR_MAX_TRIES && strlen(code) == PAIR_CODE_LEN &&
+                 constTimeEq(code, g_state.pairCode, PAIR_CODE_LEN);
+    if (active && !match && ++g_state.pairTries >= PAIR_MAX_TRIES) {
+        g_state.pairCode[0] = '\0';
+        g_state.pairCooldownUntil = now + PAIR_LOCKOUT_MS;
+        if (g_state.pairCooldownUntil == 0) g_state.pairCooldownUntil = 1;
+        g_state.dirtyPair = true;
+    }
+    if (!match) {
+        stateUnlock();
+        sendErr(403, active ? "wrong_code" : "no_code");
+        return;
+    }
+
+    UserSettings &s = g_state.settings;
+    int slot = -1;
+    for (int i = 0; i < MAX_PAIRED && slot < 0; ++i)
+        if (s.paired[i].token[0] && strcmp(s.paired[i].name, name) == 0) slot = i;
+    for (int i = 0; i < MAX_PAIRED && slot < 0; ++i)
+        if (!s.paired[i].token[0]) slot = i;
+    if (slot < 0) {
+        for (int i = 0; i + 1 < MAX_PAIRED; ++i) s.paired[i] = s.paired[i + 1];
+        slot = MAX_PAIRED - 1;
+    }
+    for (int i = 0; i < TOKEN_LEN; i += 8) snprintf(s.paired[slot].token + i, 9, "%08lx", (unsigned long)esp_random());
+    strlcpy(s.paired[slot].name, name, sizeof(s.paired[slot].name));
+    char token[TOKEN_LEN + 1];
+    strlcpy(token, s.paired[slot].token, sizeof(token));
+    g_state.pairCode[0] = '\0';
+    g_state.pairCooldownUntil = 0;
+    g_state.dirtyPair = true;
+    UserSettings copy = s;
+    stateUnlock();
+    storageSave(copy);
+
+    JsonDocument doc;
+    doc["ok"] = true;
+    doc["token"] = token;
+    doc["id"] = boardId();
+    doc["name"] = HOSTNAME;
+    sendJson(doc);
+}
+
+static void handleAgentConfig() {
+    if (!requireToken()) return;
+    JsonDocument doc;
+    stateLock();
+    doc["henrik_key"] = g_state.settings.apiKey;
+    doc["region"] = g_state.settings.region;
+    doc["enemy_stats"] = g_state.settings.showEnemyStats;
+    doc["live_enabled"] = screenEnabled(g_state.settings, SCR_LIVE);
+    doc["screen_mask"] = g_state.settings.screenMask;
+    doc["lang"] = g_state.settings.lang == 1 ? "uk" : "en";
+    JsonArray mcs = doc["macros"].to<JsonArray>();
+    for (int i = 0; i < MACRO_COUNT; ++i) mcs.add(g_state.settings.macros[i].action);
+    stateUnlock();
+    doc["id"] = boardId();
+    sendJson(doc);
+}
+
+static void handleUnpair() {
+    if (!sameOriginOk(true)) return;
+    if (contentTooLarge(MAX_UNPAIR_BODY)) {
+        sendErr(413, "too_large");
+        return;
+    }
+    const String &body = server.arg("plain");
+    if (body.length() > MAX_UNPAIR_BODY) {
+        sendErr(413, "too_large");
+        return;
+    }
+    JsonDocument req;
+    deserializeJson(req, body);
+    int slot = req["slot"] | -1;
+    stateLock();
+    for (int i = 0; i < MAX_PAIRED; ++i)
+        if (slot < 0 || slot == i) memset(&g_state.settings.paired[i], 0, sizeof(PairedPc));
+    UserSettings copy = g_state.settings;
+    stateUnlock();
+    storageSave(copy);
+    sendOk();
+}
+
+static void discoveryLoop() {
+    int len = s_udp.parsePacket();
+    if (len <= 0) return;
+    char buf[16] = {0};
+    s_udp.read(buf, sizeof(buf) - 1);
+    if (strncmp(buf, DISCOVERY_MAGIC, strlen(DISCOVERY_MAGIC)) != 0) return;
+    JsonDocument doc;
+    doc["cydhub"] = 1;
+    doc["id"] = boardId();
+    doc["name"] = HOSTNAME;
+    doc["ip"] = WiFi.localIP().toString();
+    doc["port"] = HTTP_PORT;
+    doc["fw"] = FW_VERSION;
+    String out;
+    serializeJson(doc, out);
+    s_udp.beginPacket(s_udp.remoteIP(), s_udp.remotePort());
+    s_udp.write((const uint8_t *)out.c_str(), out.length());
+    s_udp.endPacket();
+}
+
+static bool s_otaAuthOk = false;
+static bool s_otaOk = false;
+static bool s_otaStarted = false;
+static size_t s_otaWritten = 0;
+static char s_otaErr[32] = "";
+
+static void handleOtaUpload() {
+    HTTPUpload &up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+        s_otaAuthOk = validHostHeader() && server.header("X-CYD-UI") == "1";
+        String origin = server.header("Origin");
+        if (s_otaAuthOk && origin.length() > 0) {
+            String normHost;
+            s_otaAuthOk = normalizedHost(normHost) &&
+                          (origin.equalsIgnoreCase("http://" + normHost) ||
+                           origin.equalsIgnoreCase("http://" + server.hostHeader()));
+        }
+        s_otaOk = false;
+        s_otaStarted = false;
+        s_otaWritten = 0;
+        s_otaErr[0] = '\0';
+        if (!s_otaAuthOk) {
+            strlcpy(s_otaErr, "csrf", sizeof(s_otaErr));
+            return;
+        }
+        if (!up.filename.endsWith(".bin")) {
+            strlcpy(s_otaErr, "bad_file", sizeof(s_otaErr));
+            return;
+        }
+        g_state.otaBusy = true;
+        g_state.otaPct = 0;
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (!s_otaAuthOk || s_otaErr[0]) return;
+        if (!s_otaStarted) {
+            if (up.currentSize < 1 || up.buf[0] != 0xE9) {
+                strlcpy(s_otaErr, "bad_magic", sizeof(s_otaErr));
+                g_state.otaBusy = false;
+                return;
+            }
+            if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                strlcpy(s_otaErr, "ota_begin", sizeof(s_otaErr));
+                g_state.otaBusy = false;
+                return;
+            }
+            s_otaStarted = true;
+        }
+        if (s_otaWritten + up.currentSize > OTA_MAX_SIZE) {
+            Update.abort();
+            strlcpy(s_otaErr, "too_large", sizeof(s_otaErr));
+            g_state.otaBusy = false;
+            return;
+        }
+        if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+            Update.abort();
+            strlcpy(s_otaErr, "ota_write", sizeof(s_otaErr));
+            g_state.otaBusy = false;
+            return;
+        }
+        s_otaWritten += up.currentSize;
+        int total = server.clientContentLength();
+        if (total > 0) {
+            int pct = (int)((uint64_t)s_otaWritten * 100ULL / (uint64_t)total);
+            g_state.otaPct = (uint8_t)constrain(pct, 0, 99);
+        }
+    } else if (up.status == UPLOAD_FILE_END) {
+        if (s_otaStarted && !s_otaErr[0]) {
+            if (Update.end(true)) {
+                s_otaOk = true;
+                g_state.otaPct = 100;
+            } else {
+                strlcpy(s_otaErr, "ota_end", sizeof(s_otaErr));
+                g_state.otaBusy = false;
+            }
+        }
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+        if (s_otaStarted) Update.abort();
+        s_otaStarted = false;
+        s_otaOk = false;
+        g_state.otaBusy = false;
+    }
+}
+
+static void handleOtaDone() {
+    if (!s_otaAuthOk) {
+        sendErr(403, s_otaErr[0] ? s_otaErr : "csrf");
+        return;
+    }
+    if (!s_otaOk) {
+        g_state.otaBusy = false;
+        sendErr(400, s_otaErr[0] ? s_otaErr : "ota_failed");
+        return;
+    }
+    sendOk();
+    server.client().stop();
+    delay(300);
+    ESP.restart();
+}
+
+void webBegin() {
+    if (s_started) return;
+    server.on("/", HTTP_GET, handleIndex);
+    server.on("/api/state", HTTP_GET, handleState);
+    server.on("/api/settings", HTTP_POST, handleSettings);
+    server.on("/api/refresh", HTTP_POST, handleRefresh);
+    server.on("/api/wifi-reset", HTTP_POST, handleWifiReset);
+    server.on("/api/pc", HTTP_POST, handlePc);
+    server.on("/api/media-art", HTTP_POST, handleMediaArt);
+    server.on("/api/macro-icon", HTTP_POST, handleMacroIcon);
+    server.on("/api/pair/start", HTTP_POST, handlePairStart);
+    server.on("/api/pair", HTTP_POST, handlePair);
+    server.on("/api/agent-config", HTTP_GET, handleAgentConfig);
+    server.on("/api/unpair", HTTP_POST, handleUnpair);
+    server.on("/api/ota", HTTP_POST, handleOtaDone, handleOtaUpload);
+    server.on("/api/touch-calibrate", HTTP_POST, [] {
+        if (!sameOriginOk(true)) return;
+        g_state.startTouchCal = true;
+        sendOk();
+    });
+    server.on("/favicon.ico", HTTP_GET, [] { server.send(204); });
+    server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
+    static const char *headers[] = {"X-CYD-Token", "X-CYD-UI", "Origin"};
+    server.collectHeaders(headers, 3);
+    server.begin();
+    s_udp.begin(DISCOVERY_PORT);
+    s_started = true;
+    Serial.printf("[web] http://%s/\n", WiFi.localIP().toString().c_str());
+}
+
+void webLoop() {
+    if (!s_started) return;
+    server.handleClient();
+    discoveryLoop();
+}
