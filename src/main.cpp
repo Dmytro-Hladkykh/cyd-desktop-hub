@@ -580,7 +580,7 @@ void loop() {
     if (s_portalActive) {
         wm.process();
         if (WiFi.status() == WL_CONNECTED) {
-            wm.stopConfigPortal();
+            if (wm.getConfigPortalActive()) wm.stopConfigPortal();
             onWifiConnected();
         } else if (!wm.getConfigPortalActive()) {
             s_portalActive = false;

@@ -83,8 +83,9 @@ static const char *httpErrText(int code) {
 static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
                         const JsonDocument &filter, bool &jsonOk) {
     jsonOk = false;
-    if (ESP.getMaxAllocHeap() < NET_MIN_HEAP) {
-        Serial.printf("[net] skip %s: low heap (%u)\n", url.c_str(), ESP.getMaxAllocHeap());
+    if (ESP.getFreeHeap() < NET_MIN_HEAP || ESP.getMaxAllocHeap() < NET_MIN_BLOCK) {
+        Serial.printf("[net] skip %s: low heap (%u / block %u)\n",
+                      url.c_str(), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
         return ERR_LOW_HEAP;
     }
     WiFiClientSecure client;

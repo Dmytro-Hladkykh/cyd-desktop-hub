@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION       "1.0.2"
+#define FW_VERSION       "1.0.3"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
@@ -91,7 +91,8 @@
 #define WIFI_PORTAL_TIMEOUT_S  180
 #define NET_HTTP_TIMEOUT_MS    15000
 #define NET_CONNECT_TIMEOUT_MS 10000
-#define NET_MIN_HEAP           36000U
+#define NET_MIN_HEAP           44000U
+#define NET_MIN_BLOCK          24000U
 #define NET_TASK_STACK         12288U
 #define TIME_VALID_EPOCH       1700000000L
 
