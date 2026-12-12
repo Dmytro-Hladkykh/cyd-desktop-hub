@@ -72,6 +72,7 @@ function Install-App {
     }
     Unblock-File -LiteralPath $ExePath
 
+    New-Item -ItemType Directory -Path (Split-Path $Shortcut) -Force | Out-Null
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($Shortcut)
     $lnk.TargetPath = $ExePath
@@ -80,6 +81,7 @@ function Install-App {
     $lnk.Description = $AppName
     $lnk.Save()
 
+    New-Item -Path $RunKey -Force | Out-Null
     New-ItemProperty -Path $RunKey -Name $AppName -Value ('"' + $ExePath + '" --background') -PropertyType String -Force | Out-Null
 
     $qApp = $AppName.Replace("'", "''")
