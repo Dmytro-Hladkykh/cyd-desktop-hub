@@ -387,6 +387,52 @@ static size_t b64DecodeExact(const char *src, size_t len, uint8_t *dst, size_t c
     return out;
 }
 
+// Incremental base64 decoder for request bodies that arrive in raw chunks.
+class B64Stream {
+public:
+    void begin(uint8_t *dst, size_t cap) {
+        _dst = dst;
+        _cap = cap;
+        _out = 0;
+        _quadLen = 0;
+        _padded = false;
+        _bad = (dst == nullptr);
+    }
+    void feed(const uint8_t *p, size_t n) {
+        for (size_t i = 0; i < n && !_bad; ++i) feedChar((char)p[i]);
+    }
+    void fail() { _bad = true; }
+    // True when all input was valid base64 that decoded to exactly `cap` bytes.
+    bool complete() const { return !_bad && _quadLen == 0 && _out == _cap; }
+
+private:
+    void feedChar(char ch) {
+        if (_padded) {  // nothing may follow '=' padding
+            _bad = true;
+            return;
+        }
+        _quad[_quadLen++] = ch;
+        if (_quadLen < 4) return;
+        _quadLen = 0;
+        size_t room = _cap - _out;
+        size_t n = b64DecodeExact(_quad, 4, _dst + _out, room < 3 ? room : 3);
+        if (n == 0) {
+            _bad = true;
+            return;
+        }
+        _out += n;
+        _padded = (_quad[3] == '=');
+    }
+
+    uint8_t *_dst = nullptr;
+    size_t _cap = 0;
+    size_t _out = 0;
+    size_t _quadLen = 0;
+    bool _padded = false;
+    bool _bad = true;
+    char _quad[4];
+};
+
 // /api/media-art receives the body as a raw stream and base64-decodes it chunk by
 // chunk straight into g_state.mediaArt. The default WebServer path buffers the body
 // with realloc() and then copies it into a String (two ~8 KB heap blocks); while
@@ -408,19 +454,15 @@ public:
             _authed = tokenSlot() >= 0;
             _tooLarge = contentTooLarge(MEDIA_ART_B64_LEN);
             _total = 0;
-            _out = 0;
-            _quadLen = 0;
-            _padded = false;
-            _bad = false;
+            _dec.begin(g_state.mediaArt, MEDIA_ART_BYTES);
             return;
         }
         if (r.status == RAW_WRITE) {
             _total += r.currentSize;
-            if (!_authed || _tooLarge || _bad) return;
-            for (size_t i = 0; i < r.currentSize && !_bad; ++i) feed((char)r.buf[i]);
+            if (_authed && !_tooLarge) _dec.feed(r.buf, r.currentSize);
             return;
         }
-        if (r.status == RAW_ABORTED) _bad = true;
+        if (r.status == RAW_ABORTED) _dec.fail();
     }
 
     bool handle(WebServer &, HTTPMethod method, String uri) override {
@@ -441,7 +483,7 @@ public:
             sendOk();
             return true;
         }
-        bool ok = !_bad && _total == MEDIA_ART_B64_LEN && _quadLen == 0 && _out == MEDIA_ART_BYTES;
+        bool ok = _total == MEDIA_ART_B64_LEN && _dec.complete();
         stateLock();
         g_state.mediaArtValid = ok;
         g_state.dirtyMediaArt = true;
@@ -455,32 +497,10 @@ public:
     }
 
 private:
-    void feed(char ch) {
-        if (_padded) {  // nothing may follow '=' padding
-            _bad = true;
-            return;
-        }
-        _quad[_quadLen++] = ch;
-        if (_quadLen < 4) return;
-        _quadLen = 0;
-        size_t room = MEDIA_ART_BYTES - _out;
-        size_t n = b64DecodeExact(_quad, 4, g_state.mediaArt + _out, room < 3 ? room : 3);
-        if (n == 0) {
-            _bad = true;
-            return;
-        }
-        _out += n;
-        _padded = (_quad[3] == '=');
-    }
-
+    B64Stream _dec;
     bool _authed = false;
     bool _tooLarge = false;
-    bool _padded = false;
-    bool _bad = false;
     size_t _total = 0;
-    size_t _out = 0;
-    size_t _quadLen = 0;
-    char _quad[4];
 };
 
 static void handleMacroIcon() {
