@@ -83,12 +83,11 @@ static lv_obj_t *l_hdr[2][2];
 
 static lv_obj_t *m_disc, *m_disc_in, *m_art_img, *m_title, *m_artist, *m_bar, *m_pos, *m_dur, *m_play_lbl, *m_overlay, *m_overlay_ip;
 static bool s_mediaPlaying = false;
-static uint8_t s_artBuf[MEDIA_ART_BYTES];
 static bool s_artValid = false;
 static lv_img_dsc_t s_artDsc = {
     .header = {.cf = LV_IMG_CF_TRUE_COLOR, .always_zero = 0, .reserved = 0, .w = MEDIA_ART_SIZE, .h = MEDIA_ART_SIZE},
     .data_size = MEDIA_ART_BYTES,
-    .data = s_artBuf,
+    .data = nullptr,
 };
 
 static lv_obj_t *s_pairBox;
@@ -101,7 +100,7 @@ static lv_obj_t *d_btns[MACRO_COUNT], *d_icoBg[MACRO_COUNT], *d_ico[MACRO_COUNT]
 static lv_obj_t *d_img[MACRO_COUNT], *d_slash[MACRO_COUNT], *d_dot[MACRO_COUNT], *d_lbl[MACRO_COUNT];
 static lv_obj_t *d_overlay, *d_overlay_ip;
 static MacroSlot s_macrosCache[MACRO_COUNT];
-static uint8_t s_macroIconBuf[MACRO_COUNT][MACRO_ICON_BYTES];
+static const uint8_t *s_macroIconPtrs[MACRO_COUNT] = {nullptr};
 static uint8_t s_macroIconMask = 0;
 static uint8_t s_macroActiveMask = 0;
 static lv_img_dsc_t s_macroIconDsc[MACRO_COUNT];
@@ -1539,7 +1538,7 @@ static void applyMacroVisual(int i) {
     bool slash = active && macroUsesSlash(m);
     uint32_t hiCol = slash ? s_th.red : col;
 
-    bool hasCustom = (s_macroIconMask & (1U << i)) != 0;
+    bool hasCustom = ((s_macroIconMask & (1U << i)) != 0) && (s_macroIconPtrs[i] != nullptr);
     if (hasCustom) {
         s_macroIconDsc[i].header.cf = LV_IMG_CF_TRUE_COLOR;
         s_macroIconDsc[i].header.always_zero = 0;
@@ -1547,7 +1546,7 @@ static void applyMacroVisual(int i) {
         s_macroIconDsc[i].header.w = MACRO_ICON_SIZE;
         s_macroIconDsc[i].header.h = MACRO_ICON_SIZE;
         s_macroIconDsc[i].data_size = MACRO_ICON_BYTES;
-        s_macroIconDsc[i].data = s_macroIconBuf[i];
+        s_macroIconDsc[i].data = s_macroIconPtrs[i];
         lv_img_set_src(d_img[i], &s_macroIconDsc[i]);
         lv_obj_clear_flag(d_img[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(d_ico[i], LV_OBJ_FLAG_HIDDEN);
@@ -3021,7 +3020,7 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
 
 void uiSetMediaArt(const uint8_t *rgb565, bool valid) {
     if (valid && rgb565) {
-        memcpy(s_artBuf, rgb565, MEDIA_ART_BYTES);
+        s_artDsc.data = rgb565;
         s_artValid = true;
     } else {
         s_artValid = false;
@@ -3035,10 +3034,10 @@ void uiSetDeckConfig(const MacroSlot macros[MACRO_COUNT]) {
     for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
 }
 
-void uiSetMacroIcons(const uint8_t icons[MACRO_COUNT][MACRO_ICON_BYTES], uint8_t mask) {
+void uiSetMacroIcons(uint8_t *const icons[MACRO_COUNT], uint8_t mask) {
     s_macroIconMask = mask;
     for (int i = 0; i < MACRO_COUNT; ++i) {
-        if (mask & (1U << i)) memcpy(s_macroIconBuf[i], icons[i], MACRO_ICON_BYTES);
+        s_macroIconPtrs[i] = (mask & (1U << i)) ? icons[i] : nullptr;
     }
     if (s_tileForScreen[SCR_DECK] < 0) return;
     for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);

@@ -196,8 +196,9 @@ static void serialPoll() {
 }
 
 static void onWifiConnected() {
+    static bool s_netTaskStarted = false;
     strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof(s_ip));
-    Serial.printf("[wifi] connected, IP %s\n", s_ip);
+    Serial.printf("[wifi] connected, IP %s, free heap %u\n", s_ip, ESP.getFreeHeap());
     char tz[48];
     stateLock();
     strlcpy(tz, g_state.settings.tz, sizeof(tz));
@@ -206,6 +207,10 @@ static void onWifiConnected() {
     strlcpy(s_appliedTz, tz, sizeof(s_appliedTz));
     if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
     webBegin();
+    if (!s_netTaskStarted) {
+        networkStart();
+        s_netTaskStarted = true;
+    }
     uiShowMainScreen();
     s_netUp = true;
     s_portalActive = false;
@@ -228,13 +233,16 @@ static void setupWifi() {
     WiFi.setAutoReconnect(true);
     WiFi.setSleep(false);
 
+    wm.setDebugOutput(false);
     wm.setConfigPortalBlocking(false);
     wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
-
     wm.setConfigPortalTimeout(wm.getWiFiIsSaved() ? WIFI_PORTAL_TIMEOUT_S : 0);
     wm.setTitle("CYD Desktop Hub");
     wm.setDarkMode(true);
+    wm.setScanDispPerc(true);
     wm.setShowInfoUpdate(false);
+    const char *menu[] = {"wifi", "wifinoscan", "info"};
+    wm.setMenu(menu, 3);
     wm.setAPCallback(onPortalStarted);
 
     if (wm.autoConnect(AP_NAME)) onWifiConnected();
@@ -505,8 +513,12 @@ void setup() {
     for (int i = 0; i < TICKER_COUNT; ++i)
         strlcpy(g_state.tickers.items[i].id, g_state.settings.tickers[i], sizeof(g_state.tickers.items[i].id));
     for (uint8_t i = 0; i < MACRO_COUNT; ++i) {
-        if (storageLoadMacroIcon(i, g_state.macroIcons[i])) {
+        uint8_t *buf = (uint8_t *)malloc(MACRO_ICON_BYTES);
+        if (buf && storageLoadMacroIcon(i, buf)) {
+            g_state.macroIcons[i] = buf;
             g_state.macroIconMask |= (uint8_t)(1U << i);
+        } else if (buf) {
+            free(buf);
         }
     }
     uiSetDeckConfig(g_state.settings.macros);
@@ -518,7 +530,6 @@ void setup() {
     lv_timer_handler();
 
     setupWifi();
-    networkStart();
     Serial.printf("[boot] free heap %u, max block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
 

@@ -14,7 +14,7 @@ void uiSetPc(const PcData &p, bool online, const char *ip);
 void uiSetMedia(const MediaData &m, bool pcOnline);
 void uiSetMediaArt(const uint8_t *rgb565, bool valid);
 void uiSetDeckConfig(const MacroSlot macros[MACRO_COUNT]);
-void uiSetMacroIcons(const uint8_t icons[MACRO_COUNT][MACRO_ICON_BYTES], uint8_t mask);
+void uiSetMacroIcons(uint8_t *const icons[MACRO_COUNT], uint8_t mask);
 void uiSetMacroState(uint8_t activeMask);
 void uiSetTickers(const TickerData &td);
 void uiSetMascotState(bool pcOnline, float cpu, float gpu, bool musicPlaying, const char *track);

@@ -397,16 +397,27 @@ static void handleMediaArt() {
         sendErr(400, "bad_size");
         return;
     }
-    static uint8_t s_artScratch[MEDIA_ART_BYTES];
-    if (b64DecodeExact(body.c_str(), n, s_artScratch, MEDIA_ART_BYTES) != MEDIA_ART_BYTES) {
+    uint8_t *tmp = (uint8_t *)malloc(MEDIA_ART_BYTES);
+    if (!tmp) {
+        sendErr(500, "oom");
+        return;
+    }
+    if (b64DecodeExact(body.c_str(), n, tmp, MEDIA_ART_BYTES) != MEDIA_ART_BYTES) {
+        free(tmp);
         sendErr(400, "bad_b64");
         return;
     }
     stateLock();
-    memcpy(g_state.mediaArt, s_artScratch, MEDIA_ART_BYTES);
+    if (!g_state.mediaArt) {
+        g_state.mediaArt = tmp;
+        tmp = nullptr;
+    } else {
+        memcpy(g_state.mediaArt, tmp, MEDIA_ART_BYTES);
+    }
     g_state.mediaArtValid = true;
     g_state.dirtyMediaArt = true;
     stateUnlock();
+    if (tmp) free(tmp);
     sendOk();
 }
 
@@ -429,20 +440,29 @@ static void handleMacroIcon() {
         return;
     }
     if (n != MACRO_ICON_B64_LEN) { sendErr(400, "bad_size"); return; }
-    static uint8_t s_iconScratch[MACRO_ICON_BYTES];
-    if (b64DecodeExact(body.c_str(), n, s_iconScratch, MACRO_ICON_BYTES) != MACRO_ICON_BYTES) {
+    uint8_t *tmp = (uint8_t *)malloc(MACRO_ICON_BYTES);
+    if (!tmp) { sendErr(500, "oom"); return; }
+    if (b64DecodeExact(body.c_str(), n, tmp, MACRO_ICON_BYTES) != MACRO_ICON_BYTES) {
+        free(tmp);
         sendErr(400, "bad_b64");
         return;
     }
-    if (!storageSaveMacroIcon((uint8_t)slot, s_iconScratch)) {
+    if (!storageSaveMacroIcon((uint8_t)slot, tmp)) {
+        free(tmp);
         sendErr(500, "flash");
         return;
     }
     stateLock();
-    memcpy(g_state.macroIcons[slot], s_iconScratch, MACRO_ICON_BYTES);
+    if (!g_state.macroIcons[slot]) {
+        g_state.macroIcons[slot] = tmp;
+        tmp = nullptr;
+    } else {
+        memcpy(g_state.macroIcons[slot], tmp, MACRO_ICON_BYTES);
+    }
     g_state.macroIconMask |= (uint8_t)(1U << slot);
     g_state.dirtyMacroIcons = true;
     stateUnlock();
+    if (tmp) free(tmp);
     sendOk();
 }
 

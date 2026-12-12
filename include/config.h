@@ -43,7 +43,7 @@
 
 #define SCREEN_W         320
 #define SCREEN_H         240
-#define LV_BUF_LINES     40
+#define LV_BUF_LINES     24
 
 #define TOUCH_CLK       25
 #define TOUCH_MISO      39
@@ -306,9 +306,9 @@ struct AppState {
     volatile bool dirtySettings;
     volatile bool agentConfigDirty;
     bool     mediaArtValid;
-    uint8_t  mediaArt[MEDIA_ART_BYTES];
+    uint8_t *mediaArt;
     uint8_t  macroIconMask;
-    uint8_t  macroIcons[MACRO_COUNT][MACRO_ICON_BYTES];
+    uint8_t *macroIcons[MACRO_COUNT];
     uint8_t  macroActiveMask;
     volatile bool forceWeather;
     volatile bool forceValorant;
