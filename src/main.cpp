@@ -8,6 +8,7 @@
 #include <lvgl.h>
 
 #include "config.h"
+#include "crash_log.h"
 #include "storage.h"
 #include "network.h"
 #include "web_portal.h"
@@ -204,15 +205,49 @@ static void serialPoll() {
     }
 }
 
+// Re-applied after every station start: a mode change resets TX power.
+static void wifiApplyRadio() {
+    WiFi.setSleep(false);
+    WiFi.setTxPower(WIFI_POWER_17dBm);
+}
+
+// Full station restart, as WLED and Tasmota do instead of WiFi.reconnect(), which
+// can be ignored while the driver is still in the middle of its own attempt.
+static void wifiRebegin() {
+    WiFi.disconnect(true);
+    delay(5);
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(HOSTNAME);
+    WiFi.setAutoReconnect(true);
+    wifiApplyRadio();
+    WiFi.begin();
+}
+
+// Logs why the link went down (reason codes tell an AP kick from a lost signal) and
+// counts real drops: the driver retries while down report more disconnects, which
+// are ignored until the link has been up again.
+static volatile bool s_wifiLinked = false;
+static void onWifiEvent(arduino_event_id_t e, arduino_event_info_t info) {
+    if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+        s_wifiLinked = true;
+        return;
+    }
+    if (e != ARDUINO_EVENT_WIFI_STA_DISCONNECTED || !s_wifiLinked) return;
+    s_wifiLinked = false;
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    g_state.wifiDrops++;
+    g_state.wifiLastReason = r;
+    Serial.printf("[wifi] link lost: reason %u (%s)\n", r, WiFi.disconnectReasonName((wifi_err_reason_t)r));
+}
+
 static void onWifiConnected() {
     freeWifiManager();
     if (WiFi.getMode() != WIFI_STA) {
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
     }
-    WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
-    WiFi.setTxPower(WIFI_POWER_17dBm);
+    wifiApplyRadio();
     strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof(s_ip));
 
     char tz[48];
@@ -244,11 +279,11 @@ static void onPortalStarted(WiFiManager *) {
 }
 
 static void setupWifi() {
+    WiFi.onEvent(onWifiEvent);
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(HOSTNAME);
     WiFi.setAutoReconnect(true);
-    WiFi.setSleep(false);
-    WiFi.setTxPower(WIFI_POWER_17dBm);
+    wifiApplyRadio();
 
     s_wm = new WiFiManager();
     if (!s_wm) {
@@ -478,6 +513,7 @@ void setup() {
     Serial.setRxBufferSize(SERIAL_RX_BUF);
     Serial.begin(SERIAL_BAUD);
     Serial.println("\n[boot] CYD Desktop Hub " FW_VERSION);
+    crashLogBegin();
 
     s_mutex = xSemaphoreCreateMutex();
     memset(&g_state, 0, sizeof(g_state));
@@ -620,18 +656,25 @@ void loop() {
         onWifiConnected();
     } else if (s_netUp) {
         static uint32_t lostSince = 0;
-        static uint32_t lastReconnect = 0;
+        static uint32_t lastBegin = 0;
+        // Per-board stagger (Tasmota) so several boards do not retry in step.
+        static const uint32_t stagger = (uint32_t)(ESP.getEfuseMac() & 0xF) * 1000UL;
+        uint32_t now = millis();
         if (WiFi.status() == WL_CONNECTED) {
+            if (lostSince) {
+                Serial.printf("[wifi] back after %lus, rssi %d\n", (unsigned long)((now - lostSince) / 1000), WiFi.RSSI());
+                wifiApplyRadio();
+            }
             lostSince = 0;
-            lastReconnect = 0;
+            lastBegin = 0;
         } else {
-            uint32_t now = millis();
-            if (!lostSince) {
-                lostSince = now ? now : 1;
-            } else if (now - lostSince >= 15000UL && (!lastReconnect || now - lastReconnect >= 15000UL)) {
-                lastReconnect = now ? now : 1;
-                Serial.println("[wifi] link lost, reconnecting...");
-                WiFi.reconnect();
+            if (!lostSince) lostSince = now ? now : 1;
+            uint32_t down = now - lostSince;
+            if (down >= WIFI_OFFLINE_REBOOT_MS) crashLogRestart(CrashRestart::WifiOffline);
+            if (down >= WIFI_REBEGIN_MS + stagger && (!lastBegin || now - lastBegin >= WIFI_REBEGIN_MS)) {
+                lastBegin = now ? now : 1;
+                Serial.printf("[wifi] still down after %lus, restarting station\n", (unsigned long)(down / 1000));
+                wifiRebegin();
             }
         }
     }

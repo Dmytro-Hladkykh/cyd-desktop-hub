@@ -90,6 +90,12 @@
 #define UI_TICK_MS             200UL
 #define WIFI_CONNECT_TIMEOUT_S 20
 #define WIFI_PORTAL_TIMEOUT_S  180
+// Station reconnect, after ESPHome/WLED/Tasmota: the driver's own auto-reconnect
+// gets WIFI_REBEGIN_MS (plus a per-board stagger of up to 15 s) to bring the link
+// back; then the station is torn down and started again every WIFI_REBEGIN_MS.
+// Offline for WIFI_OFFLINE_REBOOT_MS restarts the board (ESPHome's reboot_timeout).
+#define WIFI_REBEGIN_MS        20000UL
+#define WIFI_OFFLINE_REBOOT_MS (15UL * 60 * 1000)
 #define NET_HTTP_TIMEOUT_MS    15000
 #define NET_CONNECT_TIMEOUT_MS 10000
 #define NET_MIN_HEAP           44000U
@@ -321,6 +327,8 @@ struct AppState {
     volatile bool valorantBusy;
     volatile bool otaBusy;
     volatile uint8_t otaPct;
+    volatile uint16_t wifiDrops;      // link losses since boot (not counting our own)
+    volatile uint8_t wifiLastReason;  // wifi_err_reason_t of the last one
     volatile uint32_t valGen;
     volatile int  ldrRaw;
     volatile bool isDark;
