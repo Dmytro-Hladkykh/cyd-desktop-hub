@@ -1164,7 +1164,7 @@ function imageToRgb565B64(file){
   });
 }
 async function uploadMacroIcon(slot,b64){
-  const r=await fetch("/api/macro-icon?slot="+slot,{method:"POST",headers:{"Content-Type":"text/plain","X-CYD-UI":"1"},body:b64||""});
+  const r=await fetch("/api/macro-icon/"+slot,{method:"POST",headers:{"Content-Type":"text/plain","X-CYD-UI":"1"},body:b64||""});
   if(!r.ok)throw 0;
   curMacros[slot].has_icon=!!b64;
   renderMacros();

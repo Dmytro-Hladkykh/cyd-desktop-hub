@@ -537,50 +537,100 @@ private:
     size_t _total = 0;
 };
 
-static void handleMacroIcon() {
-    if (!sameOriginOk(true)) return;
-    if (!server.hasArg("slot")) { sendErr(400, "bad_slot"); return; }
-    int slot = server.arg("slot").toInt();
-    if (slot < 0 || slot >= MACRO_COUNT) { sendErr(400, "bad_slot"); return; }
-    if (contentTooLarge(MACRO_ICON_B64_LEN)) { sendErr(413, "too_large"); return; }
+// POST /api/macro-icon/<slot>: same streaming approach as media art. The slot is in
+// the path because WebServer does not parse query arguments on the raw-body path.
+class MacroIconHandler : public RequestHandler {
+public:
+    bool canHandle(HTTPMethod method, String uri) override {
+        return method == HTTP_POST && uri.startsWith(PREFIX);
+    }
+    bool canRaw(String uri) override { return uri.startsWith(PREFIX); }
 
-    const String &body = server.arg("plain");
-    size_t n = body.length();
-    if (n == 0) {
-        storageSaveMacroIcon((uint8_t)slot, nullptr);
+    void raw(WebServer &, String uri, HTTPRaw &r) override {
+        if (r.status == RAW_START) {
+            release();
+            _slot = slotFromUri(uri);
+            _originErr = sameOriginError(true);
+            _tooLarge = contentTooLarge(MACRO_ICON_B64_LEN);
+            _total = 0;
+            _oom = false;
+            if (!_originErr && _slot >= 0 && !_tooLarge && server.clientContentLength() > 0) {
+                _buf = (uint8_t *)malloc(MACRO_ICON_BYTES);
+                _oom = (_buf == nullptr);
+            }
+            _dec.begin(_buf, MACRO_ICON_BYTES);
+            if (_buf) _total = readRawBody(r, _dec);
+            markRawBodyDone(r);
+            return;
+        }
+        if (r.status == RAW_ABORTED) {
+            _dec.fail();
+            release();
+        }
+    }
+
+    bool handle(WebServer &, HTTPMethod method, String uri) override {
+        if (!canHandle(method, uri)) return false;
+        reply();
+        release();
+        return true;
+    }
+
+private:
+    static constexpr const char *PREFIX = "/api/macro-icon/";
+
+    static int slotFromUri(const String &uri) {
+        const char *s = uri.c_str() + strlen(PREFIX);
+        if (!*s || strlen(s) > 2) return -1;
+        for (const char *p = s; *p; ++p)
+            if (!isdigit((unsigned char)*p)) return -1;
+        int slot = atoi(s);
+        return slot < MACRO_COUNT ? slot : -1;
+    }
+
+    void reply() {
+        if (_originErr) { sendErr(403, _originErr); return; }
+        if (_slot < 0) { sendErr(400, "bad_slot"); return; }
+        if (_tooLarge) { sendErr(413, "too_large"); return; }
+        if (_oom) { sendErr(500, "oom"); return; }  // before the empty check: _total stays 0
+        if (_total == 0) {
+            storageSaveMacroIcon((uint8_t)_slot, nullptr);
+            stateLock();
+            g_state.macroIconMask &= (uint8_t)~(1U << _slot);
+            g_state.dirtyMacroIcons = true;
+            stateUnlock();
+            sendOk();
+            return;
+        }
+        if (_total != MACRO_ICON_B64_LEN) { sendErr(400, "bad_size"); return; }
+        if (!_dec.complete()) { sendErr(400, "bad_b64"); return; }
+        if (!storageSaveMacroIcon((uint8_t)_slot, _buf)) { sendErr(500, "flash"); return; }
         stateLock();
-        g_state.macroIconMask &= (uint8_t)~(1U << slot);
+        if (!g_state.macroIcons[_slot]) {
+            g_state.macroIcons[_slot] = _buf;  // state takes ownership
+            _buf = nullptr;
+        } else {
+            memcpy(g_state.macroIcons[_slot], _buf, MACRO_ICON_BYTES);
+        }
+        g_state.macroIconMask |= (uint8_t)(1U << _slot);
         g_state.dirtyMacroIcons = true;
         stateUnlock();
         sendOk();
-        return;
     }
-    if (n != MACRO_ICON_B64_LEN) { sendErr(400, "bad_size"); return; }
-    uint8_t *tmp = (uint8_t *)malloc(MACRO_ICON_BYTES);
-    if (!tmp) { sendErr(500, "oom"); return; }
-    if (b64DecodeExact(body.c_str(), n, tmp, MACRO_ICON_BYTES) != MACRO_ICON_BYTES) {
-        free(tmp);
-        sendErr(400, "bad_b64");
-        return;
+
+    void release() {
+        free(_buf);
+        _buf = nullptr;
     }
-    if (!storageSaveMacroIcon((uint8_t)slot, tmp)) {
-        free(tmp);
-        sendErr(500, "flash");
-        return;
-    }
-    stateLock();
-    if (!g_state.macroIcons[slot]) {
-        g_state.macroIcons[slot] = tmp;
-        tmp = nullptr;
-    } else {
-        memcpy(g_state.macroIcons[slot], tmp, MACRO_ICON_BYTES);
-    }
-    g_state.macroIconMask |= (uint8_t)(1U << slot);
-    g_state.dirtyMacroIcons = true;
-    stateUnlock();
-    if (tmp) free(tmp);
-    sendOk();
-}
+
+    B64Stream _dec;
+    uint8_t *_buf = nullptr;
+    const char *_originErr = nullptr;
+    int _slot = -1;
+    bool _tooLarge = false;
+    bool _oom = false;
+    size_t _total = 0;
+};
 
 static void handleIndex() {
     server.sendHeader("Cache-Control", "no-store");
@@ -1196,7 +1246,7 @@ void webBegin() {
     server.on("/api/wifi-reset", HTTP_POST, handleWifiReset);
     server.on("/api/pc", HTTP_POST, handlePc);
     server.addHandler(new MediaArtHandler());
-    server.on("/api/macro-icon", HTTP_POST, handleMacroIcon);
+    server.addHandler(new MacroIconHandler());
     server.on("/api/pair/start", HTTP_POST, handlePairStart);
     server.on("/api/pair", HTTP_POST, handlePair);
     server.on("/api/agent-config", HTTP_GET, handleAgentConfig);
