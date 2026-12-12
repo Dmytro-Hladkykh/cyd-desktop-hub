@@ -75,26 +75,26 @@ static bool validHostHeader() {
     return normalizedHost(host);
 }
 
-static bool sameOriginOk(bool requireUiHeader) {
+// Returns nullptr if the request passes the same-origin checks, else the error code.
+static const char *sameOriginError(bool requireUiHeader) {
     String normHost;
-    if (!normalizedHost(normHost)) {
-        sendErr(403, "host");
-        return false;
-    }
+    if (!normalizedHost(normHost)) return "host";
     String origin = server.header("Origin");
     if (origin.length() > 0) {
         String rawHost = server.hostHeader();
         if (!origin.equalsIgnoreCase("http://" + normHost) &&
             !origin.equalsIgnoreCase("http://" + rawHost)) {
-            sendErr(403, "origin");
-            return false;
+            return "origin";
         }
     }
-    if (requireUiHeader && server.header("X-CYD-UI") != "1") {
-        sendErr(403, "csrf");
-        return false;
-    }
-    return true;
+    if (requireUiHeader && server.header("X-CYD-UI") != "1") return "csrf";
+    return nullptr;
+}
+
+static bool sameOriginOk(bool requireUiHeader) {
+    const char *err = sameOriginError(requireUiHeader);
+    if (err) sendErr(403, err);
+    return !err;
 }
 
 static size_t utf8CharLen(uint8_t lead) {
