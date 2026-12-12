@@ -68,6 +68,7 @@ static void dispFlush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
 
+    tft.dmaWait();
     tft.pushImageDMA(area->x1, area->y1, w, h, (uint16_t *)&px->full);
     lv_disp_flush_ready(drv);
 }
@@ -590,6 +591,13 @@ void loop() {
         }
     } else if (!s_netUp && WiFi.status() == WL_CONNECTED) {
         onWifiConnected();
+    } else if (s_netUp && WiFi.status() != WL_CONNECTED) {
+        static uint32_t lastReconnect = 0;
+        if (millis() - lastReconnect >= 15000UL) {
+            lastReconnect = millis();
+            Serial.println("[wifi] link lost, reconnecting...");
+            WiFi.reconnect();
+        }
     }
 
     webLoop();
