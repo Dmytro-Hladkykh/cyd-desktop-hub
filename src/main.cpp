@@ -82,52 +82,149 @@ static void dispFlush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px)
     lv_disp_flush_ready(drv);
 }
 
-static void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
-    if (touchCalActive()) {
-        data->state = LV_INDEV_STATE_REL;
-        return;
-    }
-    if (ts.tirqTouched() && ts.touched()) {
-        TS_Point p = ts.getPoint();
-        int lx = 0, ly = 0;
-        if (!touchCalMap(p.x, p.y, lx, ly)) {
-            int rx = p.x, ry = p.y;
+// Touch sampling. LVGL reads input only between frames, and while a tile scrolls a
+// full-screen redraw takes 60-100 ms, so a swipe reached LVGL as 2-3 points and the
+// tileview often snapped back. A task samples the panel every TOUCH_SAMPLE_MS into
+// a ring buffer and touchRead() hands LVGL every point (continue_reading). A
+// resistive panel also loses pressure for a sample or two mid-swipe, so a release
+// counts only after TOUCH_RELEASE_MISSES misses in a row, and the first sample of a
+// press (often off while the contact settles) is skipped.
+struct TouchSample {
+    int16_t x, y;
+    bool down;
+};
+static const uint32_t TOUCH_SAMPLE_MS = 10;
+static const int TOUCH_RELEASE_MISSES = 3;
+static const uint16_t TOUCH_RING = 64;
+static TouchSample s_tRing[TOUCH_RING];
+static volatile uint16_t s_tHead = 0, s_tTail = 0;
+static TouchSample s_tLast = {0, 0, false};
+static SemaphoreHandle_t s_tsMutex = nullptr;  // touch SPI: sampler task vs calibration
+
+static void touchMapPoint(int rawX, int rawY, int16_t &ox, int16_t &oy) {
+    int lx = 0, ly = 0;
+    if (!touchCalMap(rawX, rawY, lx, ly)) {
+        int rx = rawX, ry = rawY;
 #if TOUCH_SWAP_XY
-            int t = rx; rx = ry; ry = t;
+        int t = rx; rx = ry; ry = t;
 #endif
-            lx = map(rx, TOUCH_MIN_X, TOUCH_MAX_X, 0, SCREEN_W - 1);
-            ly = map(ry, TOUCH_MIN_Y, TOUCH_MAX_Y, 0, SCREEN_H - 1);
+        lx = map(rx, TOUCH_MIN_X, TOUCH_MAX_X, 0, SCREEN_W - 1);
+        ly = map(ry, TOUCH_MIN_Y, TOUCH_MAX_Y, 0, SCREEN_H - 1);
 #if TOUCH_INVERT_X
-            lx = SCREEN_W - 1 - lx;
+        lx = SCREEN_W - 1 - lx;
 #endif
 #if TOUCH_INVERT_Y
-            ly = SCREEN_H - 1 - ly;
+        ly = SCREEN_H - 1 - ly;
 #endif
-            lx = constrain(lx, 0, SCREEN_W - 1);
-            ly = constrain(ly, 0, SCREEN_H - 1);
-        }
-        int x = lx, y = ly;
-        if (s_rotation == 1) {
-            x = ly;
-            y = SCREEN_W - 1 - lx;
-        } else if (s_rotation == 2) {
-            x = SCREEN_W - 1 - lx;
-            y = SCREEN_H - 1 - ly;
-        } else if (s_rotation == 3) {
-            x = SCREEN_H - 1 - ly;
-            y = lx;
-        }
-        int maxX = isPortraitRot(s_rotation) ? SCREEN_H - 1 : SCREEN_W - 1;
-        int maxY = isPortraitRot(s_rotation) ? SCREEN_W - 1 : SCREEN_H - 1;
-        data->point.x = constrain(x, 0, maxX);
-        data->point.y = constrain(y, 0, maxY);
-        data->state = LV_INDEV_STATE_PR;
-#if TOUCH_DEBUG
-        Serial.printf("[touch] raw %d,%d z=%d -> %d,%d\n", p.x, p.y, p.z, data->point.x, data->point.y);
-#endif
-    } else {
-        data->state = LV_INDEV_STATE_REL;
+        lx = constrain(lx, 0, SCREEN_W - 1);
+        ly = constrain(ly, 0, SCREEN_H - 1);
     }
+    int rot = s_rotation;
+    int x = lx, y = ly;
+    if (rot == 1) {
+        x = ly;
+        y = SCREEN_W - 1 - lx;
+    } else if (rot == 2) {
+        x = SCREEN_W - 1 - lx;
+        y = SCREEN_H - 1 - ly;
+    } else if (rot == 3) {
+        x = SCREEN_H - 1 - ly;
+        y = lx;
+    }
+    int maxX = isPortraitRot(rot) ? SCREEN_H - 1 : SCREEN_W - 1;
+    int maxY = isPortraitRot(rot) ? SCREEN_W - 1 : SCREEN_H - 1;
+    ox = (int16_t)constrain(x, 0, maxX);
+    oy = (int16_t)constrain(y, 0, maxY);
+#if TOUCH_DEBUG
+    Serial.printf("[touch] raw %d,%d -> %d,%d\n", rawX, rawY, ox, oy);
+#endif
+}
+
+static void touchPush(const TouchSample &s) {
+    uint16_t next = (uint16_t)((s_tHead + 1) % TOUCH_RING);
+    if (next == s_tTail) {
+        // LVGL is far behind. Never lose a release: overwrite the newest sample.
+        if (!s.down) s_tRing[(s_tHead + TOUCH_RING - 1) % TOUCH_RING] = s;
+        return;
+    }
+    s_tRing[s_tHead] = s;
+    s_tHead = next;
+}
+
+// Direct XPT2046 read, polled without the pen IRQ. The library stops sampling for
+// the rest of a press once a single reading falls under its interrupt threshold
+// (isrWake) and ignores anything under z=400; a moving finger on this panel dips
+// under both, so a swipe reached LVGL as 2-6 points. Same command sequence and
+// best-two-of-three averaging as the library (rotation 1: raw x/y as measured).
+static const int TOUCH_Z_PRESS = 300;  // pressure that starts a touch
+static const int TOUCH_Z_HOLD = 120;   // pressure that keeps one going
+static const int TOUCH_Z_POS = 200;    // below this the position is too noisy to use
+
+static int16_t touchBest2(int16_t a, int16_t b, int16_t c) {
+    int16_t ab = abs(a - b), ac = abs(a - c), bc = abs(b - c);
+    if (ab <= ac && ab <= bc) return (a + b) >> 1;
+    if (ac <= ab && ac <= bc) return (a + c) >> 1;
+    return (b + c) >> 1;
+}
+
+static void touchReadRaw(int &x, int &y, int &z) {
+    int16_t d[6];
+    touchSpi.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+    digitalWrite(TOUCH_CS, LOW);
+    touchSpi.transfer(0xB1);  // Z1
+    int16_t z1 = touchSpi.transfer16(0xC1) >> 3;  // Z2
+    int16_t z2 = touchSpi.transfer16(0x91) >> 3;  // X
+    touchSpi.transfer16(0x91);  // the first X after Z is noisy: measure again
+    d[0] = touchSpi.transfer16(0xD1) >> 3;
+    d[1] = touchSpi.transfer16(0x91) >> 3;
+    d[2] = touchSpi.transfer16(0xD1) >> 3;
+    d[3] = touchSpi.transfer16(0x91) >> 3;
+    d[4] = touchSpi.transfer16(0xD0) >> 3;  // last Y, then power down (pen IRQ on)
+    d[5] = touchSpi.transfer16(0) >> 3;
+    digitalWrite(TOUCH_CS, HIGH);
+    touchSpi.endTransaction();
+    z = max(0, z1 + 4095 - z2);
+    x = touchBest2(d[0], d[2], d[4]);
+    y = touchBest2(d[1], d[3], d[5]);
+}
+
+static void touchTask(void *) {
+    TouchSample cur = {0, 0, false};
+    int misses = 0, hits = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(TOUCH_SAMPLE_MS));
+        int rx = 0, ry = 0, z = 0;
+        xSemaphoreTake(s_tsMutex, portMAX_DELAY);
+        bool cal = touchCalActive();
+        if (!cal) touchReadRaw(rx, ry, z);
+        xSemaphoreGive(s_tsMutex);
+        bool touched = !cal && z >= (cur.down ? TOUCH_Z_HOLD : TOUCH_Z_PRESS);
+        if (touched) {
+            misses = 0;
+            if (++hits < 2 && !cur.down) continue;  // skip the settling sample
+            if (z >= TOUCH_Z_POS || !cur.down) touchMapPoint(rx, ry, cur.x, cur.y);
+            cur.down = true;
+            touchPush(cur);
+        } else {
+            hits = 0;
+            if (cur.down && (cal || ++misses >= TOUCH_RELEASE_MISSES)) {
+                cur.down = false;
+                misses = 0;
+                touchPush(cur);
+            }
+        }
+    }
+}
+
+static void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
+    if (s_tTail != s_tHead) {
+        s_tLast = s_tRing[s_tTail];
+        s_tTail = (uint16_t)((s_tTail + 1) % TOUCH_RING);
+        data->continue_reading = (s_tTail != s_tHead);
+    }
+    data->point.x = s_tLast.x;
+    data->point.y = s_tLast.y;
+    data->state = s_tLast.down ? LV_INDEV_STATE_PR : LV_INDEV_STATE_REL;
 }
 
 static uint8_t pctToDuty(int pct) {
@@ -576,7 +673,14 @@ void setup() {
     lv_indev_drv_init(&s_indevDrv);
     s_indevDrv.type = LV_INDEV_TYPE_POINTER;
     s_indevDrv.read_cb = touchRead;
+    // A finger on a resistive panel drifts 10-25 px during a tap; LVGL's default
+    // 10 px turned taps on the tab bar into scrolls.
+    s_indevDrv.scroll_limit = 20;
     lv_indev_drv_register(&s_indevDrv);
+    s_tsMutex = xSemaphoreCreateMutex();
+    // Above loopTask (priority 1) on the same core, so sampling keeps going while a
+    // frame is being drawn.
+    xTaskCreatePinnedToCore(touchTask, "touch", 2048, nullptr, 2, nullptr, ARDUINO_RUNNING_CORE);
 
     uiInit(g_state.settings, isPortraitRot(s_rotation));
     lv_mem_monitor_t lvMon;
@@ -635,7 +739,9 @@ void loop() {
         g_state.startTouchCal = false;
         startTouchCalibration(false);
     }
+    xSemaphoreTake(s_tsMutex, portMAX_DELAY);  // calibration reads the panel directly
     touchCalTick();
+    xSemaphoreGive(s_tsMutex);
     bool calNow = touchCalActive();
     if (wasCal && !calNow) {
         stateLock();
