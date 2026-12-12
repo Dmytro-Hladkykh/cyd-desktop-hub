@@ -15,6 +15,11 @@ static const uint32_t CLOCK_READY_FALLBACK_MS = 30000UL;
 static const uint32_t NET_LOOP_POLL_MS = 300UL;
 static const uint32_t WIFI_WAIT_MS = 1000UL;
 static const int ERR_LOW_HEAP = -100;
+static volatile bool s_netReady = false;
+
+void networkSetReady(bool ready) {
+    s_netReady = ready;
+}
 
 class BufferedTlsStream : public Stream {
 public:
@@ -85,6 +90,7 @@ static const char *httpErrText(int code) {
 static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
                         const JsonDocument &filter, bool &jsonOk) {
     jsonOk = false;
+    if (WiFi.status() != WL_CONNECTED) return -1;
     if (ESP.getFreeHeap() < NET_MIN_HEAP || ESP.getMaxAllocHeap() < NET_MIN_BLOCK) {
         Serial.printf("[net] skip %s: low heap (%u / block %u)\n",
                       url.c_str(), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
@@ -679,7 +685,7 @@ static void netTask(void *) {
     int lastLocalYday = -1;
 
     for (;;) {
-        if (WiFi.status() != WL_CONNECTED || g_state.otaBusy) {
+        if (!s_netReady || WiFi.status() != WL_CONNECTED || g_state.otaBusy) {
             vTaskDelay(pdMS_TO_TICKS(WIFI_WAIT_MS));
             continue;
         }

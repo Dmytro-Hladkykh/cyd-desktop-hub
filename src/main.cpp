@@ -23,7 +23,14 @@ void stateUnlock() { xSemaphoreGive(s_mutex); }
 static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen ts(TOUCH_CS, TOUCH_IRQ);
-static WiFiManager wm;
+static WiFiManager *s_wm = nullptr;
+
+static void freeWifiManager() {
+    if (!s_wm) return;
+    if (s_wm->getConfigPortalActive()) s_wm->stopConfigPortal();
+    delete s_wm;
+    s_wm = nullptr;
+}
 
 static const uint32_t BUF_PIXELS = SCREEN_W * (LV_BUF_LINES / 2);
 static lv_disp_draw_buf_t s_drawBuf;
@@ -198,9 +205,16 @@ static void serialPoll() {
 }
 
 static void onWifiConnected() {
+    freeWifiManager();
+    if (WiFi.getMode() != WIFI_STA) {
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+    }
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    WiFi.setTxPower(WIFI_POWER_17dBm);
     strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof(s_ip));
-    Serial.printf("[wifi] connected, IP %s, free heap %u (block %u)\n",
-                  s_ip, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+
     char tz[48];
     stateLock();
     strlcpy(tz, g_state.settings.tz, sizeof(tz));
@@ -212,6 +226,10 @@ static void onWifiConnected() {
     uiShowMainScreen();
     s_netUp = true;
     s_portalActive = false;
+
+    Serial.printf("[wifi] connected, IP %s, rssi %d, free heap %u (block %u)\n",
+                  s_ip, WiFi.RSSI(), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+    networkSetReady(true);
 
     stateLock();
     g_state.dirtyPc = true;
@@ -230,20 +248,30 @@ static void setupWifi() {
     WiFi.setHostname(HOSTNAME);
     WiFi.setAutoReconnect(true);
     WiFi.setSleep(false);
+    WiFi.setTxPower(WIFI_POWER_17dBm);
 
-    wm.setDebugOutput(false);
-    wm.setConfigPortalBlocking(false);
-    wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
-    wm.setConfigPortalTimeout(wm.getWiFiIsSaved() ? WIFI_PORTAL_TIMEOUT_S : 0);
-    wm.setTitle("CYD Desktop Hub");
-    wm.setDarkMode(true);
-    wm.setScanDispPerc(true);
-    wm.setShowInfoUpdate(false);
-    const char *menu[] = {"wifi", "wifinoscan", "info"};
-    wm.setMenu(menu, 3);
-    wm.setAPCallback(onPortalStarted);
+    s_wm = new WiFiManager();
+    if (!s_wm) {
+        WiFi.begin();
+        return;
+    }
+    s_wm->setDebugOutput(false);
+    s_wm->setConfigPortalBlocking(false);
+    s_wm->setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
+    s_wm->setConfigPortalTimeout(s_wm->getWiFiIsSaved() ? WIFI_PORTAL_TIMEOUT_S : 0);
+    s_wm->setTitle("CYD Desktop Hub");
+    s_wm->setDarkMode(true);
+    s_wm->setScanDispPerc(true);
+    s_wm->setShowInfoUpdate(false);
+    static const char *menu[] = {"wifi", "wifinoscan", "info"};
+    s_wm->setMenu(menu, 3);
+    s_wm->setAPCallback(onPortalStarted);
 
-    if (wm.autoConnect(AP_NAME)) onWifiConnected();
+    if (s_wm->autoConnect(AP_NAME)) {
+        onWifiConnected();
+    } else if (!s_portalActive && !s_wm->getConfigPortalActive()) {
+        freeWifiManager();
+    }
 }
 
 static bool applySettingsUpdate() {
@@ -577,24 +605,34 @@ void loop() {
     lv_timer_handler();
 
     if (s_portalActive) {
-        wm.process();
+        if (s_wm) s_wm->process();
         if (WiFi.status() == WL_CONNECTED) {
-            if (wm.getConfigPortalActive()) wm.stopConfigPortal();
             onWifiConnected();
-        } else if (!wm.getConfigPortalActive()) {
+        } else if (!s_wm || !s_wm->getConfigPortalActive()) {
+            freeWifiManager();
             s_portalActive = false;
+            WiFi.softAPdisconnect(true);
             WiFi.mode(WIFI_STA);
             WiFi.begin();
             uiShowMainScreen();
         }
     } else if (!s_netUp && WiFi.status() == WL_CONNECTED) {
         onWifiConnected();
-    } else if (s_netUp && WiFi.status() != WL_CONNECTED) {
+    } else if (s_netUp) {
+        static uint32_t lostSince = 0;
         static uint32_t lastReconnect = 0;
-        if (millis() - lastReconnect >= 15000UL) {
-            lastReconnect = millis();
-            Serial.println("[wifi] link lost, reconnecting...");
-            WiFi.reconnect();
+        if (WiFi.status() == WL_CONNECTED) {
+            lostSince = 0;
+            lastReconnect = 0;
+        } else {
+            uint32_t now = millis();
+            if (!lostSince) {
+                lostSince = now ? now : 1;
+            } else if (now - lostSince >= 15000UL && (!lastReconnect || now - lastReconnect >= 15000UL)) {
+                lastReconnect = now ? now : 1;
+                Serial.println("[wifi] link lost, reconnecting...");
+                WiFi.reconnect();
+            }
         }
     }
 
