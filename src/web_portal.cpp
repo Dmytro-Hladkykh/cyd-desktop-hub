@@ -1,7 +1,7 @@
 #include "web_portal.h"
 #include "crash_log.h"
 #include "storage.h"
-#include "web_page.h"
+#include "web_page_gz.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <WiFiUdp.h>
@@ -729,7 +729,9 @@ static void handleIndex() {
     server.sendHeader(
         "Content-Security-Policy",
         "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'");
-    server.send_P(200, "text/html; charset=utf-8", WEB_INDEX_HTML, sizeof(WEB_INDEX_HTML) - 1);
+    server.sendHeader("Content-Encoding", "gzip");
+    server.sendHeader("Vary", "Accept-Encoding");
+    server.send_P(200, "text/html; charset=utf-8", (const char *)WEB_INDEX_HTML_GZ, WEB_INDEX_HTML_GZ_LEN);
 }
 
 static void handleState() {
