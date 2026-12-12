@@ -271,14 +271,24 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
     for (int i = 0; i < MACRO_COUNT; ++i) {
         const MacroSlot &ms = g_state.settings.macros[i];
         if (!ms.toggle) continue;
-        uint8_t bit = (uint8_t)(1U << i);
+        bool hasPc = false, pcVal = false;
         if (strcmp(ms.action, "media:mute") == 0 && p.hasAudioState) {
-            if (p.audioMuted) newMask |= bit; else newMask &= (uint8_t)~bit;
+            hasPc = true; pcVal = p.audioMuted;
         } else if (strcmp(ms.action, "sys:mic_mute") == 0 && p.hasMicState) {
-            if (p.micMuted) newMask |= bit; else newMask &= (uint8_t)~bit;
+            hasPc = true; pcVal = p.micMuted;
         } else if (strcmp(ms.action, "media:play_pause") == 0) {
-            if (md.valid && md.playing) newMask |= bit; else newMask &= (uint8_t)~bit;
+            hasPc = true; pcVal = md.valid && md.playing;
         }
+        if (!hasPc) continue;
+        uint8_t bit = (uint8_t)(1U << i);
+        bool curVal = (g_state.macroActiveMask & bit) != 0;
+        bool holding = g_state.macroHoldUntil[i] && (int32_t)(g_state.macroHoldUntil[i] - nowMs) > 0;
+        if (holding) {
+            if (pcVal == curVal) g_state.macroHoldUntil[i] = 0;
+            continue;
+        }
+        g_state.macroHoldUntil[i] = 0;
+        if (pcVal) newMask |= bit; else newMask &= (uint8_t)~bit;
     }
     if (newMask != g_state.macroActiveMask) {
         g_state.macroActiveMask = newMask;

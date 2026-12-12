@@ -1605,6 +1605,8 @@ static void onMacroClick(lv_event_t *e) {
     strlcpy(g_state.pendingCmd, cmd, sizeof(g_state.pendingCmd));
     if (g_state.settings.macros[idx].toggle) {
         g_state.macroActiveMask ^= (uint8_t)(1U << idx);
+        uint32_t hold = millis() + MACRO_SYNC_HOLD_MS;
+        g_state.macroHoldUntil[idx] = hold ? hold : 1;
         newMask = g_state.macroActiveMask;
     }
     stateUnlock();

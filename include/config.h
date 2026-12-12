@@ -82,6 +82,7 @@
 #define PC_TIMEOUT_MS          5000UL
 #define TEMP_HIST_INTERVAL_MS  3000UL
 #define NIGHT_WAKE_MS          30000UL
+#define MACRO_SYNC_HOLD_MS     3500UL
 #define BOOT_CAL_HOLD_MS       3000UL
 #define LDR_POLL_MS            500UL
 #define BL_STEP_MS             15UL
@@ -313,6 +314,7 @@ struct AppState {
     uint8_t  macroIconMask;
     uint8_t *macroIcons[MACRO_COUNT];
     uint8_t  macroActiveMask;
+    uint32_t macroHoldUntil[MACRO_COUNT];
     volatile bool forceWeather;
     volatile bool forceValorant;
     volatile bool forceTickers;
