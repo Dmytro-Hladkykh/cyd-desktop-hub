@@ -26,4 +26,8 @@ void uiShowPairCode(const char *code);
 void uiSetNight(bool darkAndEnabled);
 bool uiIsNightActive();
 
+// Bit (1 << SCR_*) for each tile built since the last call: its widgets are new
+// and need the current data again.
+uint8_t uiTakeRefreshMask();
+
 void uiAutoScreen(int screen, bool enabled);

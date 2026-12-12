@@ -387,6 +387,17 @@ static void applyUpdates() {
     static bool lastPcOnline = false, lastWifi = false, lastPcSerial = false;
     static int lastScreen = -1;
 
+    // Tiles are built lazily; a freshly built one needs its data re-sent.
+    if (uint8_t need = uiTakeRefreshMask()) {
+        stateLock();
+        if (need & (1U << SCR_WEATHER)) g_state.dirtyWeather = true;
+        if (need & (1U << SCR_VALORANT)) g_state.dirtyValorant = true;
+        if (need & (1U << SCR_LIVE)) g_state.dirtyLive = true;
+        if (need & (1U << SCR_MEDIA)) g_state.dirtyMedia = true;
+        g_state.dirtyPc = true;  // PC, media and deck overlays follow the PC link
+        stateUnlock();
+    }
+
     bool forceStatus = applySettingsUpdate();
     if (forceStatus) lastStatus = 0;
     applyRemoteUpdates();

@@ -52,6 +52,16 @@ static uint8_t s_visCount = 0;
 static uint8_t s_visScreens[SCREEN_COUNT];
 static int8_t s_tileForScreen[SCREEN_COUNT] = {-1, -1, -1, -1, -1};
 
+// Lazy tiles: only the current tile and its neighbours (so a swipe always has
+// something to show) hold widgets; the others are empty containers. A tile that
+// gets built is reported through uiTakeRefreshMask() so the caller re-sends its
+// data. Keeps the LVGL pool at roughly three tiles instead of all of them.
+static const int TILE_KEEP = 1;
+static lv_obj_t *s_tiles[SCREEN_COUNT];
+static bool s_tileBuilt[SCREEN_COUNT];
+static uint8_t s_refreshMask = 0;
+static bool built(uint8_t scr) { return scr < SCREEN_COUNT && s_tileBuilt[scr]; }
+
 static lv_style_t st_card, st_tab, st_tab_checked, st_bar_bg, st_bar_ind;
 
 static lv_obj_t *scr_main, *scr_setup, *scr_night;
@@ -129,7 +139,7 @@ static lv_obj_t *mc_head, *mc_ear_l, *mc_ear_r, *mc_face, *mc_ck_l, *mc_ck_r, *m
 static lv_obj_t *mc_hp, *mc_paw_l, *mc_paw_r, *mc_keys[8], *mc_kbGlow, *mc_steam, *mc_treat;
 static lv_obj_t *mc_fx, *mc_lvl, *mc_xpbar, *mc_mood, *mc_sub;
 static bool s_mcOnline = false, s_mcMusic = false;
-static float s_mcLoad = 0.0f;
+static float s_mcLoad = 0.0f, s_mcCpu = 0.0f, s_mcGpu = -1.0f;
 static char s_mcTrack[36] = "";
 static uint32_t s_mcPetUntil = 0, s_mcFeedUntil = 0, s_mcBongoUntil = 0;
 static uint32_t s_mcPetCount = 0;
@@ -390,10 +400,14 @@ static uint8_t activeScreen() {
     return s_visScreens[activeTile()];
 }
 
+static void ensureTiles(int cur);
+
 static void goTile(int idx) {
     if (idx < 0 || idx >= s_visCount || idx == activeTile()) return;
+    ensureTiles(idx);  // build the target before the jump, so it never shows empty
     lv_obj_set_tile_id(tv, idx, 0, LV_ANIM_OFF);
     tabsSync(idx);
+    ensureTiles(idx);
 }
 
 static void onTabClick(lv_event_t *e) {
@@ -401,7 +415,9 @@ static void onTabClick(lv_event_t *e) {
 }
 
 static void onTileChanged(lv_event_t *) {
-    tabsSync(activeTile());
+    int cur = activeTile();
+    tabsSync(cur);
+    ensureTiles(cur);
 }
 
 static lv_timer_t *s_ipTimer = nullptr;
@@ -2222,35 +2238,128 @@ static void rebuildScreenList(const uint8_t order[SCREEN_COUNT], uint8_t mask) {
     }
 }
 
-static void clearScreenPtrs() {
-    for (int i = 0; i < SCREEN_COUNT; ++i) tabs[i] = nullptr;
-    tab_live_lbl = nullptr;
-    w_city = w_clock = w_secbar = w_wday = w_date = w_temp = w_feels = w_icon = w_meta = nullptr;
-    for (int i = 0; i < 3; ++i) f_day[i] = f_icon[i] = f_temp[i] = nullptr;
-    v_rank = v_status = v_rr = v_delta = v_bar = v_spin = nullptr;
-    v_badge = v_badge_txt = v_badge_img = nullptr;
-    for (int i = 0; i < 3; ++i) v_pips[i] = nullptr;
-    v_kd = v_hs = v_wr = v_sess = v_sess_rr = v_overlay = v_overlay_ip = nullptr;
-    for (int i = 0; i < 5; ++i) v_caps[i] = nullptr;
-    g_cpu = {};
-    g_gpu = {};
-    g_ram = {};
-    n_down = n_up = n_link = pc_overlay = pc_overlay_ip = nullptr;
-    l_map = l_mode = l_score_ally = l_score_colon = l_score_enemy = l_state = l_overlay = nullptr;
-    l_team_title[0] = l_team_title[1] = nullptr;
-    memset(l_rows, 0, sizeof(l_rows));
-    memset(l_hdr, 0, sizeof(l_hdr));
-    m_disc = m_disc_in = m_art_img = m_title = m_artist = m_bar = m_pos = m_dur = m_play_lbl = m_overlay = m_overlay_ip = nullptr;
-    for (int i = 0; i < MACRO_COUNT; ++i)
-        d_btns[i] = d_icoBg[i] = d_ico[i] = d_img[i] = d_slash[i] = d_dot[i] = d_lbl[i] = nullptr;
-    d_overlay = d_overlay_ip = nullptr;
-    for (int i = 0; i < TICKER_COUNT; ++i) tk_cards[i] = tk_dot[i] = tk_sym[i] = tk_price[i] = tk_chgBg[i] = tk_chg[i] = nullptr;
-    mc_head = mc_ear_l = mc_ear_r = mc_face = mc_ck_l = mc_ck_r = mc_eyes = nullptr;
-    mc_hp = mc_paw_l = mc_paw_r = mc_kbGlow = mc_steam = mc_treat = mc_fx = mc_lvl = mc_xpbar = mc_mood = mc_sub = nullptr;
-    for (int i = 0; i < 8; ++i) mc_keys[i] = nullptr;
+// Forgets the widgets of one screen after its tile content was deleted.
+static void clearPtrsFor(uint8_t id) {
+    switch (id) {
+        case SCR_WEATHER:
+            w_city = w_clock = w_secbar = w_wday = w_date = w_temp = w_feels = w_icon = w_meta = nullptr;
+            for (int i = 0; i < 3; ++i) f_day[i] = f_icon[i] = f_temp[i] = nullptr;
+            break;
+        case SCR_VALORANT:
+            v_rank = v_status = v_rr = v_delta = v_bar = v_spin = nullptr;
+            v_badge = v_badge_txt = v_badge_img = nullptr;
+            for (int i = 0; i < 3; ++i) v_pips[i] = nullptr;
+            v_kd = v_hs = v_wr = v_sess = v_sess_rr = v_overlay = v_overlay_ip = nullptr;
+            for (int i = 0; i < 5; ++i) v_caps[i] = nullptr;
+            break;
+        case SCR_PC:
+            g_cpu = {};
+            g_gpu = {};
+            g_ram = {};
+            n_down = n_up = n_link = pc_overlay = pc_overlay_ip = nullptr;
+            break;
+        case SCR_LIVE:
+            l_map = l_mode = l_score_ally = l_score_colon = l_score_enemy = l_state = l_overlay = nullptr;
+            l_team_title[0] = l_team_title[1] = nullptr;
+            memset(l_rows, 0, sizeof(l_rows));
+            memset(l_hdr, 0, sizeof(l_hdr));
+            break;
+        case SCR_MEDIA:
+            m_disc = m_disc_in = m_art_img = m_title = m_artist = m_bar = m_pos = m_dur = m_play_lbl = nullptr;
+            m_overlay = m_overlay_ip = nullptr;
+            break;
+        case SCR_DECK:
+            for (int i = 0; i < MACRO_COUNT; ++i)
+                d_btns[i] = d_icoBg[i] = d_ico[i] = d_img[i] = d_slash[i] = d_dot[i] = d_lbl[i] = nullptr;
+            d_overlay = d_overlay_ip = nullptr;
+            break;
+        case SCR_TICKER:
+            for (int i = 0; i < TICKER_COUNT; ++i)
+                tk_cards[i] = tk_dot[i] = tk_sym[i] = tk_price[i] = tk_chgBg[i] = tk_chg[i] = nullptr;
+            break;
+        case SCR_MASCOT:
+            mc_head = mc_ear_l = mc_ear_r = mc_face = mc_ck_l = mc_ck_r = mc_eyes = nullptr;
+            mc_hp = mc_paw_l = mc_paw_r = mc_kbGlow = mc_steam = mc_treat = mc_fx = mc_lvl = mc_xpbar = mc_mood = mc_sub = nullptr;
+            for (int i = 0; i < 8; ++i) mc_keys[i] = nullptr;
+            break;
+    }
 }
 
-static void buildAll() {
+static void clearScreenPtrs() {
+    for (int i = 0; i < SCREEN_COUNT; ++i) {
+        tabs[i] = nullptr;
+        s_tiles[i] = nullptr;
+        s_tileBuilt[i] = false;
+        clearPtrsFor((uint8_t)i);
+    }
+    tab_live_lbl = nullptr;
+}
+
+static void mascotApplySub();
+
+// Fills what the UI can restore on its own; the rest arrives via uiTakeRefreshMask().
+static void afterTileBuilt(uint8_t id) {
+    switch (id) {
+        case SCR_WEATHER:
+            s_wxLastCode = s_wxLastDay = -1;     // redraw the icon
+            s_tickLastSec = s_tickLastMin = -1;  // clock and date on the next tick
+            break;
+        case SCR_MEDIA: syncMediaArtVis(); break;
+        case SCR_DECK:
+            for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
+            break;
+        case SCR_TICKER: {
+            TickerData td = s_tickersCache;
+            uiSetTickers(td);
+            break;
+        }
+        case SCR_MASCOT: mascotApplySub(); break;
+    }
+    s_refreshMask |= (uint8_t)(1U << id);
+}
+
+static void buildTile(int idx) {
+    if (idx < 0 || idx >= s_visCount || !s_tiles[idx]) return;
+    uint8_t id = s_visScreens[idx];
+    if (s_tileBuilt[id]) return;
+    lv_obj_t *t = s_tiles[idx];
+    switch (id) {
+        case SCR_WEATHER:  buildWeather(t);  break;
+        case SCR_PC:       buildPc(t);       break;
+        case SCR_VALORANT: buildValorant(t); break;
+        case SCR_LIVE:     buildLive(t);     break;
+        case SCR_MEDIA:    buildMedia(t);    break;
+        case SCR_DECK:     buildDeck(t);     break;
+        case SCR_TICKER:   buildTickers(t);  break;
+        case SCR_MASCOT:   buildMascot(t);   break;
+    }
+    s_tileBuilt[id] = true;
+    afterTileBuilt(id);
+}
+
+static void destroyTile(int idx) {
+    if (idx < 0 || idx >= s_visCount || !s_tiles[idx]) return;
+    uint8_t id = s_visScreens[idx];
+    if (!s_tileBuilt[id]) return;
+    lv_obj_clean(s_tiles[idx]);  // also drops animations bound to those widgets
+    clearPtrsFor(id);
+    s_tileBuilt[id] = false;
+}
+
+// Free far tiles first, then build, so the peak stays at TILE_KEEP*2+1 tiles.
+static void ensureTiles(int cur) {
+    if (s_visCount == 0) return;
+    cur = constrain(cur, 0, s_visCount - 1);
+    for (int i = 0; i < s_visCount; ++i)
+        if (abs(i - cur) > TILE_KEEP) destroyTile(i);
+    buildTile(cur);
+    for (int d = 1; d <= TILE_KEEP; ++d) {
+        buildTile(cur - d);
+        buildTile(cur + d);
+    }
+}
+
+static void buildAll(int startTile = 0) {
     clearScreenPtrs();
     scr_main = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(scr_main, COL(s_th.crust), 0);
@@ -2270,23 +2379,16 @@ static void buildAll() {
                        (i == s_visCount - 1) ? LV_DIR_LEFT : LV_DIR_HOR;
         lv_obj_t *t = lv_tileview_add_tile(tv, i, 0, dir);
         lv_obj_set_scrollbar_mode(t, LV_SCROLLBAR_MODE_OFF);
-        switch (s_visScreens[i]) {
-            case SCR_WEATHER:  buildWeather(t);  break;
-            case SCR_PC:       buildPc(t);       break;
-            case SCR_VALORANT: buildValorant(t); break;
-            case SCR_LIVE:     buildLive(t);     break;
-            case SCR_MEDIA:    buildMedia(t);    break;
-            case SCR_DECK:     buildDeck(t);     break;
-            case SCR_TICKER:   buildTickers(t);  break;
-            case SCR_MASCOT:   buildMascot(t);   break;
-        }
+        s_tiles[i] = t;  // content is built on demand by ensureTiles()
     }
 
     buildStatusBar(scr_main);
     buildTabs(scr_main);
     buildSetup();
     buildNight();
-    lv_obj_set_tile_id(tv, 0, 0, LV_ANIM_OFF);
+    startTile = constrain(startTile, 0, max((int)s_visCount - 1, 0));
+    lv_obj_set_tile_id(tv, startTile, 0, LV_ANIM_OFF);
+    ensureTiles(startTile);
 }
 
 static void setLayoutMode(bool portrait) {
@@ -2342,9 +2444,8 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     lv_obj_del(scr_main);
     lv_obj_del(scr_setup);
     lv_obj_del(scr_night);
-    buildAll();
     int tile = s_tileForScreen[prevScreen] >= 0 ? s_tileForScreen[prevScreen] : 0;
-    lv_obj_set_tile_id(tv, tile, 0, LV_ANIM_OFF);
+    buildAll(tile);
     tabsSync(tile);
     lv_scr_load(onSetup ? scr_setup : onNight ? scr_night : scr_main);
     lv_obj_del(blank);
@@ -2585,7 +2686,7 @@ void uiSetWeather(const WeatherData &w, const char *city) {
         fmtTemp(buf, sizeof(buf), w.temp);
         lv_label_set_text(n_temp, buf);
     }
-    if (s_tileForScreen[SCR_WEATHER] < 0) return;
+    if (!built(SCR_WEATHER)) return;
     snprintf(buf, sizeof(buf), LV_SYMBOL_GPS "  %s", city);
     lv_label_set_text(w_city, buf);
     if (!w.valid) {
@@ -2640,7 +2741,7 @@ static void setMetric(lv_obj_t *l, const char *txt, uint32_t col) {
 }
 
 void uiSetValorant(const ValorantData &v, bool busy, bool configured, const char *ip) {
-    if (s_tileForScreen[SCR_VALORANT] < 0) return;
+    if (!built(SCR_VALORANT)) return;
     char buf[64];
 
     if (!configured) {
@@ -2791,7 +2892,7 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
         if (m_overlay_ip) lv_label_set_text(m_overlay_ip, buf);
         if (d_overlay_ip) lv_label_set_text(d_overlay_ip, buf);
         if (d_overlay) lv_obj_clear_flag(d_overlay, LV_OBJ_FLAG_HIDDEN);
-        if (s_tileForScreen[SCR_PC] < 0) return;
+        if (!built(SCR_PC)) return;
         lv_label_set_text(pc_overlay_ip, buf);
         lv_obj_clear_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
         arcAnimateTo(g_cpu.arc, 0);
@@ -2800,7 +2901,7 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
         return;
     }
     if (d_overlay) lv_obj_add_flag(d_overlay, LV_OBJ_FLAG_HIDDEN);
-    if (s_tileForScreen[SCR_PC] < 0) return;
+    if (!built(SCR_PC)) return;
     lv_obj_add_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
 
     setGaugeTemp(g_cpu, p.cpu, p.cpuT, p.cpuTApprox);
@@ -2860,17 +2961,20 @@ void uiAutoScreen(int screen, bool enabled) {
 
 void uiSetLive(const LiveData &l, bool showEnemyStats) {
     if (s_tileForScreen[SCR_LIVE] < 0) return;
+    const char *liveTab = s_portrait ? "LIVE" : T(S_TAB_LIVE);
+    if (tab_live_lbl) {
+        if (l.active) {
+            char tl[40];
+            snprintf(tl, sizeof(tl), "#%06lx \xE2\x80\xA2# %s", (unsigned long)s_th.red, liveTab);
+            lv_label_set_text(tab_live_lbl, tl);
+        } else {
+            lv_label_set_text(tab_live_lbl, liveTab);
+        }
+    }
+    if (!built(SCR_LIVE)) return;
     for (int k = 0; k < 2; ++k) {
         if (showEnemyStats) lv_obj_clear_flag(l_hdr[1][k], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(l_hdr[1][k], LV_OBJ_FLAG_HIDDEN);
-    }
-    const char *liveTab = s_portrait ? "LIVE" : T(S_TAB_LIVE);
-    if (l.active) {
-        char tl[40];
-        snprintf(tl, sizeof(tl), "#%06lx \xE2\x80\xA2# %s", (unsigned long)s_th.red, liveTab);
-        lv_label_set_text(tab_live_lbl, tl);
-    } else {
-        lv_label_set_text(tab_live_lbl, liveTab);
     }
     if (!l.active) {
         lv_obj_clear_flag(l_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -3033,7 +3137,7 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
             s_mediaShownPos = m.pos;
         }
     }
-    if (s_tileForScreen[SCR_MEDIA] < 0) return;
+    if (!built(SCR_MEDIA)) return;
     if (!pcOnline) {
         lv_obj_clear_flag(m_overlay, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -3094,7 +3198,7 @@ void uiSetMediaArt(const uint8_t *rgb565, bool valid) {
 
 void uiSetDeckConfig(const MacroSlot macros[MACRO_COUNT]) {
     memcpy(s_macrosCache, macros, sizeof(s_macrosCache));
-    if (s_tileForScreen[SCR_DECK] < 0) return;
+    if (!built(SCR_DECK)) return;
     for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
 }
 
@@ -3103,19 +3207,19 @@ void uiSetMacroIcons(uint8_t *const icons[MACRO_COUNT], uint8_t mask) {
     for (int i = 0; i < MACRO_COUNT; ++i) {
         s_macroIconPtrs[i] = (mask & (1U << i)) ? icons[i] : nullptr;
     }
-    if (s_tileForScreen[SCR_DECK] < 0) return;
+    if (!built(SCR_DECK)) return;
     for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
 }
 
 void uiSetMacroState(uint8_t activeMask) {
     s_macroActiveMask = activeMask;
-    if (s_tileForScreen[SCR_DECK] < 0) return;
+    if (!built(SCR_DECK)) return;
     for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
 }
 
 void uiSetTickers(const TickerData &td) {
     s_tickersCache = td;
-    if (s_tileForScreen[SCR_TICKER] < 0) return;
+    if (!built(SCR_TICKER)) return;
     char buf[32];
     for (int i = 0; i < TICKER_COUNT; ++i) {
         if (!tk_cards[i]) continue;
@@ -3155,22 +3259,34 @@ void uiSetTickers(const TickerData &td) {
     }
 }
 
-void uiSetMascotState(bool pcOnline, float cpu, float gpu, bool musicPlaying, const char *track) {
-    s_mcOnline = pcOnline;
-    s_mcLoad = max(cpu, gpu > 0.0f ? gpu : 0.0f);
-    s_mcMusic = musicPlaying;
-    strlcpy(s_mcTrack, track ? track : "", sizeof(s_mcTrack));
+static void mascotApplySub() {
     if (!mc_sub) return;
-    if (pcOnline && musicPlaying && s_mcTrack[0]) {
+    if (s_mcOnline && s_mcMusic && s_mcTrack[0]) {
         lv_label_set_text(mc_sub, s_mcTrack);
-    } else if (pcOnline) {
+    } else if (s_mcOnline) {
         char buf[32];
-        if (gpu >= 0.0f) snprintf(buf, sizeof(buf), "CPU %d%%  GPU %d%%", (int)lroundf(cpu), (int)lroundf(gpu));
-        else snprintf(buf, sizeof(buf), "CPU %d%%", (int)lroundf(cpu));
+        if (s_mcGpu >= 0.0f) snprintf(buf, sizeof(buf), "CPU %d%%  GPU %d%%", (int)lroundf(s_mcCpu), (int)lroundf(s_mcGpu));
+        else snprintf(buf, sizeof(buf), "CPU %d%%", (int)lroundf(s_mcCpu));
         lv_label_set_text(mc_sub, buf);
     } else {
         lv_label_set_text(mc_sub, T(S_MASCOT_TAP));
     }
+}
+
+void uiSetMascotState(bool pcOnline, float cpu, float gpu, bool musicPlaying, const char *track) {
+    s_mcOnline = pcOnline;
+    s_mcCpu = cpu;
+    s_mcGpu = gpu;
+    s_mcLoad = max(cpu, gpu > 0.0f ? gpu : 0.0f);
+    s_mcMusic = musicPlaying;
+    strlcpy(s_mcTrack, track ? track : "", sizeof(s_mcTrack));
+    mascotApplySub();
+}
+
+uint8_t uiTakeRefreshMask() {
+    uint8_t m = s_refreshMask;
+    s_refreshMask = 0;
+    return m;
 }
 
 void uiSetOtaProgress(bool active, uint8_t pct) {
