@@ -8,7 +8,9 @@
 static const char *const HENRIK_HOST = "https://api.henrikdev.xyz";
 static const char *const OPEN_METEO_HOST = "https://api.open-meteo.com";
 static const char *const COINGECKO_HOST = "https://api.coingecko.com";
+static const char *const BINANCE_HOST = "https://api.binance.com";
 static const char *const FX_HOST = "https://open.er-api.com";
+static const char *const FX_FALLBACK_HOST = "https://cdn.jsdelivr.net";
 static const uint32_t CLOCK_READY_FALLBACK_MS = 30000UL;
 static const uint32_t NET_LOOP_POLL_MS = 300UL;
 static const uint32_t WIFI_WAIT_MS = 1000UL;
@@ -90,6 +92,7 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
     }
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(10);
     HTTPClient http;
     http.useHTTP10(true);
     http.setReuse(false);
@@ -108,6 +111,11 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
             doc, bs, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(32));
         jsonOk = !err;
         if (err) Serial.printf("[net] JSON error: %s\n", err.c_str());
+    } else if (code < 0) {
+        char tlsErr[96] = "";
+        client.lastError(tlsErr, sizeof(tlsErr));
+        Serial.printf("[net] GET failed (%d, tls='%s'), heap %u/%u\n",
+                      code, tlsErr, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     }
     http.end();
     client.stop();
@@ -248,36 +256,51 @@ static bool fetchValMmr(const UserSettings &s, const String &region, const Strin
     return false;
 }
 
+static time_t isoToEpoch(const char *iso) {
+    int y, mo, d, hh, mm, ss;
+    if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) != 6) return 0;
+    if (y < 2000 || mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
+    long yr = y - (mo <= 2 ? 1 : 0);
+    long era = (yr >= 0 ? yr : yr - 399) / 400;
+    unsigned yoe = (unsigned)(yr - era * 400);
+    unsigned doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097L + (long)doe - 719468L;
+    return (time_t)(days * 86400L + hh * 3600L + mm * 60L + ss);
+}
+
 static bool fetchValMatches(const UserSettings &s, const String &region, const String &name, const String &tag,
                             ValorantData &v) {
     JsonDocument filter;
     JsonObject m = filter["data"][0].to<JsonObject>();
-    m["metadata"]["game_start"] = true;
-    m["teams"]["red"]["has_won"] = true;
-    m["teams"]["blue"]["has_won"] = true;
-    JsonObject pl = m["players"]["all_players"][0].to<JsonObject>();
-    pl["name"] = true;
-    pl["tag"] = true;
-    pl["team"] = true;
-    JsonObject st = pl["stats"].to<JsonObject>();
+    m["meta"]["started_at"] = true;
+    m["teams"]["red"] = true;
+    m["teams"]["blue"] = true;
+    JsonObject st = m["stats"].to<JsonObject>();
+    st["team"] = true;
     st["kills"] = true;
     st["deaths"] = true;
+    st["shots"]["head"] = true;
+    st["shots"]["body"] = true;
+    st["shots"]["leg"] = true;
     st["headshots"] = true;
     st["bodyshots"] = true;
     st["legshots"] = true;
 
     JsonDocument doc;
     bool ok = false;
-    String url = String(HENRIK_HOST) + "/valorant/v3/matches/" + region + "/" + name + "/" + tag +
+    String url = String(HENRIK_HOST) + "/valorant/v1/stored-matches/" + region + "/" + name + "/" + tag +
                  "?mode=competitive&size=" + String(VAL_RECENT_MATCHES);
     uint32_t t0 = millis();
     int code = httpsGetJson(url, s.apiKey, doc, filter, ok);
-    Serial.printf("[net] matches: %d in %lums, heap %u\n", code, (unsigned long)(millis() - t0), ESP.getFreeHeap());
+    Serial.printf("[net] matches: %d ok=%d in %lums, heap %u\n",
+                  code, ok ? 1 : 0, (unsigned long)(millis() - t0), ESP.getFreeHeap());
 
     if (code != 200 || !ok) {
         if (!v.error[0]) {
             const char *t = httpErrText(code);
             if (t) strlcpy(v.error, t, sizeof(v.error));
+            else if (code == 200) strlcpy(v.error, "Matches parse error", sizeof(v.error));
             else setErr(v.error, sizeof(v.error), "Matches error %d", code);
         }
         return false;
@@ -290,34 +313,30 @@ static bool fetchValMatches(const UserSettings &s, const String &region, const S
     time_t dayStart = timeIsValid() ? localDayStart(time(nullptr)) : 0;
 
     for (JsonObject match : doc["data"].as<JsonArray>()) {
-        JsonObject me;
-        for (JsonObject p : match["players"]["all_players"].as<JsonArray>()) {
-            if (strcasecmp(p["name"] | "", s.riotName) == 0 &&
-                strcasecmp(p["tag"] | "", s.riotTag) == 0) {
-                me = p;
-                break;
-            }
+        JsonObject st2 = match["stats"];
+        if (st2.isNull()) continue;
+
+        const char *team = st2["team"] | "";
+        int redScore = match["teams"]["red"] | -1;
+        int blueScore = match["teams"]["blue"] | -1;
+        int8_t res = 2;
+        if (redScore >= 0 && blueScore >= 0) {
+            if (redScore == blueScore) res = 2;
+            else res = ((strcasecmp(team, "red") == 0) ? (redScore > blueScore) : (blueScore > redScore)) ? 1 : 0;
         }
-        if (me.isNull()) continue;
 
-        const char *team = me["team"] | "";
-        bool redWon = match["teams"]["red"]["has_won"] | false;
-        bool blueWon = match["teams"]["blue"]["has_won"] | false;
-        int8_t res;
-        if (!redWon && !blueWon) res = 2;
-        else res = ((strcasecmp(team, "red") == 0) ? redWon : blueWon) ? 1 : 0;
-
-        JsonObject st2 = me["stats"];
         kills  += st2["kills"] | 0;
         deaths += st2["deaths"] | 0;
-        long h = st2["headshots"] | 0;
+        long h = st2["shots"]["head"].is<long>() ? (long)st2["shots"]["head"] : (long)(st2["headshots"] | 0);
+        long b = st2["shots"]["body"].is<long>() ? (long)st2["shots"]["body"] : (long)(st2["bodyshots"] | 0);
+        long l = st2["shots"]["leg"].is<long>()  ? (long)st2["shots"]["leg"]  : (long)(st2["legshots"] | 0);
         hs    += h;
-        shots += h + (long)(st2["bodyshots"] | 0) + (long)(st2["legshots"] | 0);
+        shots += h + b + l;
         games++;
         if (res == 1) wins++;
         if (nres < VAL_RECENT_MATCHES) results[nres++] = res;
 
-        long start = match["metadata"]["game_start"] | 0L;
+        time_t start = isoToEpoch(match["meta"]["started_at"] | "");
         if (dayStart > 0 && start >= dayStart) {
             if (res == 1) sw++;
             else if (res == 0) sl++;
@@ -404,7 +423,8 @@ static bool fetchValorant(const UserSettings &s) {
     String tag  = urlEncode(s.riotTag);
     String region = s.region;
 
-    if (fetchValMmr(s, region, name, tag, v) && fetchValMatches(s, region, name, tag, v)) {
+    if (fetchValMmr(s, region, name, tag, v)) {
+        fetchValMatches(s, region, name, tag, v);
         fetchValHistory(s, region, name, tag, v);
     }
 
@@ -463,6 +483,7 @@ static bool fetchTickers(const UserSettings &s) {
         bool ok = false;
         String url = String(COINGECKO_HOST) + "/api/v3/coins/markets?vs_currency=usd&ids=" + cgIds +
                      "&sparkline=true&price_change_percentage=24h";
+        bool cryptoOk = false;
         int code = httpsGetJson(url, nullptr, doc, filter, ok);
         if (code == 200 && ok && doc.is<JsonArray>()) {
             for (JsonObject obj : doc.as<JsonArray>()) {
@@ -487,11 +508,51 @@ static bool fetchTickers(const UserSettings &s) {
                         }
                         td.items[i].histN = n;
                     }
-                    if (td.items[i].valid) anyOk = true;
+                    if (td.items[i].valid) { anyOk = true; cryptoOk = true; }
                 }
             }
         } else {
-            Serial.printf("[net] crypto tickers failed: %d\n", code);
+            Serial.printf("[net] coingecko failed: %d\n", code);
+        }
+
+        // Fast Binance fallback if CoinGecko is unreachable or rate-limited
+        if (!cryptoOk) {
+            String syms = "[";
+            int cnt = 0;
+            for (int i = 0; i < TICKER_COUNT; ++i) {
+                if (!cryptoGeckoId(td.items[i].id)) continue;
+                if (cnt++) syms += ',';
+                syms += "\"";
+                syms += td.items[i].id;
+                syms += "USDT\"";
+            }
+            syms += "]";
+            JsonDocument bFilter;
+            bFilter[0]["symbol"] = true;
+            bFilter[0]["lastPrice"] = true;
+            bFilter[0]["priceChangePercent"] = true;
+            JsonDocument bDoc;
+            bool bOk = false;
+            String bUrl = String(BINANCE_HOST) + "/api/v3/ticker/24hr?symbols=" + urlEncode(syms.c_str());
+            int bCode = httpsGetJson(bUrl, nullptr, bDoc, bFilter, bOk);
+            if (bCode == 200 && bOk && bDoc.is<JsonArray>()) {
+                for (JsonObject obj : bDoc.as<JsonArray>()) {
+                    const char *bs = obj["symbol"] | "";
+                    float price = atof(obj["lastPrice"] | "0");
+                    float chg = atof(obj["priceChangePercent"] | "0");
+                    for (int i = 0; i < TICKER_COUNT; ++i) {
+                        String want = String(td.items[i].id) + "USDT";
+                        if (!want.equalsIgnoreCase(bs)) continue;
+                        td.items[i].valid = isfinite(price) && price > 0.0f;
+                        td.items[i].price = price;
+                        td.items[i].change24h = isfinite(chg) ? chg : 0.0f;
+                        td.items[i].hasChange = true;
+                        if (td.items[i].valid) anyOk = true;
+                    }
+                }
+            } else {
+                Serial.printf("[net] binance fallback failed: %d\n", bCode);
+            }
         }
     }
 
@@ -513,6 +574,7 @@ static bool fetchTickers(const UserSettings &s) {
 
         JsonDocument doc;
         bool ok = false;
+        bool fiatOk = false;
         String url = String(FX_HOST) + "/v6/latest/USD";
         int code = httpsGetJson(url, nullptr, doc, filter, ok);
         if (code == 200 && ok && !doc["rates"].isNull()) {
@@ -532,18 +594,75 @@ static bool fetchTickers(const UserSettings &s) {
                     td.items[i].valid = true;
                     td.items[i].hasChange = false;
                     anyOk = true;
+                    fiatOk = true;
                 }
             }
         } else {
             Serial.printf("[net] fx tickers failed: %d\n", code);
+        }
+
+        // jsDelivr currency-api fallback (supports UAH and 150+ world currencies)
+        if (!fiatOk) {
+            JsonDocument f2;
+            JsonObject fu = f2["usd"].to<JsonObject>();
+            fu["usd"] = true;
+            for (int i = 0; i < TICKER_COUNT; ++i) {
+                if (!td.items[i].isFiat) continue;
+                const char *slash = strchr(td.items[i].id, '/');
+                if (!slash) continue;
+                char base[6] = {0}, quote[6] = {0};
+                size_t bl = min((size_t)(slash - td.items[i].id), sizeof(base) - 1);
+                for (size_t k = 0; k < bl; ++k) base[k] = (char)tolower((unsigned char)td.items[i].id[k]);
+                for (size_t k = 0; slash[1 + k] && k < sizeof(quote) - 1; ++k)
+                    quote[k] = (char)tolower((unsigned char)slash[1 + k]);
+                fu[base] = true;
+                fu[quote] = true;
+            }
+            JsonDocument d2;
+            bool ok2 = false;
+            String u2 = String(FX_FALLBACK_HOST) + "/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json";
+            int c2 = httpsGetJson(u2, nullptr, d2, f2, ok2);
+            if (c2 == 200 && ok2 && !d2["usd"].isNull()) {
+                JsonObject rates = d2["usd"];
+                for (int i = 0; i < TICKER_COUNT; ++i) {
+                    if (!td.items[i].isFiat) continue;
+                    const char *slash = strchr(td.items[i].id, '/');
+                    if (!slash) continue;
+                    char base[6] = {0}, quote[6] = {0};
+                    size_t bl = min((size_t)(slash - td.items[i].id), sizeof(base) - 1);
+                    for (size_t k = 0; k < bl; ++k) base[k] = (char)tolower((unsigned char)td.items[i].id[k]);
+                    for (size_t k = 0; slash[1 + k] && k < sizeof(quote) - 1; ++k)
+                        quote[k] = (char)tolower((unsigned char)slash[1 + k]);
+                    float rb = (strcmp(base, "usd") == 0) ? 1.0f : (rates[base] | 0.0f);
+                    float rq = (strcmp(quote, "usd") == 0) ? 1.0f : (rates[quote] | 0.0f);
+                    if (rb > 0.0f && rq > 0.0f) {
+                        td.items[i].price = rq / rb;
+                        td.items[i].valid = true;
+                        td.items[i].hasChange = false;
+                        anyOk = true;
+                    }
+                }
+            } else {
+                Serial.printf("[net] fx fallback failed: %d\n", c2);
+            }
         }
     }
 
     td.updatedMs = millis();
     if (!anyOk) strlcpy(td.error, "Market update failed", sizeof(td.error));
     stateLock();
-    if (anyOk) g_state.tickers = td;
-    else strlcpy(g_state.tickers.error, td.error, sizeof(g_state.tickers.error));
+    if (anyOk) {
+        // Preserve previously valid slots if only one of crypto/fx succeeded this round
+        for (int i = 0; i < TICKER_COUNT; ++i) {
+            if (!td.items[i].valid && g_state.tickers.items[i].valid &&
+                strcmp(td.items[i].id, g_state.tickers.items[i].id) == 0) {
+                td.items[i] = g_state.tickers.items[i];
+            }
+        }
+        g_state.tickers = td;
+    } else {
+        strlcpy(g_state.tickers.error, td.error, sizeof(g_state.tickers.error));
+    }
     g_state.dirtyTickers = true;
     stateUnlock();
     Serial.printf("[net] tickers %s\n", anyOk ? "ok" : "failed");
