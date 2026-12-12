@@ -233,6 +233,7 @@ class Agent(threading.Thread):
             self._sent_art = _ART_UNSET
         self._last_ok_at = now
 
+        ran_cmd = False
         if isinstance(resp, dict):
             cmd = resp.get("cmd")
             if cmd:
@@ -241,11 +242,14 @@ class Agent(threading.Thread):
                         idx = int(str(cmd).split(":", 1)[1])
                         with self._lock:
                             act = self._macros[idx] if 0 <= idx < len(self._macros) else ""
-                        if act and macrosmod.execute_action(act) and act.startswith("media:"):
-                            self.media.nudge()
+                        if act and macrosmod.execute_action(act):
+                            ran_cmd = True
+                            if act.startswith("media:"):
+                                self.media.nudge()
                     except (ValueError, IndexError):
                         pass
                 elif exec_media_cmd(cmd):
+                    ran_cmd = True
                     self.media.nudge()
             if resp.get("sync"):
                 self._config_at = 0.0
@@ -255,6 +259,7 @@ class Agent(threading.Thread):
         self.last_payload = payload
         self._fails = 0
         self._set_status("connected")
+        return ran_cmd
 
     def run(self):
         self.live.start()
@@ -274,7 +279,7 @@ class Agent(threading.Thread):
                     self.reconfigured.clear()
                     continue
                 try:
-                    self._poll_once(board)
+                    fast_sync = bool(self._poll_once(board))
                 except boardmod.Unauthorized:
                     log.warning("board rejected the token: unpaired")
                     was_current = False
@@ -304,7 +309,8 @@ class Agent(threading.Thread):
                             pass
                     self.stop_event.wait(self.RETRY_BACKOFF_SEC)
                     continue
-                self.stop_event.wait(max(self.MIN_LOOP_SLEEP_SEC, self.INTERVAL - (time.monotonic() - started)))
+                delay = 0.35 if fast_sync else max(self.MIN_LOOP_SLEEP_SEC, self.INTERVAL - (time.monotonic() - started))
+                self.stop_event.wait(delay)
         finally:
             self.live.stop_event.set()
             self.media.stop_event.set()
