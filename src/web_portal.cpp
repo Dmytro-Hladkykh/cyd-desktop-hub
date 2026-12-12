@@ -6,6 +6,8 @@
 #include <WiFiUdp.h>
 #include <Update.h>
 #include <esp_random.h>
+#include <esp_timer.h>
+#include <lwip/sockets.h>
 #include <ArduinoJson.h>
 #include <math.h>
 
@@ -1193,8 +1195,51 @@ static bool s_otaStarted = false;
 static size_t s_otaWritten = 0;
 static char s_otaErr[32] = "";
 
+// WebServer reads a multipart upload byte by byte and waits for each byte with no
+// timeout while the socket is open (_uploadReadByte). A client that stops sending
+// mid-upload, or vanishes without closing the connection, blocks the loop task, so
+// UI and HTTP, until TCP gives up, which for a silent peer may be never. This timer
+// shuts the socket down after OTA_STALL_US without progress; the library then sees
+// the disconnect and aborts the upload.
+static const uint64_t OTA_STALL_US = 10ULL * 1000 * 1000;
+static esp_timer_handle_t s_otaStallTimer = nullptr;
+static volatile int s_otaStallFd = -1;
+
+static void otaStallFire(void *) {
+    int fd = s_otaStallFd;
+    s_otaStallFd = -1;
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
+}
+
+static void otaStallKick() {
+    if (!s_otaStallTimer || s_otaStallFd < 0) return;
+    esp_timer_stop(s_otaStallTimer);
+    esp_timer_start_once(s_otaStallTimer, OTA_STALL_US);
+}
+
+static void otaStallArm(int fd) {
+    if (!s_otaStallTimer) {
+        esp_timer_create_args_t args = {};
+        args.callback = otaStallFire;
+        args.name = "ota_stall";
+        if (esp_timer_create(&args, &s_otaStallTimer) != ESP_OK) return;
+    }
+    s_otaStallFd = fd;
+    otaStallKick();
+}
+
+static void otaStallDisarm() {
+    s_otaStallFd = -1;
+    if (s_otaStallTimer) esp_timer_stop(s_otaStallTimer);
+}
+
 static void handleOtaUpload() {
     HTTPUpload &up = server.upload();
+    // Armed for every upload, rejected ones included: the library reads the whole
+    // file either way.
+    if (up.status == UPLOAD_FILE_START) otaStallArm(server.client().fd());
+    else if (up.status == UPLOAD_FILE_WRITE) otaStallKick();
+    else otaStallDisarm();
     if (up.status == UPLOAD_FILE_START) {
         s_otaAuthOk = validHostHeader() && server.header("X-CYD-UI") == "1";
         String origin = server.header("Origin");
@@ -1270,6 +1315,7 @@ static void handleOtaUpload() {
 }
 
 static void handleOtaDone() {
+    otaStallDisarm();
     if (!s_otaAuthOk) {
         sendErr(403, s_otaErr[0] ? s_otaErr : "csrf");
         return;
