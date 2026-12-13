@@ -765,5 +765,8 @@ static void netTask(void *) {
 }
 
 void networkStart() {
-    xTaskCreatePinnedToCore(netTask, "net", NET_TASK_STACK, nullptr, 1, nullptr, 0);
+    // Idle priority: a TLS handshake or a long JSON parse is CPU-bound for seconds.
+    // At priority 1 it starved IDLE0 while OTA flash writes also stalled core 0,
+    // and the task watchdog fired. Time slicing with IDLE0 keeps it fed.
+    xTaskCreatePinnedToCore(netTask, "net", NET_TASK_STACK, nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }
