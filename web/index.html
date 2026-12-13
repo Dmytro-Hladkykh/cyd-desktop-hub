@@ -305,6 +305,23 @@ details.fold .fold-body{padding:2px 0 14px}
 .mini-btn{padding:4px 8px;border-radius:7px;border:1px solid var(--border);background:var(--elev);color:var(--sub);font-size:11px;font-weight:600;cursor:pointer}
 .mini-btn:hover{border-color:var(--border-hi);color:var(--text)}
 .mini-btn.on{border-color:var(--accent);color:var(--accent)}
+.mac-head{display:flex;align-items:center;gap:8px}
+.mac-prev{display:flex;gap:5px;flex:none}
+.mac-tile{width:44px;height:38px;background:#1e1e2e;display:flex;align-items:center;justify-content:center;position:relative}
+.mac-chip{width:28px;height:28px;display:flex;align-items:center;justify-content:center}
+.mac-tile svg,.ico-cell svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mac-tile img{width:24px;height:24px;image-rendering:pixelated}
+.mac-tile small{position:absolute;bottom:-14px;left:0;right:0;text-align:center;font-size:9.5px;color:var(--muted)}
+.mac-prev{padding-bottom:12px}
+.ico-btn{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--elev);color:var(--text);font-size:12px;cursor:pointer;flex:none}
+.ico-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ico-pick{border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--elev)}
+.ico-pick .input{padding:6px 9px;font-size:12px;margin-bottom:6px}
+.ico-grp{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:6px 0 4px}
+.ico-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(32px,1fr));gap:4px}
+.ico-cell{height:32px;display:flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid transparent;background:var(--bg);color:var(--text);cursor:pointer}
+.ico-cell:hover{border-color:var(--border-hi)}
+.ico-cell.on{border-color:var(--accent);color:var(--accent)}
 .ota-bar{height:8px;background:var(--bg);border-radius:99px;overflow:hidden;border:1px solid var(--border);margin:10px 0 6px;display:none}
 .ota-bar.show{display:block}
 .ota-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .15s}
@@ -883,12 +900,14 @@ en:{
   tk_fold:"Market tickers (4 slots)",
   tk_hint:"Pick a crypto (18 coins) or type any world currency pair like USD/UAH, GBP/UAH, CHF/EUR, USD/JPY.",
   mac_fold:"Macro Pad buttons (6 slots)",
-  mac_hint:"Pick a preset, enable Toggle for ON/OFF & slash indicators (real Windows sync for Mic/Audio Mute & Play), or upload a custom PNG/JPG icon.",
+  mac_hint:"Pick an action preset and an icon, or upload your own PNG/JPG. With Toggle on, the button fills with its color and swaps to the \"on\" icon (Mic/Audio Mute and Play follow Windows).",
   mac_save:"Save buttons",
   mac_tog:"Toggle",
-  mac_ico_up:"Icon",
+  mac_ico_up:"Upload",
   mac_ico_ok:"Custom icon",
   mac_ico_clr:"Clear",
+  mac_ico_pick:"Icon",mac_ico_find:"Search icons",mac_off:"Off",mac_on:"On",
+  ig_voice:"Voice and sound",ig_media:"Media and capture",ig_system:"System",ig_apps:"Apps",
   t_badtk:"Use a listed crypto (BTC, ETH...) or a pair like USD/UAH",
   ota_fold:"Firmware update over Wi-Fi (OTA)",
   ota_hint:"Upload a cyd-desktop-hub-*-update.bin file from GitHub Releases to update wirelessly.",
@@ -978,12 +997,14 @@ uk:{
   tk_fold:"Тікери ринку (4 слоти)",
   tk_hint:"Оберіть крипту (18 монет) або введіть будь-яку світову валютну пару: USD/UAH, GBP/UAH, CHF/EUR, USD/JPY.",
   mac_fold:"Кнопки макро-панелі (6 слотів)",
-  mac_hint:"Оберіть пресет, увімкніть Toggle для індикації ON/OFF і перекреслення (синхронізація з Windows для Mic/Audio Mute та Play) або завантажте свою PNG/JPG іконку.",
+  mac_hint:"Оберіть пресет дії та іконку або завантажте свою PNG/JPG. Якщо увімкнено перемикач, кнопка заливається своїм кольором і показує іконку стану \"увімкнено\" (Mic/Audio Mute та Play синхронізуються з Windows).",
   mac_save:"Зберегти кнопки",
   mac_tog:"Перемикач",
-  mac_ico_up:"Іконка",
+  mac_ico_up:"Завантажити",
   mac_ico_ok:"Своя іконка",
   mac_ico_clr:"Скинути",
+  mac_ico_pick:"Іконка",mac_ico_find:"Пошук іконок",mac_off:"Вимк.",mac_on:"Увімк.",
+  ig_voice:"Голос і звук",ig_media:"Медіа і запис",ig_system:"Система",ig_apps:"Застосунки",
   t_badtk:"Введіть крипту (BTC, ETH...) або пару на кшталт USD/UAH",
   ota_fold:"Оновлення прошивки по Wi-Fi (OTA)",
   ota_hint:"Оберіть файл cyd-desktop-hub-*-update.bin із GitHub Releases для бездротового оновлення.",
@@ -1053,19 +1074,19 @@ const CRYPTO_IDS=["BTC","ETH","SOL","TON","BNB","XRP","DOGE","LTC","ADA","AVAX",
 const TK_PRESETS=[...CRYPTO_IDS,"USD/UAH","EUR/UAH","GBP/UAH","CHF/UAH","USD/PLN","EUR/PLN","EUR/USD","GBP/USD","USD/JPY","USD/CZK"];
 const MAC_PRESETS=[
   ["Custom","",false],
-  ["Mic Mute (Win)","sys:mic_mute",true],
-  ["Mute Discord","hotkey:ctrl+shift+m",true],
-  ["Deafen Discord","hotkey:ctrl+shift+d",true],
-  ["Mute Audio","media:mute",true],
-  ["Play / Pause","media:play_pause",true],
-  ["Next Track","media:next",false],
-  ["Screenshot","hotkey:win+shift+s",false],
-  ["Save Clip","hotkey:alt+f10",false],
-  ["Lock PC","hotkey:win+l",false],
-  ["Task Manager","hotkey:ctrl+shift+esc",false],
-  ["YouTube","url:https://youtube.com",false]
+  ["Mic Mute (Win)","sys:mic_mute",true,0],
+  ["Mute Discord","hotkey:ctrl+shift+m",true,0],
+  ["Deafen Discord","hotkey:ctrl+shift+d",true,16],
+  ["Mute Audio","media:mute",true,6],
+  ["Play / Pause","media:play_pause",true,4],
+  ["Next Track","media:next",false,19],
+  ["Screenshot","hotkey:win+shift+s",false,1],
+  ["Save Clip","hotkey:alt+f10",false,2],
+  ["Lock PC","hotkey:win+l",false,3],
+  ["Task Manager","hotkey:ctrl+shift+esc",false,22],
+  ["YouTube","url:https://youtube.com",false,13]
 ];
-const MAC_ICONS=["Mic","Shot","Clip","Lock","Play","Bell","Vol","Gear","Sync","Key","Discord","Spotify","OBS","YouTube","Steam","Web"];
+/*PRESET-ICONS*/const PRESET_ICONS={"g":["voice","media","media","system","media","voice","voice","system","system","system","apps","apps","apps","apps","apps","apps","voice","media","media","media","media","media","system","media","system","system","system","system","system","system","system","system","system","system","system","apps","apps","apps","apps","system","system","system","apps","apps","apps","apps","apps","apps","apps"],"n":["microphone","screenshot","movie","lock","player-play","bell","volume","settings","refresh","keyboard","discord","spotify","OBS","youtube","steam","world","headphones","camera","video","player-skip-forward","player-skip-back","player-stop","device-desktop","broadcast","power","moon","bulb","sun","terminal-2","folder","calculator","clipboard","copy","search","home","mail","message","code","device-gamepad-2","eye","wifi","bolt","star","heart","twitch","chrome","telegram","github","vscode"],"b":["","","","","","","","","","","5865F2","1DB954","3A3D4A","E62117","2A475E","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","9146FF","4285F4","29A9EB","24292F","007ACC"],"s":["<path d=\"M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5\" /> <path d=\"M5 10a7 7 0 0 0 14 0\" /> <path d=\"M8 21l8 0\" /> <path d=\"M12 17l0 4\" />","<path d=\"M7 19a2 2 0 0 1 -2 -2\" /> <path d=\"M5 13v-2\" /> <path d=\"M5 7a2 2 0 0 1 2 -2\" /> <path d=\"M11 5h2\" /> <path d=\"M17 5a2 2 0 0 1 2 2\" /> <path d=\"M19 11v2\" /> <path d=\"M19 17v4\" /> <path d=\"M21 19h-4\" /> <path d=\"M13 19h-2\" />","<path d=\"M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12\" /> <path d=\"M8 4l0 16\" /> <path d=\"M16 4l0 16\" /> <path d=\"M4 8l4 0\" /> <path d=\"M4 16l4 0\" /> <path d=\"M4 12l16 0\" /> <path d=\"M16 8l4 0\" /> <path d=\"M16 16l4 0\" />","<path d=\"M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6\" /> <path d=\"M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M8 11v-4a4 4 0 1 1 8 0v4\" />","<path d=\"M7 4v16l13 -8l-13 -8\" />","<path d=\"M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6\" /> <path d=\"M9 17v1a3 3 0 0 0 6 0v-1\" />","<path d=\"M15 8a5 5 0 0 1 0 8\" /> <path d=\"M17.7 5a9 9 0 0 1 0 14\" /> <path d=\"M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5\" />","<path d=\"M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065\" /> <path d=\"M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0\" />","<path d=\"M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4\" /> <path d=\"M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4\" />","<path d=\"M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8\" /> <path d=\"M6 10l0 .01\" /> <path d=\"M10 10l0 .01\" /> <path d=\"M14 10l0 .01\" /> <path d=\"M18 10l0 .01\" /> <path d=\"M6 14l0 .01\" /> <path d=\"M18 14l0 .01\" /> <path d=\"M10 14l4 .01\" />","<path d=\"M8 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M14 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M15.5 17c0 1 1.5 3 2 3c1.5 0 2.833 -1.667 3.5 -3c.667 -1.667 .5 -5.833 -1.5 -11.5c-1.457 -1.015 -3 -1.34 -4.5 -1.5l-.972 1.923a11.913 11.913 0 0 0 -4.053 0l-.975 -1.923c-1.5 .16 -3.043 .485 -4.5 1.5c-2 5.667 -2.167 9.833 -1.5 11.5c.667 1.333 2 3 3.5 3c.5 0 2 -2 2 -3\" /> <path d=\"M7 16.5c3.5 1 6.5 1 10 0\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" /> <path d=\"M8 11.973c2.5 -1.473 5.5 -.973 7.5 .527\" /> <path d=\"M9 15c1.5 -1 4 -1 5 .5\" /> <path d=\"M7 9c2 -1 6 -2 10 .5\" />","<path d=\"M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" /> <path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" />","<path d=\"M2 8a4 4 0 0 1 4 -4h12a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-12a4 4 0 0 1 -4 -4v-8\" /> <path d=\"M10 9l5 3l-5 3l0 -6\" />","<path d=\"M16.5 5a4.5 4.5 0 1 1 -.653 8.953l-4.347 3.009l0 .038a3 3 0 0 1 -2.824 3l-.176 0a3 3 0 0 1 -2.94 -2.402l-2.56 -1.098v-3.5l3.51 1.755a2.989 2.989 0 0 1 2.834 -.635l2.727 -3.818a4.5 4.5 0 0 1 4.429 -5.302\" /> <path d=\"M15.5 9.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" fill=\"currentColor\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0\" /> <path d=\"M3.6 9h16.8\" /> <path d=\"M3.6 15h16.8\" /> <path d=\"M11.5 3a17 17 0 0 0 0 18\" /> <path d=\"M12.5 3a17 17 0 0 1 0 18\" />","<path d=\"M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M15 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M4 15v-3a8 8 0 0 1 16 0v3\" />","<path d=\"M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2\" /> <path d=\"M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0\" />","<path d=\"M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4\" /> <path d=\"M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8\" />","<path d=\"M4 5v14l12 -7l-12 -7\" /> <path d=\"M20 5l0 14\" />","<path d=\"M20 5v14l-12 -7l12 -7\" /> <path d=\"M4 5l0 14\" />","<path d=\"M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10\" />","<path d=\"M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10\" /> <path d=\"M7 20h10\" /> <path d=\"M9 16v4\" /> <path d=\"M15 16v4\" />","<path d=\"M18.364 19.364a9 9 0 1 0 -12.728 0\" /> <path d=\"M15.536 16.536a5 5 0 1 0 -7.072 0\" /> <path d=\"M11 13a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" />","<path d=\"M7 6a7.75 7.75 0 1 0 10 0\" /> <path d=\"M12 4l0 8\" />","<path d=\"M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008\" />","<path d=\"M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7\" /> <path d=\"M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3\" /> <path d=\"M9.7 17l4.6 0\" />","<path d=\"M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0\" /> <path d=\"M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7\" />","<path d=\"M8 9l3 3l-3 3\" /> <path d=\"M13 15l3 0\" /> <path d=\"M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12\" />","<path d=\"M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2\" />","<path d=\"M4 5a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -14\" /> <path d=\"M8 8a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v1a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1l0 -1\" /> <path d=\"M8 14l0 .01\" /> <path d=\"M12 14l0 .01\" /> <path d=\"M16 14l0 .01\" /> <path d=\"M8 17l0 .01\" /> <path d=\"M12 17l0 .01\" /> <path d=\"M16 17l0 .01\" />","<path d=\"M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2\" /> <path d=\"M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2\" />","<path d=\"M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666\" /> <path d=\"M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1\" />","<path d=\"M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0\" /> <path d=\"M21 21l-6 -6\" />","<path d=\"M5 12l-2 0l9 -9l9 9l-2 0\" /> <path d=\"M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7\" /> <path d=\"M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6\" />","<path d=\"M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10\" /> <path d=\"M3 7l9 6l9 -6\" />","<path d=\"M8 9h8\" /> <path d=\"M8 13h6\" /> <path d=\"M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12\" />","<path d=\"M7 8l-4 4l4 4\" /> <path d=\"M17 8l4 4l-4 4\" /> <path d=\"M14 4l-4 16\" />","<path d=\"M12 5h3.5a5 5 0 0 1 0 10h-5.5l-4.015 4.227a2.3 2.3 0 0 1 -3.923 -2.035l1.634 -8.173a5 5 0 0 1 4.904 -4.019h3.4\" /> <path d=\"M14 15l4.07 4.284a2.3 2.3 0 0 0 3.925 -2.023l-1.6 -8.232\" /> <path d=\"M8 9v2\" /> <path d=\"M7 10h2\" /> <path d=\"M14 10h2\" />","<path d=\"M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\" /> <path d=\"M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6\" />","<path d=\"M12 18l.01 0\" /> <path d=\"M9.172 15.172a4 4 0 0 1 5.656 0\" /> <path d=\"M6.343 12.343a8 8 0 0 1 11.314 0\" /> <path d=\"M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0\" />","<path d=\"M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11\" />","<path d=\"M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873l-6.158 -3.245\" />","<path d=\"M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572\" />","<path d=\"M4 5v11a1 1 0 0 0 1 1h2v4l4 -4h5.584c.266 0 .52 -.105 .707 -.293l2.415 -2.414c.187 -.188 .293 -.442 .293 -.708v-8.585a1 1 0 0 0 -1 -1h-14a1 1 0 0 0 -1 1l.001 0\" /> <path d=\"M16 8l0 4\" /> <path d=\"M12 8l0 4\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" /> <path d=\"M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0\" /> <path d=\"M12 9h8.4\" /> <path d=\"M14.598 13.5l-4.2 7.275\" /> <path d=\"M9.402 13.5l-4.2 -7.275\" />","<path d=\"M15 10l-4 4l6 6l4 -16l-18 7l4 2l2 6l3 -4\" />","<path d=\"M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5\" />","<path d=\"M16 3v18l4 -2.5v-13l-4 -2.5\" /> <path d=\"M9.165 13.903l-4.165 3.597l-2 -1l4.333 -4.5m1.735 -1.802l6.932 -7.198v5l-4.795 4.141\" /> <path d=\"M16 16.5l-11 -10l-2 1l13 13.5\" />"],"o":["<path d=\"M3 3l18 18\" /> <path d=\"M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -.13 .874m-2 2a3 3 0 0 1 -3.87 -2.872v-1\" /> <path d=\"M5 10a7 7 0 0 0 10.846 5.85m2 -2a6.967 6.967 0 0 0 1.152 -3.85\" /> <path d=\"M8 21l8 0\" /> <path d=\"M12 17l0 4\" />","","","","<path d=\"M6 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12\" /> <path d=\"M14 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12\" />","<path d=\"M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707\" /> <path d=\"M9 17v1a3 3 0 0 0 6 0v-1\" /> <path d=\"M3 3l18 18\" />","<path d=\"M15 8a5 5 0 0 1 1.912 4.934m-1.377 2.602a5 5 0 0 1 -.535 .464\" /> <path d=\"M17.7 5a9 9 0 0 1 2.362 11.086m-1.676 2.299a9 9 0 0 1 -.686 .615\" /> <path d=\"M9.069 5.054l.431 -.554a.8 .8 0 0 1 1.5 .5v2m0 4v8a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l1.294 -1.664\" /> <path d=\"M3 3l18 18\" />","","","","","","","","","","<path d=\"M3 3l18 18\" /> <path d=\"M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M17 13h1a2 2 0 0 1 2 2v1m-.589 3.417c-.361 .36 -.86 .583 -1.411 .583h-1a2 2 0 0 1 -2 -2v-3\" /> <path d=\"M4 15v-3c0 -2.21 .896 -4.21 2.344 -5.658m2.369 -1.638a8 8 0 0 1 11.287 7.296v3\" />","<path d=\"M8.297 4.289a.997 .997 0 0 1 .703 -.289h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v8m-1.187 2.828c-.249 .11 -.524 .172 -.813 .172h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2h1c.298 0 .58 -.065 .834 -.181\" /> <path d=\"M10.422 10.448a3 3 0 1 0 4.15 4.098\" /> <path d=\"M3 3l18 18\" />","<path d=\"M3 3l18 18\" /> <path d=\"M15 11v-1l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -.675 .946\" /> <path d=\"M10 6h3a2 2 0 0 1 2 2v3m0 4v1a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2h1\" />","","","","","<path d=\"M18.364 19.364a9 9 0 0 0 -9.721 -14.717m-2.488 1.509a9 9 0 0 0 -.519 13.208\" /> <path d=\"M15.536 16.536a5 5 0 0 0 -3.536 -8.536m-3 1a5 5 0 0 0 -.535 7.536\" /> <path d=\"M12 12a1 1 0 1 0 1 1\" /> <path d=\"M3 3l18 18\" />","","","<path d=\"M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7\" /> <path d=\"M11.089 7.083a5 5 0 0 1 5.826 5.84m-1.378 2.611a5.012 5.012 0 0 1 -.537 .466a3.5 3.5 0 0 0 -1 3a2 2 0 1 1 -4 0a3.5 3.5 0 0 0 -1 -3a5 5 0 0 1 -.528 -7.544\" /> <path d=\"M9.7 17h4.6\" /> <path d=\"M3 3l18 18\" />","","","","","","","","","","","","","<path d=\"M10.585 10.587a2 2 0 0 0 2.829 2.828\" /> <path d=\"M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87\" /> <path d=\"M3 3l18 18\" />","<path d=\"M12 18l.01 0\" /> <path d=\"M9.172 15.172a4 4 0 0 1 5.656 0\" /> <path d=\"M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2\" /> <path d=\"M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374\" /> <path d=\"M3 3l18 18\" />","","","","","","","",""]};/*/PRESET-ICONS*/
 const MAC_COLS=["Blue","Mauve","Red","Green","Peach","Teal"];
 const t=k=>(L[lang][k]??L.en[k]??k);
 function syncCustomUI(){
@@ -1168,20 +1189,77 @@ async function uploadMacroIcon(slot,b64){
   renderMacros();
   toast(t("t_saved"),"ok");
 }
+const MAC_HEX=["89b4fa","cba6f7","f38ba8","a6e3a1","fab387","94e2d5"];
+const MAC_GROUPS=["voice","media","system","apps"];
+const macArt={};let macPick=-1,macFind="";
+const icoSvg=b=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+b+'</svg>';
+function macTile(m,i,on){
+  const ic=Math.min(+m.icon||0,PRESET_ICONS.s.length-1),brand=PRESET_ICONS.b[ic];
+  const col="#"+(brand||MAC_HEX[m.color]||MAC_HEX[0]);
+  const tile=document.createElement("div");tile.className="mac-tile";
+  if(on)tile.style.background=col;
+  const chip=document.createElement("div");chip.className="mac-chip";
+  if(!on&&!m.has_icon)chip.style.background=brand?col:col+"33";
+  if(m.has_icon&&macArt[i]){const im=document.createElement("img");im.src=macArt[i];im.alt="";chip.appendChild(im);}
+  else{
+    const body=m.has_icon?'<path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/>'
+      :(on&&PRESET_ICONS.o[ic]?PRESET_ICONS.o[ic]:PRESET_ICONS.s[ic]);
+    chip.innerHTML=icoSvg(body);
+    chip.style.color=on?(brand?"#fff":"#1e1e2e"):(brand?"#fff":col);
+  }
+  const cap=document.createElement("small");cap.textContent=t(on?"mac_on":"mac_off");
+  tile.appendChild(chip);tile.appendChild(cap);
+  return tile;
+}
+function macPicker(i){
+  const box=document.createElement("div");box.className="ico-pick";
+  const q=document.createElement("input");q.className="input";q.placeholder=t("mac_ico_find");q.value=macFind;
+  const body=document.createElement("div");
+  const fill=()=>{
+    body.innerHTML="";const f=macFind.trim().toLowerCase();
+    MAC_GROUPS.forEach(g=>{
+      const idx=PRESET_ICONS.g.map((x,k)=>k).filter(k=>PRESET_ICONS.g[k]===g&&(!f||PRESET_ICONS.n[k].includes(f)||t("ig_"+g).toLowerCase().includes(f)));
+      if(!idx.length)return;
+      const h=document.createElement("div");h.className="ico-grp";h.textContent=t("ig_"+g);body.appendChild(h);
+      const grid=document.createElement("div");grid.className="ico-grid";
+      idx.forEach(k=>{
+        const c=document.createElement("button");c.type="button";c.className="ico-cell"+(k===(+curMacros[i].icon||0)?" on":"");
+        c.title=PRESET_ICONS.n[k];c.setAttribute("aria-label",PRESET_ICONS.n[k]);c.innerHTML=icoSvg(PRESET_ICONS.s[k]);
+        if(PRESET_ICONS.b[k]){c.style.background="#"+PRESET_ICONS.b[k];c.style.color="#fff";}
+        c.onclick=()=>{curMacros[i].icon=k;macPick=-1;renderMacros();};
+        grid.appendChild(c);
+      });
+      body.appendChild(grid);
+    });
+  };
+  q.oninput=()=>{macFind=q.value;fill();};
+  box.appendChild(q);box.appendChild(body);fill();
+  setTimeout(()=>q.focus(),0);
+  return box;
+}
 function renderMacros(){
   const g=$("macGrid");if(!g)return;g.innerHTML="";
   curMacros.forEach((m,i)=>{
     const card=document.createElement("div");card.className="mac-card";
-    const r1=document.createElement("div");r1.className="mac-row";
+    const head=document.createElement("div");head.className="mac-head";
+    const prev=document.createElement("div");prev.className="mac-prev";
+    prev.appendChild(macTile(m,i,false));
+    if(m.toggle)prev.appendChild(macTile(m,i,true));
     const lbl=document.createElement("input");lbl.className="input";lbl.maxLength=13;lbl.value=m.label||"";lbl.placeholder="Button "+(i+1);
+    lbl.style.cssText="padding:7px 9px;font-size:12.5px";
     lbl.oninput=()=>curMacros[i].label=lbl.value;
-    const ico=document.createElement("select");ico.style.width="84px";
-    MAC_ICONS.forEach((n,idx)=>{const o=document.createElement("option");o.value=idx;o.textContent=n;ico.appendChild(o);});
-    ico.value=String(m.icon||0);ico.onchange=()=>curMacros[i].icon=+ico.value;
-    const col=document.createElement("select");col.style.width="74px";
+    head.appendChild(prev);head.appendChild(lbl);
+
+    const r1=document.createElement("div");r1.className="mac-row";
+    const ib=document.createElement("button");ib.type="button";ib.className="ico-btn";
+    ib.innerHTML=icoSvg(PRESET_ICONS.s[Math.min(+m.icon||0,PRESET_ICONS.s.length-1)]);
+    ib.appendChild(document.createTextNode(t("mac_ico_pick")));
+    ib.setAttribute("aria-expanded",macPick===i?"true":"false");
+    ib.onclick=()=>{macPick=macPick===i?-1:i;renderMacros();};
+    const col=document.createElement("select");col.style.width="84px";
     MAC_COLS.forEach((n,idx)=>{const o=document.createElement("option");o.value=idx;o.textContent=n;col.appendChild(o);});
-    col.value=String(m.color||0);col.onchange=()=>curMacros[i].color=+col.value;
-    r1.appendChild(lbl);r1.appendChild(ico);r1.appendChild(col);
+    col.value=String(m.color||0);col.onchange=()=>{curMacros[i].color=+col.value;renderMacros();};
+    r1.appendChild(ib);r1.appendChild(col);
 
     const r2=document.createElement("div");r2.className="mac-row";
     const pre=document.createElement("select");pre.style.width="126px";
@@ -1192,15 +1270,17 @@ function renderMacros(){
     const r3=document.createElement("div");r3.className="mac-foot";
     const togLbl=document.createElement("label");
     const tog=document.createElement("input");tog.type="checkbox";tog.checked=!!m.toggle;
-    tog.onchange=()=>curMacros[i].toggle=tog.checked;
+    tog.onchange=()=>{curMacros[i].toggle=tog.checked;renderMacros();};
     togLbl.appendChild(tog);togLbl.appendChild(document.createTextNode(t("mac_tog")));
     pre.onchange=()=>{
       if(pre.value){
         act.value=pre.value;curMacros[i].action=pre.value;
         const f=MAC_PRESETS.find(p=>p[1]===pre.value);
         if(f){
-          tog.checked=!!f[2];curMacros[i].toggle=!!f[2];
-          if(!lbl.value){lbl.value=f[0].slice(0,13);curMacros[i].label=lbl.value;}
+          curMacros[i].toggle=!!f[2];
+          if(f[3]!==undefined&&!curMacros[i].has_icon)curMacros[i].icon=f[3];
+          if(!curMacros[i].label)curMacros[i].label=f[0].slice(0,13);
+          renderMacros();
         }
       }
     };
@@ -1210,8 +1290,8 @@ function renderMacros(){
     const icoAct=document.createElement("div");icoAct.className="mac-ico-act";
     const fi=document.createElement("input");fi.type="file";fi.accept="image/*";fi.style.display="none";
     fi.onchange=async()=>{
-      if(!fi.files[0])return;
-      try{const b64=await imageToRgb565B64(fi.files[0]);await uploadMacroIcon(i,b64);}
+      const file=fi.files[0];if(!file)return;
+      try{const b64=await imageToRgb565B64(file);macArt[i]=URL.createObjectURL(file);await uploadMacroIcon(i,b64);}
       catch(e){toast(t("t_err"),"err");}
       fi.value="";
     };
@@ -1221,12 +1301,14 @@ function renderMacros(){
     icoAct.appendChild(fi);icoAct.appendChild(upBtn);
     if(m.has_icon){
       const clr=document.createElement("button");clr.type="button";clr.className="mini-btn";clr.textContent="\u00d7";clr.title=t("mac_ico_clr");
-      clr.onclick=async()=>{try{await uploadMacroIcon(i,"");}catch(e){toast(t("t_err"),"err");}};
+      clr.onclick=async()=>{try{delete macArt[i];await uploadMacroIcon(i,"");}catch(e){toast(t("t_err"),"err");}};
       icoAct.appendChild(clr);
     }
     r3.appendChild(togLbl);r3.appendChild(icoAct);
 
-    card.appendChild(r1);card.appendChild(r2);card.appendChild(r3);
+    card.appendChild(head);card.appendChild(r1);
+    if(macPick===i)card.appendChild(macPicker(i));
+    card.appendChild(r2);card.appendChild(r3);
     g.appendChild(card);
   });
 }
