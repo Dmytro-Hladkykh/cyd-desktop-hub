@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "icons.h"
+#include "macro_icons.h"
 #include "theme.h"
 #include <lvgl.h>
 #include <time.h>
@@ -109,15 +110,13 @@ static lv_obj_t *s_otaBox, *s_otaBar, *s_otaPctLbl;
 static lv_obj_t *n_down, *n_up, *n_link, *pc_overlay, *pc_overlay_ip;
 
 // Macro Pad (SCR_DECK)
-static lv_obj_t *d_btns[MACRO_COUNT], *d_icoBg[MACRO_COUNT], *d_ico[MACRO_COUNT];
-static lv_obj_t *d_img[MACRO_COUNT], *d_slash[MACRO_COUNT], *d_dot[MACRO_COUNT];
+static lv_obj_t *d_btns[MACRO_COUNT], *d_icoBg[MACRO_COUNT], *d_img[MACRO_COUNT];
 static lv_obj_t *d_overlay, *d_overlay_ip;
 static MacroSlot s_macrosCache[MACRO_COUNT];
 static const uint8_t *s_macroIconPtrs[MACRO_COUNT] = {nullptr};
 static uint8_t s_macroIconMask = 0;
 static uint8_t s_macroActiveMask = 0;
 static lv_img_dsc_t s_macroIconDsc[MACRO_COUNT];
-static const lv_point_t s_slashPts[2] = {{5, 5}, {31, 31}};
 
 // Crypto & FX Tickers (SCR_TICKER)
 static lv_obj_t *tk_cards[TICKER_COUNT], *tk_dot[TICKER_COUNT], *tk_sym[TICKER_COUNT];
@@ -1537,85 +1536,47 @@ static uint32_t macroAccent(uint8_t c) {
     return pal[c < MACRO_COLOR_COUNT ? c : 0];
 }
 
-static const char *macroIconSym(uint8_t i) {
-    static const char *const SYMS[MACRO_ICON_COUNT] = {
-        LV_SYMBOL_AUDIO, LV_SYMBOL_IMAGE, LV_SYMBOL_VIDEO, LV_SYMBOL_POWER, LV_SYMBOL_PLAY,
-        LV_SYMBOL_BELL, LV_SYMBOL_VOLUME_MID, LV_SYMBOL_SETTINGS, LV_SYMBOL_REFRESH, LV_SYMBOL_KEYBOARD,
-        "DC", LV_SYMBOL_AUDIO, "OBS", LV_SYMBOL_PLAY, "STM", "WEB",
-    };
-    return SYMS[i < MACRO_ICON_COUNT ? i : 0];
-}
-
-static bool macroIsBrandIcon(uint8_t i, uint32_t &bgOut) {
-    if (i < 10 || i >= MACRO_ICON_COUNT) return false;
-    static const uint32_t BRANDS[6] = {0x5865F2, 0x1DB954, 0x3A3D4A, 0xE62117, 0x2A475E, 0x4285F4};
-    bgOut = BRANDS[i - 10];
-    return true;
-}
-
-static bool macroUsesSlash(const MacroSlot &m) {
-    if (strstr(m.action, "mute") || strstr(m.action, "deaf")) return true;
-    return m.icon == 0 || m.icon == 5 || m.icon == 6 || m.icon == 10;
-}
-
+// Toggle look (design A): off = neutral tile, tinted icon on a soft chip;
+// on = the whole tile in the slot (or brand) color, icon swapped to its "on" glyph.
 static void applyMacroVisual(int i) {
     if (i < 0 || i >= MACRO_COUNT || !d_btns[i]) return;
     const MacroSlot &m = s_macrosCache[i];
-    uint32_t col = macroAccent(m.color);
+    const MacroPresetIcon &pi = MACRO_PRESET_ICONS[m.icon < MACRO_ICON_COUNT ? m.icon : 0];
+    uint32_t col = pi.brand ? pi.brand : macroAccent(m.color);
     bool active = m.toggle && ((s_macroActiveMask & (1U << i)) != 0);
-    bool slash = active && macroUsesSlash(m);
-    uint32_t hiCol = slash ? s_th.red : col;
+    bool custom = ((s_macroIconMask & (1U << i)) != 0) && (s_macroIconPtrs[i] != nullptr);
 
-    bool hasCustom = ((s_macroIconMask & (1U << i)) != 0) && (s_macroIconPtrs[i] != nullptr);
-    if (hasCustom) {
-        s_macroIconDsc[i].header.cf = LV_IMG_CF_TRUE_COLOR;
-        s_macroIconDsc[i].header.always_zero = 0;
-        s_macroIconDsc[i].header.reserved = 0;
-        s_macroIconDsc[i].header.w = MACRO_ICON_SIZE;
-        s_macroIconDsc[i].header.h = MACRO_ICON_SIZE;
-        s_macroIconDsc[i].data_size = MACRO_ICON_BYTES;
-        s_macroIconDsc[i].data = s_macroIconPtrs[i];
-        lv_img_set_src(d_img[i], &s_macroIconDsc[i]);
-        lv_obj_clear_flag(d_img[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(d_ico[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_opa(d_icoBg[i], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(d_icoBg[i], 0, 0);
+    lv_img_dsc_t &d = s_macroIconDsc[i];
+    d.header.always_zero = 0;
+    d.header.reserved = 0;
+    if (custom) {
+        d.header.cf = LV_IMG_CF_TRUE_COLOR;
+        d.header.w = d.header.h = MACRO_ICON_SIZE;
+        d.data_size = MACRO_ICON_BYTES;
+        d.data = s_macroIconPtrs[i];
+        lv_obj_set_style_img_recolor_opa(d_img[i], LV_OPA_TRANSP, 0);
     } else {
-        lv_obj_add_flag(d_img[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(d_ico[i], LV_OBJ_FLAG_HIDDEN);
-        uint32_t brandBg = 0;
-        if (macroIsBrandIcon(m.icon, brandBg)) {
-            lv_obj_set_style_bg_color(d_icoBg[i], COL(brandBg), 0);
-            lv_obj_set_style_bg_opa(d_icoBg[i], LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(d_icoBg[i], 0, 0);
-            lv_obj_set_style_text_color(d_ico[i], COL(0xFFFFFF), 0);
-            lv_obj_set_style_text_font(d_ico[i], (m.icon == 12 || m.icon == 14 || m.icon == 15) ? F12 : F14, 0);
-        } else {
-            lv_obj_set_style_bg_color(d_icoBg[i], COL(hiCol), 0);
-            lv_obj_set_style_bg_opa(d_icoBg[i], active ? LV_OPA_30 : LV_OPA_20, 0);
-            lv_obj_set_style_border_width(d_icoBg[i], 0, 0);
-            lv_obj_set_style_border_color(d_icoBg[i], COL(hiCol), 0);
-            lv_obj_set_style_border_opa(d_icoBg[i], active ? LV_OPA_60 : LV_OPA_30, 0);
-            lv_obj_set_style_text_color(d_ico[i], COL(hiCol), 0);
-            lv_obj_set_style_text_font(d_ico[i], F16, 0);
-        }
-        lv_label_set_text(d_ico[i], macroIconSym(m.icon));
+        d.header.cf = LV_IMG_CF_ALPHA_4BIT;
+        d.header.w = d.header.h = MACRO_PRESET_SIZE;
+        d.data_size = MACRO_PRESET_SIZE * MACRO_PRESET_SIZE / 2;
+        d.data = (active && pi.imgOn) ? pi.imgOn : pi.img;
+        uint32_t ink = active ? (pi.brand ? 0xFFFFFF : s_th.base) : (pi.brand ? 0xFFFFFF : col);
+        lv_obj_set_style_img_recolor(d_img[i], COL(ink), 0);
+        lv_obj_set_style_img_recolor_opa(d_img[i], LV_OPA_COVER, 0);
     }
+    lv_obj_set_size(d_img[i], d.header.w, d.header.h);
+    lv_img_set_src(d_img[i], &d);
+    lv_obj_center(d_img[i]);
 
+    // The chip only shows when off; on, the tile itself carries the color.
+    bool chip = !active && !custom;
+    lv_obj_set_style_bg_color(d_icoBg[i], COL(col), 0);
+    lv_obj_set_style_bg_opa(d_icoBg[i], chip ? (pi.brand ? LV_OPA_COVER : LV_OPA_20) : LV_OPA_TRANSP, 0);
 
-    lv_obj_set_style_border_color(d_btns[i], COL(active ? hiCol : s_th.surface0), 0);
-    lv_obj_set_style_border_width(d_btns[i], active ? 2 : 0, 0);  // the frame marks an active toggle
-    lv_obj_set_style_border_color(d_btns[i], COL(col), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(d_btns[i], active ? lv_color_mix(COL(hiCol), COL(s_th.base), 42) : COL(s_th.base), 0);
-
-    if (active) {
-        lv_obj_set_style_bg_color(d_dot[i], COL(hiCol), 0);
-        lv_obj_clear_flag(d_dot[i], LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(d_dot[i], LV_OBJ_FLAG_HIDDEN);
-    }
-    if (slash) lv_obj_clear_flag(d_slash[i], LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(d_slash[i], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_border_width(d_btns[i], 0, 0);
+    lv_obj_set_style_bg_color(d_btns[i], COL(active ? col : s_th.base), 0);
+    lv_obj_set_style_bg_color(d_btns[i], active ? lv_color_mix(COL(s_th.base), COL(col), 40) : COL(s_th.surface0),
+                              LV_STATE_PRESSED);
 }
 
 static void onMacroClick(lv_event_t *e) {
@@ -1656,10 +1617,6 @@ static void buildDeck(lv_obj_t *tile) {
         lv_obj_set_style_bg_color(c, COL(s_th.surface0), LV_STATE_PRESSED);
         lv_obj_add_event_cb(c, onMacroClick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
-        lv_obj_t *dot = circle(c, 0, 0, 6, s_th.green);
-        lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, -1, 1);
-        lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
-
         lv_obj_t *ib = mkBox(c);
         lv_obj_set_size(ib, 36, 36);
         lv_obj_set_style_radius(ib, 0, 0);
@@ -1667,30 +1624,12 @@ static void buildDeck(lv_obj_t *tile) {
 
         lv_obj_center(ib);  // icon only: labels cost ~20 ms of every redraw of this tile
 
-        lv_obj_t *ic = mkLabel(ib, F16, s_th.blue, LV_SYMBOL_KEYBOARD);
-        lv_obj_center(ic);
-
         lv_obj_t *im = lv_img_create(ib);
-        lv_obj_set_size(im, MACRO_ICON_SIZE, MACRO_ICON_SIZE);
-        lv_obj_center(im);
         lv_obj_clear_flag(im, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(im, LV_OBJ_FLAG_HIDDEN);
-
-        lv_obj_t *sl = lv_line_create(ib);
-        lv_line_set_points(sl, s_slashPts, 2);
-        lv_obj_set_style_line_color(sl, COL(s_th.red), 0);
-        lv_obj_set_style_line_width(sl, 3, 0);
-        lv_obj_set_style_line_rounded(sl, true, 0);
-        lv_obj_clear_flag(sl, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(sl, LV_OBJ_FLAG_HIDDEN);
-
 
         d_btns[i] = c;
         d_icoBg[i] = ib;
-        d_ico[i] = ic;
         d_img[i] = im;
-        d_slash[i] = sl;
-        d_dot[i] = dot;
 
         applyMacroVisual(i);
     }
@@ -2264,7 +2203,7 @@ static void clearPtrsFor(uint8_t id) {
             break;
         case SCR_DECK:
             for (int i = 0; i < MACRO_COUNT; ++i)
-                d_btns[i] = d_icoBg[i] = d_ico[i] = d_img[i] = d_slash[i] = d_dot[i] = nullptr;
+                d_btns[i] = d_icoBg[i] = d_img[i] = nullptr;
             d_overlay = d_overlay_ip = nullptr;
             break;
         case SCR_TICKER:
