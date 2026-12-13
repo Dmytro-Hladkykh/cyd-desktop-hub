@@ -31,6 +31,7 @@ class Agent(threading.Thread):
     RETRY_BACKOFF_SEC = 3.0
     UNPAIRED_WAIT_SEC = 1.0
     MIN_LOOP_SLEEP_SEC = 0.05
+    SLOW_POLL_SEC = 2.5
     ART_STALE_GAP_SEC = 4.0
 
     def __init__(self, cfg, on_change=None, discover=boardmod.discover):
@@ -56,6 +57,7 @@ class Agent(threading.Thread):
         self.stop_event = threading.Event()
         self.reconfigured = threading.Event()
         self._fails = 0
+        self._down_since = 0.0
         self._config_at = 0.0
         self._last_ok_at = 0.0
         self._sent_art = (None, False)
@@ -208,7 +210,9 @@ class Agent(threading.Thread):
         need_media_art = bool(mask & SCR_MEDIA)
         need_audio = bool(mask & SCR_DECK) and any(a in ("media:mute", "sys:mic_mute") for a in macros)
 
+        t0 = time.monotonic()
         payload = self.telemetry.sample() if need_telemetry else {"cpu": 0.0, "ram": 0.0}
+        t_tel = time.monotonic() - t0
         if need_game:
             running = self.game.is_running()
             self.live.set_game_running(running)
@@ -227,8 +231,13 @@ class Agent(threading.Thread):
         if need_audio:
             payload.update(audio.get_mute_states())
 
+        t1 = time.monotonic()
         resp = board.post_pc(payload)
         now = time.monotonic()
+        # The board marks the PC offline after 5 s without data; a round this slow is a warning sign.
+        if now - t0 > self.SLOW_POLL_SEC:
+            log.info("slow poll: %.1fs (telemetry %.1fs, other %.1fs, post %.1fs)",
+                     now - t0, t_tel, t1 - t0 - t_tel, now - t1)
         if self._last_ok_at and now - self._last_ok_at > self.ART_STALE_GAP_SEC:
             self._sent_art = _ART_UNSET
         self._last_ok_at = now
@@ -278,8 +287,12 @@ class Agent(threading.Thread):
                     self.reconfigured.wait(self.UNPAIRED_WAIT_SEC)
                     self.reconfigured.clear()
                     continue
+                fails_before, down_since = self._fails, self._down_since
                 try:
                     fast_sync = bool(self._poll_once(board))
+                    if fails_before:
+                        log.info("board reachable again after %d failed attempts (%.0fs)",
+                                 fails_before, time.monotonic() - down_since)
                 except boardmod.Unauthorized:
                     log.warning("board rejected the token: unpaired")
                     was_current = False
@@ -297,6 +310,8 @@ class Agent(threading.Thread):
                     if not self._is_current(board):
                         continue
                     self._fails += 1
+                    if self._fails == 1:
+                        self._down_since = time.monotonic()
                     self._sent_art = _ART_UNSET
                     if self._fails == 1:
                         log.info("board not reachable: %r", exc)

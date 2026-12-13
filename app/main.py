@@ -24,6 +24,37 @@ def _init_windows_dpi():
         pass
 
 
+PROCESS_POWER_THROTTLING = 4
+POWER_THROTTLING_EXECUTION_SPEED = 0x1
+POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4
+
+
+def _disable_power_throttling(log):
+    # Windows 11 moves a process with no visible window into EcoQoS (efficiency
+    # mode): slow cores, coalesced timers. Hidden in the tray, a sampling round
+    # could then take longer than the board's 5 s PC timeout and it showed the PC
+    # as offline until the window was opened again. Opt out for the whole process.
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class State(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetProcessInformation.restype = wintypes.BOOL
+        st = State(1, POWER_THROTTLING_EXECUTION_SPEED | POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0)
+        if not k32.SetProcessInformation(k32.GetCurrentProcess(), PROCESS_POWER_THROTTLING,
+                                         ctypes.byref(st), ctypes.sizeof(st)):
+            log.info("power throttling opt-out failed: %d", ctypes.get_last_error())
+    except Exception as exc:
+        log.info("power throttling opt-out unavailable: %r", exc)
+
+
 def _show_already_running():
     if IS_WIN:
         try:
@@ -57,6 +88,7 @@ def main():
         return 0
 
     log.info("%s %s starting (paired=%s)", APP_NAME, APP_VERSION, cfg.paired)
+    _disable_power_throttling(log)
     from cyd_hub.agent import Agent
     tray = None
     agent = Agent(cfg, on_change=lambda: tray and tray.refresh())
