@@ -110,7 +110,7 @@ static lv_obj_t *n_down, *n_up, *n_link, *pc_overlay, *pc_overlay_ip;
 
 // Macro Pad (SCR_DECK)
 static lv_obj_t *d_btns[MACRO_COUNT], *d_icoBg[MACRO_COUNT], *d_ico[MACRO_COUNT];
-static lv_obj_t *d_img[MACRO_COUNT], *d_slash[MACRO_COUNT], *d_dot[MACRO_COUNT], *d_lbl[MACRO_COUNT];
+static lv_obj_t *d_img[MACRO_COUNT], *d_slash[MACRO_COUNT], *d_dot[MACRO_COUNT];
 static lv_obj_t *d_overlay, *d_overlay_ip;
 static MacroSlot s_macrosCache[MACRO_COUNT];
 static const uint8_t *s_macroIconPtrs[MACRO_COUNT] = {nullptr};
@@ -1602,8 +1602,7 @@ static void applyMacroVisual(int i) {
         lv_label_set_text(d_ico[i], macroIconSym(m.icon));
     }
 
-    lv_label_set_text(d_lbl[i], m.label[0] ? m.label : "---");
-    lv_obj_set_style_text_color(d_lbl[i], COL(active ? hiCol : s_th.text), 0);
+
     lv_obj_set_style_border_color(d_btns[i], COL(active ? hiCol : s_th.surface0), 0);
     lv_obj_set_style_border_width(d_btns[i], active ? 2 : 0, 0);  // the frame marks an active toggle
     lv_obj_set_style_border_color(d_btns[i], COL(col), LV_STATE_PRESSED);
@@ -1666,7 +1665,7 @@ static void buildDeck(lv_obj_t *tile) {
         lv_obj_set_style_radius(ib, 0, 0);
         lv_obj_set_style_bg_opa(ib, LV_OPA_20, 0);
 
-        lv_obj_align(ib, LV_ALIGN_TOP_MID, 0, s_portrait ? 4 : 6);
+        lv_obj_center(ib);  // icon only: labels cost ~20 ms of every redraw of this tile
 
         lv_obj_t *ic = mkLabel(ib, F16, s_th.blue, LV_SYMBOL_KEYBOARD);
         lv_obj_center(ic);
@@ -1685,11 +1684,6 @@ static void buildDeck(lv_obj_t *tile) {
         lv_obj_clear_flag(sl, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(sl, LV_OBJ_FLAG_HIDDEN);
 
-        lv_obj_t *lb = mkLabel(c, F12, s_th.text, "---");
-        lv_obj_set_width(lb, cw - 10);
-        lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(lb, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(lb, LV_ALIGN_BOTTOM_MID, 0, -2);
 
         d_btns[i] = c;
         d_icoBg[i] = ib;
@@ -1697,7 +1691,7 @@ static void buildDeck(lv_obj_t *tile) {
         d_img[i] = im;
         d_slash[i] = sl;
         d_dot[i] = dot;
-        d_lbl[i] = lb;
+
         applyMacroVisual(i);
     }
     d_overlay = mkOverlay(tile, s_th.yellow, LV_SYMBOL_KEYBOARD, T(S_PC_OFFLINE), &d_overlay_ip, T(S_PC_OFFLINE_HINT));
@@ -2270,7 +2264,7 @@ static void clearPtrsFor(uint8_t id) {
             break;
         case SCR_DECK:
             for (int i = 0; i < MACRO_COUNT; ++i)
-                d_btns[i] = d_icoBg[i] = d_ico[i] = d_img[i] = d_slash[i] = d_dot[i] = d_lbl[i] = nullptr;
+                d_btns[i] = d_icoBg[i] = d_ico[i] = d_img[i] = d_slash[i] = d_dot[i] = nullptr;
             d_overlay = d_overlay_ip = nullptr;
             break;
         case SCR_TICKER:
