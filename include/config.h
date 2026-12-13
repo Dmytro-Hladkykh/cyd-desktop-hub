@@ -101,6 +101,7 @@
 #define NET_CONNECT_TIMEOUT_MS 10000
 #define NET_MIN_HEAP           44000U
 #define NET_MIN_BLOCK          24000U
+#define NET_HEAP_WAIT_MS       5000U   // wait this long for heap before skipping a fetch
 #define NET_TASK_STACK         9216U
 #define TIME_VALID_EPOCH       1700000000L
 

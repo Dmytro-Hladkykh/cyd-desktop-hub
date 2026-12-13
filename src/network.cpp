@@ -91,6 +91,13 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
                         const JsonDocument &filter, bool &jsonOk) {
     jsonOk = false;
     if (WiFi.status() != WL_CONNECTED) return -1;
+    // A short dip (web request, redraw, Wi-Fi bookkeeping) is common right after
+    // boot: wait it out instead of skipping until the next retry interval.
+    for (uint32_t t0 = millis(); millis() - t0 < NET_HEAP_WAIT_MS;) {
+        if (ESP.getFreeHeap() >= NET_MIN_HEAP && ESP.getMaxAllocHeap() >= NET_MIN_BLOCK) break;
+        if (g_state.otaBusy) return -1;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (ESP.getFreeHeap() < NET_MIN_HEAP || ESP.getMaxAllocHeap() < NET_MIN_BLOCK) {
         Serial.printf("[net] skip %s: low heap (%u / block %u)\n",
                       url.c_str(), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
