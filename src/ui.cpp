@@ -179,8 +179,8 @@ static void initStyles() {
     lv_style_set_bg_color(&st_card, COL(s_th.base));
     lv_style_set_bg_opa(&st_card, LV_OPA_COVER);
     lv_style_set_border_color(&st_card, COL(s_th.surface0));
-    lv_style_set_border_width(&st_card, 1);
-    lv_style_set_radius(&st_card, 12);
+    lv_style_set_border_width(&st_card, 0);  // flat cards: rounded, bordered ones cost 20-35% of a redraw
+    lv_style_set_radius(&st_card, 0);
     lv_style_set_pad_all(&st_card, 8);
 
     lv_style_set_bg_opa(&st_tab, LV_OPA_TRANSP);
@@ -1593,7 +1593,7 @@ static void applyMacroVisual(int i) {
         } else {
             lv_obj_set_style_bg_color(d_icoBg[i], COL(hiCol), 0);
             lv_obj_set_style_bg_opa(d_icoBg[i], active ? LV_OPA_30 : LV_OPA_20, 0);
-            lv_obj_set_style_border_width(d_icoBg[i], 1, 0);
+            lv_obj_set_style_border_width(d_icoBg[i], 0, 0);
             lv_obj_set_style_border_color(d_icoBg[i], COL(hiCol), 0);
             lv_obj_set_style_border_opa(d_icoBg[i], active ? LV_OPA_60 : LV_OPA_30, 0);
             lv_obj_set_style_text_color(d_ico[i], COL(hiCol), 0);
@@ -1605,7 +1605,7 @@ static void applyMacroVisual(int i) {
     lv_label_set_text(d_lbl[i], m.label[0] ? m.label : "---");
     lv_obj_set_style_text_color(d_lbl[i], COL(active ? hiCol : s_th.text), 0);
     lv_obj_set_style_border_color(d_btns[i], COL(active ? hiCol : s_th.surface0), 0);
-    lv_obj_set_style_border_width(d_btns[i], active ? 2 : 1, 0);
+    lv_obj_set_style_border_width(d_btns[i], active ? 2 : 0, 0);  // the frame marks an active toggle
     lv_obj_set_style_border_color(d_btns[i], COL(col), LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(d_btns[i], active ? lv_color_mix(COL(hiCol), COL(s_th.base), 42) : COL(s_th.base), 0);
 
@@ -1663,9 +1663,9 @@ static void buildDeck(lv_obj_t *tile) {
 
         lv_obj_t *ib = mkBox(c);
         lv_obj_set_size(ib, 36, 36);
-        lv_obj_set_style_radius(ib, 10, 0);
+        lv_obj_set_style_radius(ib, 0, 0);
         lv_obj_set_style_bg_opa(ib, LV_OPA_20, 0);
-        lv_obj_set_style_clip_corner(ib, true, 0);
+
         lv_obj_align(ib, LV_ALIGN_TOP_MID, 0, s_portrait ? 4 : 6);
 
         lv_obj_t *ic = mkLabel(ib, F16, s_th.blue, LV_SYMBOL_KEYBOARD);
