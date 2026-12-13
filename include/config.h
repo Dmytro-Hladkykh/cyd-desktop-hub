@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION       "1.0.14"
+#define FW_VERSION       "1.0.15"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
