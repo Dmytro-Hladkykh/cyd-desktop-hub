@@ -1754,7 +1754,7 @@ static void onShowTickerChart(lv_event_t *e) {
 
     int inW = s_scrW - 38;
     int inH = s_scrH - 46;
-    int chX = 48, chY = 22, chW = inW - chX, chH = inH - 54;
+    int chX = 58, chY = 22, chW = inW - chX, chH = inH - 54;  // room for "$98,200" on one line
     lv_obj_t *ch = createStyledChart(box, chX, chY, chW, chH, it.histN, 0, 1000, 0);
     lv_chart_series_t *ser = lv_chart_add_series(ch, COL(col), LV_CHART_AXIS_PRIMARY_Y);
     for (int i = 0; i < it.histN; ++i) {
