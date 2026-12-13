@@ -117,7 +117,7 @@
 #define TICKER_COUNT           4
 #define TICKER_HIST_LEN        24
 #define MACRO_COUNT            6
-#define MACRO_ICON_COUNT       16
+#define MACRO_ICON_COUNT       49
 #define MACRO_COLOR_COUNT      6
 #define MACRO_ICON_SIZE        32
 #define MACRO_ICON_BYTES       (MACRO_ICON_SIZE * MACRO_ICON_SIZE * 2)
