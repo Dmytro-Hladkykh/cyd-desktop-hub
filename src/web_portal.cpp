@@ -12,7 +12,24 @@
 #include <ArduinoJson.h>
 #include <math.h>
 
-static WebServer server(HTTP_PORT);
+// The stock server gives a connected-but-silent client HTTP_MAX_DATA_WAIT (5 s) and
+// serves nobody else meanwhile. Browsers open such sockets ahead of time, so a few
+// of them were enough to time out the PC app. Real clients send the request right
+// after connecting, so drop a silent one quickly.
+class CydWebServer : public WebServer {
+public:
+    using WebServer::WebServer;
+    void dropIdleClient(uint32_t idleMs) {
+        if (_currentStatus != HC_WAIT_READ || _currentClient.available()) return;
+        if (millis() - _statusChange < idleMs) return;
+        _currentClient.stop();
+        _currentClient = WiFiClient();
+        _currentStatus = HC_NONE;
+    }
+};
+
+static const uint32_t WEB_IDLE_CLIENT_MS = 500;
+static CydWebServer server(HTTP_PORT);
 static WiFiUDP s_udp;
 static bool s_started = false;
 
@@ -1375,6 +1392,7 @@ void webLoop() {
     s_webShut = false;
     webProgress();
     s_webBusy = true;
+    server.dropIdleClient(WEB_IDLE_CLIENT_MS);
     server.handleClient();
     s_webBusy = false;
     discoveryLoop();
