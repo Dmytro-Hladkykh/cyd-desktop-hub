@@ -80,6 +80,7 @@
 #define TICKER_INTERVAL_MS     (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS        (60UL * 1000UL)
 #define PC_TIMEOUT_MS          5000UL
+#define PC_OFFLINE_HOME_MS     60000UL  // PC gone this long -> show weather once
 #define TEMP_HIST_INTERVAL_MS  3000UL
 #define NIGHT_WAKE_MS          30000UL
 #define MACRO_SYNC_HOLD_MS     3500UL

@@ -2926,6 +2926,12 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
     lv_label_set_text(n_link, T(p.viaSerial ? S_LIVE_USB : S_LIVE_WIFI));
 }
 
+void uiShowScreen(int screen) {
+    if (screen < 0 || screen >= SCREEN_COUNT) return;
+    int tile = s_tileForScreen[screen];
+    if (tile >= 0) goTile(tile);
+}
+
 void uiAutoScreen(int screen, bool enabled) {
     static int state = -1;
     if (!enabled) {

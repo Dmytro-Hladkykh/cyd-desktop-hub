@@ -510,6 +510,20 @@ static void applyUpdates() {
     bool pcSerial = pc.viaSerial;
     if (pcDirty || pcOnline != lastPcOnline) uiSetPc(pc, pcOnline, s_ip);
 
+    // PC gone for a while: go home to weather once; the user can still swipe away.
+    static uint32_t offlineSince = 0;
+    static bool wentHome = false;
+    if (pcOnline) {
+        offlineSince = 0;
+        wentHome = false;
+    } else {
+        if (!offlineSince) offlineSince = millis() | 1;
+        if (!wentHome && millis() - offlineSince >= PC_OFFLINE_HOME_MS) {
+            wentHome = true;
+            uiShowScreen(SCR_WEATHER);
+        }
+    }
+
     LiveData live;
     MediaData media;
     bool liveDirty, mediaDirty, artDirty, artValid;

@@ -31,3 +31,4 @@ bool uiIsNightActive();
 uint8_t uiTakeRefreshMask();
 
 void uiAutoScreen(int screen, bool enabled);
+void uiShowScreen(int screen);
