@@ -11,7 +11,7 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
   - **PC Telemetry:** live CPU, GPU, RAM usage, temperatures, and network speed over Wi-Fi. **Tap CPU or GPU** to open a live 2-minute temperature chart.
   - **VALORANT Stats:** built-in minimalist rank icons (Iron 1 → Radiant), RR progress, last-match delta, K/D, HS%, winrate, last 5 games, and **daily session stats** (auto-resets at `00:00`). **Tap stats/session** to open the **Act RR History chart**.
   - **Media Player:** now playing track, artist, **live album cover art**, and progress from Spotify, YouTube Music, or any Windows player, with touch buttons for **Play/Pause, Previous, Next, Volume ±, and Mute**.
-  - **Macro Pad (Stream Deck):** 6 customizable touch buttons (built-in symbols, app logos, or **custom uploaded `32×32` PNG/JPG icons**), **Toggle ON/OFF mode with red crossed-out mute indicators**, real Windows CoreAudio sync for **Mic Mute** (`sys:mic_mute`) & **Audio Mute**, plus custom hotkeys (`Win+Shift+S`, `Ctrl+Shift+M`, `Alt+F10`, `Win+L`) and URLs over Wi-Fi.
+  - **Macro Pad (Stream Deck):** 6 customizable touch buttons with a searchable set of 49 preset icons (system, media, and app logos) or **custom uploaded `32×32` PNG/JPG icons**, **Toggle mode where an active button fills with its color and swaps to its "on" icon** (mic → mic-off, play → pause), real Windows CoreAudio sync for **Mic Mute** (`sys:mic_mute`) & **Audio Mute**, plus custom hotkeys (`Win+Shift+S`, `Ctrl+Shift+M`, `Alt+F10`, `Win+L`) and URLs over Wi-Fi.
   - **Market Tickers:** 4 customizable slots supporting **18 crypto coins** (with 24h delta and **tap-to-open 7-day price charts**) or **any world currency pair (`AAA/BBB`)** like `USD/UAH`, `EUR/UAH`, `GBP/UAH`, `CHF/EUR`, `USD/JPY` (works standalone over Wi-Fi).
   - **Bongo Cat Mascot:** animated desktop companion reacting to CPU/GPU load, playing music, and touch taps (tap to pet!).
 - **Themes & Custom Color Palette:** pick from 4 preset themes (*Catppuccin*, *VALORANT*, *Pure Black*, *Nord*) or create your own **Custom** palette with 5 live color pickers in the web panel.
@@ -64,3 +64,8 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 | `app/` | Windows companion app (`main.py`, `cyd_hub` package) |
 | `installer/install.ps1` | One-line Windows installer & uninstaller with SHA-256 verification |
 | `.github/workflows/release.yml` | Automated Windows `.exe`, installer tests, and ESP32 firmware releases |
+| `scripts/gen_macro_icons.py` | Generates the Dock preset icons (`src/macro_icons.cpp` and the panel picker) from `scripts/macro_icons.json` |
+
+## Credits
+
+Dock preset icons: [Tabler Icons](https://tabler.io/icons) by Paweł Kuna, MIT License.
