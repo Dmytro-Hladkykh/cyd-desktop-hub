@@ -35,6 +35,9 @@ static bool s_started = false;
 
 static const char *const CT_JSON = "application/json";
 static const char *const DISCOVERY_MAGIC = "CYDHUB?";
+static const char *const WAKE_SUB_MAGIC = "CYDHUB+";
+static const char *const WAKE_MSG = "CYDHUB!";
+static const uint32_t WAKE_SUB_TTL_MS = 30000;  // app re-subscribes every 10 s
 static const size_t MAX_PC_BODY = 4096;
 static const size_t MAX_SETTINGS_BODY = 3072;
 static const size_t MAX_PAIR_BODY = 512;
@@ -234,6 +237,11 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
     p.gameValorant = strcasecmp(doc["game"] | "", "valorant") == 0;
     if (doc["audio_muted"].is<bool>()) { p.audioMuted = doc["audio_muted"].as<bool>(); p.hasAudioState = true; }
     if (doc["mic_muted"].is<bool>()) { p.micMuted = doc["mic_muted"].as<bool>(); p.hasMicState = true; }
+    p.hasDiscordState = doc["discord_mute"].is<bool>() && doc["discord_deaf"].is<bool>();
+    if (p.hasDiscordState) {
+        p.discordMute = doc["discord_mute"].as<bool>();
+        p.discordDeaf = doc["discord_deaf"].as<bool>();
+    }
 
     LiveData lv;
     memset(&lv, 0, sizeof(lv));
@@ -307,6 +315,10 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
             hasPc = true; pcVal = p.audioMuted;
         } else if (strcmp(ms.action, "sys:mic_mute") == 0 && p.hasMicState) {
             hasPc = true; pcVal = p.micMuted;
+        } else if (strcmp(ms.action, "discord:mute") == 0 && p.hasDiscordState) {
+            hasPc = true; pcVal = p.discordMute;
+        } else if (strcmp(ms.action, "discord:deafen") == 0 && p.hasDiscordState) {
+            hasPc = true; pcVal = p.discordDeaf;
         } else if (strcmp(ms.action, "media:play_pause") == 0) {
             hasPc = true; pcVal = md.valid && md.playing;
         }
@@ -862,6 +874,8 @@ static bool validMacroAction(const char *a) {
     return strncmp(a, "hotkey:", 7) == 0 ||
            strncmp(a, "media:", 6) == 0 ||
            strcmp(a, "sys:mic_mute") == 0 ||
+           strcmp(a, "discord:mute") == 0 ||
+           strcmp(a, "discord:deafen") == 0 ||
            strncmp(a, "url:https://", 12) == 0 ||
            strncmp(a, "url:http://", 11) == 0;
 }
@@ -1227,11 +1241,57 @@ static void handleUnpair() {
     sendOk();
 }
 
+// Wake-ups: the PC app polls /api/pc every 1.5 s, so a button press used to wait up
+// to that long. The app subscribes from its own UDP socket ("CYDHUB+") and we send
+// "CYDHUB!" back to that address when a command is queued; it then polls at once.
+// Answering the subscriber's own address passes Windows Firewall like a discovery
+// reply does. The datagram only triggers a poll: the command itself still travels in
+// the token-checked /api/pc response.
+struct WakeSub {
+    IPAddress ip;
+    uint16_t port = 0;
+    uint32_t seenMs = 0;
+};
+static WakeSub s_wakeSubs[2];
+static bool s_wakeSent = false;
+
+static void wakeSubscribe(IPAddress ip, uint16_t port) {
+    uint32_t now = millis();
+    int slot = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (s_wakeSubs[i].port && s_wakeSubs[i].ip == ip) { slot = i; break; }
+        if (s_wakeSubs[i].seenMs < s_wakeSubs[slot].seenMs) slot = i;
+    }
+    s_wakeSubs[slot].ip = ip;
+    s_wakeSubs[slot].port = port;
+    s_wakeSubs[slot].seenMs = now ? now : 1;
+}
+
+static void wakeLoop() {
+    if (!g_state.pendingCmd[0]) {
+        s_wakeSent = false;
+        return;
+    }
+    if (s_wakeSent) return;
+    s_wakeSent = true;
+    uint32_t now = millis();
+    for (WakeSub &w : s_wakeSubs) {
+        if (!w.port || now - w.seenMs > WAKE_SUB_TTL_MS) continue;
+        s_udp.beginPacket(w.ip, w.port);
+        s_udp.write((const uint8_t *)WAKE_MSG, strlen(WAKE_MSG));
+        s_udp.endPacket();
+    }
+}
+
 static void discoveryLoop() {
     int len = s_udp.parsePacket();
     if (len <= 0) return;
     char buf[16] = {0};
     s_udp.read(buf, sizeof(buf) - 1);
+    if (strcmp(buf, WAKE_SUB_MAGIC) == 0) {
+        wakeSubscribe(s_udp.remoteIP(), s_udp.remotePort());
+        return;
+    }
     if (strncmp(buf, DISCOVERY_MAGIC, strlen(DISCOVERY_MAGIC)) != 0) return;
     JsonDocument doc;
     doc["cydhub"] = 1;
@@ -1396,4 +1456,5 @@ void webLoop() {
     server.handleClient();
     s_webBusy = false;
     discoveryLoop();
+    wakeLoop();
 }

@@ -275,6 +275,9 @@ struct PcData {
     bool    micMuted;
     bool    hasAudioState;
     bool    hasMicState;
+    bool    discordMute;
+    bool    discordDeaf;
+    bool    hasDiscordState;  // the app has a Discord RPC link
 };
 
 struct LivePlayer {
