@@ -74,7 +74,9 @@ static uint32_t s_nightWakeUntil = 0;
 static lv_obj_t *sb_wifi, *sb_ip, *sb_time, *sb_pc;
 static char s_ipText[20] = "";
 
-static lv_obj_t *tv, *tabs[SCREEN_COUNT], *tab_live_lbl;
+static lv_obj_t *tv, *tabs[SCREEN_COUNT], *tabImg[SCREEN_COUNT], *tab_live_lbl;
+static lv_img_dsc_t s_tabIconDsc[SCREEN_COUNT];
+static uint32_t s_tabAccent[SCREEN_COUNT];
 
 static lv_obj_t *w_city, *w_clock, *w_secbar, *w_wday, *w_date;
 static lv_obj_t *w_temp, *w_feels, *w_icon, *w_meta;
@@ -379,6 +381,7 @@ static void drawWeatherIcon(lv_obj_t *box, int code, bool day, int sz) {
 static void tabsSync(int idx) {
     for (int i = 0; i < s_visCount; ++i) {
         if (!tabs[i]) continue;
+        if (tabImg[i]) lv_obj_set_style_img_recolor(tabImg[i], COL(i == idx ? s_tabAccent[i] : s_th.overlay0), 0);
         if (i == idx) {
             lv_obj_add_state(tabs[i], LV_STATE_CHECKED);
             lv_obj_scroll_to_view(tabs[i], LV_ANIM_ON);
@@ -471,7 +474,10 @@ static void buildStatusBar(lv_obj_t *scr) {
 }
 
 static void buildTabs(lv_obj_t *scr) {
-    bool scrollTabs = s_visCount > (s_portrait ? 4 : 5);
+    // Icons, not words, on finger-sized buttons: all 8 fit in landscape; portrait
+    // scrolls the bar when they don't.
+    const int tabW = 37, tabGap = 2;
+    bool scrollTabs = s_visCount * (tabW + tabGap) + 4 > s_scrW;
     lv_obj_t *bar = mkBox(scr);
     lv_obj_set_size(bar, s_scrW, TABS_H);
     lv_obj_set_pos(bar, 0, s_scrH - TABS_H);
@@ -481,49 +487,54 @@ static void buildTabs(lv_obj_t *scr) {
     lv_obj_set_style_border_color(bar, COL(s_th.surface0), 0);
     lv_obj_set_style_border_width(bar, 1, 0);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_hor(bar, 3, 0);
+    lv_obj_set_style_pad_column(bar, tabGap, 0);
     if (scrollTabs) {
         lv_obj_add_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scroll_dir(bar, LV_DIR_HOR);
         lv_obj_set_scrollbar_mode(bar, LV_SCROLLBAR_MODE_OFF);
         lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_hor(bar, 5, 0);
-        lv_obj_set_style_pad_column(bar, 4, 0);
     } else {
         lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     }
 
-    const char *namesLand[SCREEN_COUNT] = {
-        T(S_TAB_WEATHER), T(S_TAB_PC), T(S_TAB_VALORANT), T(S_TAB_LIVE),
-        T(S_TAB_MEDIA), T(S_TAB_DECK), T(S_TAB_TICKER), T(S_TAB_MASCOT),
-    };
-    const char *namesPort[SCREEN_COUNT] = {
-        LV_SYMBOL_HOME, T(S_TAB_PC), "VAL", "LIVE",
-        LV_SYMBOL_AUDIO, T(S_TAB_DECK), "$", T(S_TAB_MASCOT),
-    };
-    const char **names = s_portrait ? namesPort : namesLand;
     const uint32_t accents[SCREEN_COUNT] = {
         s_th.blue, s_th.mauve, s_th.red, s_th.peach,
         s_th.teal, s_th.yellow, s_th.green, s_th.lavender,
     };
-    int padH = scrollTabs ? 8 : (s_portrait ? (s_visCount <= 4 ? 9 : 7) : (s_visCount <= 4 ? 8 : 5));
     for (int i = 0; i < s_visCount; ++i) {
         uint8_t sid = s_visScreens[i];
+        s_tabAccent[i] = accents[sid];
         lv_obj_t *b = lv_btn_create(bar);
         lv_obj_remove_style_all(b);
         lv_obj_add_style(b, &st_tab, 0);
         lv_obj_add_style(b, &st_tab_checked, LV_STATE_CHECKED);
         lv_obj_set_style_bg_color(b, COL(accents[sid]), LV_STATE_CHECKED);
         lv_obj_set_style_border_color(b, COL(accents[sid]), LV_STATE_CHECKED);
-        lv_obj_set_style_text_color(b, COL(accents[sid]), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(b, LV_OPA_10, LV_STATE_PRESSED);
         lv_obj_set_style_bg_color(b, COL(s_th.text), LV_STATE_PRESSED);
-        lv_obj_set_size(b, LV_SIZE_CONTENT, 24);
-        lv_obj_set_style_pad_hor(b, padH, 0);
-        lv_obj_t *l = lv_label_create(b);
-        lv_label_set_text(l, names[sid]);
-        lv_label_set_recolor(l, true);
-        lv_obj_center(l);
-        if (sid == SCR_LIVE) tab_live_lbl = l;
+        lv_obj_set_size(b, tabW, TABS_H - 4);
+        lv_obj_set_style_pad_all(b, 0, 0);
+
+        lv_img_dsc_t &d = s_tabIconDsc[i];
+        d.header.always_zero = 0;
+        d.header.reserved = 0;
+        d.header.cf = LV_IMG_CF_ALPHA_4BIT;
+        d.header.w = d.header.h = TAB_ICON_SIZE;
+        d.data_size = sizeof(TAB_ICONS[0]);
+        d.data = TAB_ICONS[sid];
+        lv_obj_t *im = lv_img_create(b);
+        lv_img_set_src(im, &d);
+        lv_obj_set_style_img_recolor_opa(im, LV_OPA_COVER, 0);
+        lv_obj_set_style_img_recolor(im, COL(s_th.overlay0), 0);
+        lv_obj_center(im);
+        tabImg[i] = im;
+
+        if (sid == SCR_LIVE) {  // red dot while a match is live
+            tab_live_lbl = circle(b, 0, 0, 6, s_th.red);
+            lv_obj_align(tab_live_lbl, LV_ALIGN_TOP_RIGHT, -3, 3);
+            lv_obj_add_flag(tab_live_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
         lv_obj_add_event_cb(b, onTabClick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         tabs[i] = b;
     }
@@ -2220,7 +2231,7 @@ static void clearPtrsFor(uint8_t id) {
 
 static void clearScreenPtrs() {
     for (int i = 0; i < SCREEN_COUNT; ++i) {
-        tabs[i] = nullptr;
+        tabs[i] = tabImg[i] = nullptr;
         s_tiles[i] = nullptr;
         s_tileBuilt[i] = false;
         clearPtrsFor((uint8_t)i);
@@ -2900,15 +2911,9 @@ void uiAutoScreen(int screen, bool enabled) {
 
 void uiSetLive(const LiveData &l, bool showEnemyStats) {
     if (s_tileForScreen[SCR_LIVE] < 0) return;
-    const char *liveTab = s_portrait ? "LIVE" : T(S_TAB_LIVE);
     if (tab_live_lbl) {
-        if (l.active) {
-            char tl[40];
-            snprintf(tl, sizeof(tl), "#%06lx \xE2\x80\xA2# %s", (unsigned long)s_th.red, liveTab);
-            lv_label_set_text(tab_live_lbl, tl);
-        } else {
-            lv_label_set_text(tab_live_lbl, liveTab);
-        }
+        if (l.active) lv_obj_clear_flag(tab_live_lbl, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(tab_live_lbl, LV_OBJ_FLAG_HIDDEN);
     }
     if (!built(SCR_LIVE)) return;
     for (int k = 0; k < 2; ++k) {
