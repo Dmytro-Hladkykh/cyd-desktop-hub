@@ -3,6 +3,7 @@ import ipaddress
 import json
 import logging
 import socket
+import threading
 import time
 
 import psutil
@@ -156,3 +157,51 @@ class Board:
         r = self.http.post(self._url("/api/media-art"), data=body, timeout=HTTP_TIMEOUT_PAIR, allow_redirects=False,
                            headers=dict(self._headers(), **{"Content-Type": "text/plain"}))
         return self._check(r)
+
+
+WAKE_SUBSCRIBE = b"CYDHUB+"
+WAKE_MSG = b"CYDHUB!"
+WAKE_RESUBSCRIBE_SEC = 10.0
+
+
+class WakeListener(threading.Thread):
+    """Lets the board nudge the agent the moment a button is pressed.
+
+    The agent polls /api/pc every 1.5 s, so a press used to wait up to that long.
+    We subscribe from our own UDP socket and the board sends a wake datagram back to
+    that address, which Windows Firewall lets in just like a discovery reply. The
+    datagram carries nothing: the command itself still comes in the token-checked
+    /api/pc response.
+    """
+
+    def __init__(self, get_ip, wake, stop):
+        super().__init__(daemon=True, name="wake")
+        self._get_ip = get_ip
+        self._wake = wake
+        self._stop = stop
+
+    def run(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(1.0)
+        last_ip, last_sent = None, 0.0
+        try:
+            while not self._stop.is_set():
+                ip = self._get_ip()
+                now = time.monotonic()
+                if ip and (ip != last_ip or now - last_sent >= WAKE_RESUBSCRIBE_SEC):
+                    try:
+                        sock.sendto(WAKE_SUBSCRIBE, (ip, DISCOVERY_PORT))
+                    except OSError:
+                        pass
+                    last_ip, last_sent = ip, now
+                try:
+                    data, addr = sock.recvfrom(64)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    self._stop.wait(1.0)
+                    continue
+                if data == WAKE_MSG and ip and normalize_host(addr[0]) == ip:
+                    self._wake.set()
+        finally:
+            sock.close()
