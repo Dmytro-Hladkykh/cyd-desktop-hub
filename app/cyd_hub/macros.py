@@ -132,12 +132,29 @@ def _open_safe_url(raw_url):
     return bool(webbrowser.open(url))
 
 
+_discord = None
+# Without a Discord RPC link the Discord actions fall back to Discord's own keybinds
+# (the hotkeys the old presets used; set them in Discord > Settings > Keybinds).
+DISCORD_FALLBACK = {"discord:mute": "ctrl+shift+m", "discord:deafen": "ctrl+shift+d"}
+
+
+def set_discord(link):
+    global _discord
+    _discord = link
+
+
 def execute_action(action):
-    """Execute a whitelisted macro action ('hotkey:...', 'media:...', 'sys:mic_mute', or 'url:https://...')."""
+    """Execute a whitelisted macro action ('hotkey:...', 'media:...', 'sys:mic_mute',
+    'discord:mute' / 'discord:deafen', or 'url:https://...')."""
     act = str(action or "").strip()
     if not act:
         return False
     try:
+        if act in DISCORD_FALLBACK:
+            if _discord is not None and _discord.toggle(act[8:]):
+                log.info("macro toggled Discord %s via RPC", act[8:])
+                return True
+            act = "hotkey:" + DISCORD_FALLBACK[act]
         if act == "sys:mic_mute":
             ok = audio.toggle_mic_mute()
             if ok:

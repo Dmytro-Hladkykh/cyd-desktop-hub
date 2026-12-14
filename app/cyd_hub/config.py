@@ -29,7 +29,9 @@ CONFIG_PATH = os.path.join(_DATA_DIR, "config.json")
 CACHE_PATH = os.path.join(_DATA_DIR, "valorant_cache.json")
 LOG_PATH = os.path.join(_DATA_DIR, "agent.log")
 
-DEFAULTS = {"ip": "", "id": "", "token": "", "autostart": True, "live": True, "lang": ""}
+DEFAULTS = {"ip": "", "id": "", "token": "", "autostart": True, "live": True, "lang": "",
+            # Discord RPC (see discord.py); stays on this PC
+            "discord_id": "", "discord_secret": "", "discord_token": "", "discord_refresh": "", "discord_expires": 0}
 
 
 class Config(dict):

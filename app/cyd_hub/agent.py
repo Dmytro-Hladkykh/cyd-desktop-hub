@@ -6,6 +6,7 @@ from . import audio
 from . import autostart
 from . import board as boardmod
 from . import macros as macrosmod
+from .discord import DiscordLink
 from .media import MediaWatcher, execute_command as exec_media_cmd
 from .telemetry import Telemetry
 from .valorant import GameWatcher, LiveMatch
@@ -55,6 +56,9 @@ class Agent(threading.Thread):
         self.board_lang = ""
         self.last_payload = {}
         self.stop_event = threading.Event()
+        self.wake = threading.Event()  # set by the board's UDP nudge or by stop()
+        self.discord = DiscordLink(cfg, on_change=self._discord_changed)
+        macrosmod.set_discord(self.discord)
         self.reconfigured = threading.Event()
         self._fails = 0
         self._down_since = 0.0
@@ -113,8 +117,14 @@ class Agent(threading.Thread):
             self.status = status
             self.on_change()
 
+    def _discord_changed(self):
+        self.wake.set()  # push the new mute/deafen state to the board right away
+        self.on_change()
+
     def stop(self, wait=True):
         self.stop_event.set()
+        self.wake.set()
+        self.discord.stop()
         self.reconfigured.set()
         self.live.stop_event.set()
         self.media.stop_event.set()
@@ -230,6 +240,8 @@ class Agent(threading.Thread):
             payload["media"] = media_data
         if need_audio:
             payload.update(audio.get_mute_states())
+        if mask & SCR_DECK and any(a.startswith("discord:") for a in macros):
+            payload.update(self.discord.state() or {})
 
         t1 = time.monotonic()
         resp = board.post_pc(payload)
@@ -270,9 +282,15 @@ class Agent(threading.Thread):
         self._set_status("connected")
         return ran_cmd
 
+    def _board_ip(self):
+        with self._lock:
+            return self.board.ip if self.board is not None and self.cfg.paired else None
+
     def run(self):
         self.live.start()
         self.media.start()
+        boardmod.WakeListener(self._board_ip, self.wake, self.stop_event).start()
+        self.discord.start()
         try:
             while not self.stop_event.is_set():
                 self._drain_old_boards()
@@ -325,7 +343,8 @@ class Agent(threading.Thread):
                     self.stop_event.wait(self.RETRY_BACKOFF_SEC)
                     continue
                 delay = 0.35 if fast_sync else max(self.MIN_LOOP_SLEEP_SEC, self.INTERVAL - (time.monotonic() - started))
-                self.stop_event.wait(delay)
+                self.wake.wait(delay)
+                self.wake.clear()
         finally:
             self.live.stop_event.set()
             self.media.stop_event.set()

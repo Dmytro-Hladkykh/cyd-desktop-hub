@@ -250,6 +250,28 @@ class ControlCenter:
         self.lbl_game.pack(anchor="w", pady=(4, 0))
         self.lbl_live_hint = ttk.Label(c3, text="", style="CardSub.TLabel", wraplength=CARD_WRAP)
 
+        c5_out, c5 = self._card(self.dash_frame)
+        c5_out.pack(fill="x", pady=(0, 10))
+        self._tr(ttk.Label(c5, text=tr("sec_discord"), style="Section.TLabel"), "sec_discord").pack(anchor="w")
+        self.lbl_discord = ttk.Label(c5, text="", style="Card.TLabel", wraplength=CARD_WRAP)
+        self.lbl_discord.pack(anchor="w", pady=(4, 6))
+        dc_row = ttk.Frame(c5, style="Card.TFrame")
+        dc_row.pack(fill="x")
+        self._tr(ttk.Label(dc_row, text=tr("dc_id"), style="CardSub.TLabel"), "dc_id").grid(row=0, column=0, sticky="w")
+        self._tr(ttk.Label(dc_row, text=tr("dc_secret"), style="CardSub.TLabel"), "dc_secret").grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.dc_id = ttk.Entry(dc_row, width=22)
+        self.dc_id.grid(row=1, column=0, sticky="ew")
+        self.dc_secret = ttk.Entry(dc_row, width=22, show="\u2022")
+        self.dc_secret.grid(row=1, column=1, sticky="ew", padx=(8, 0))
+        self.btn_dc = self._tr(ttk.Button(dc_row, text=tr("dc_connect"), command=self._discord_connect), "dc_connect")
+        self.btn_dc.grid(row=1, column=2, padx=(8, 0))
+        dc_row.columnconfigure(0, weight=1)
+        dc_row.columnconfigure(1, weight=1)
+        self.dc_id.insert(0, self.cfg.get("discord_id", ""))
+        if self.cfg.get("discord_secret"):
+            self.dc_secret.insert(0, self.cfg.get("discord_secret", ""))
+        self._tr(ttk.Label(c5, text=tr("dc_help"), style="CardSub.TLabel", wraplength=CARD_WRAP), "dc_help").pack(anchor="w", pady=(6, 0))
+
         c4_out, c4 = self._card(self.dash_frame)
         c4_out.pack(fill="x", pady=(0, 12))
         self._tr(ttk.Label(c4, text=tr("sec_settings"), style="Section.TLabel"), "sec_settings").pack(anchor="w", pady=(0, 6))
@@ -275,6 +297,26 @@ class ControlCenter:
         foot.pack(fill="x")
         self._tr(ttk.Button(foot, text=tr("btn_logs"), style="Ghost.TButton", command=self._open_logs), "btn_logs").pack(side="left")
         self._tr(ttk.Button(foot, text=tr("btn_hide"), command=self._hide), "btn_hide").pack(side="right")
+
+    def _discord_connect(self):
+        cid = self.dc_id.get().strip()
+        secret = self.dc_secret.get().strip()
+        if not cid.isdigit() or not secret:
+            self.lbl_discord.configure(text=tr("dc_need_auth"))
+            return
+        self.cfg.set_and_save(discord_id=cid, discord_secret=secret)
+        self.agent.discord.request_auth()
+
+    def _discord_text(self):
+        d = self.agent.discord
+        st = d.status
+        if st == "ok":
+            s = d.state() or {}
+            word = lambda v: tr("dc_on") if v else tr("dc_live")
+            return tr("dc_ok").format(mute=word(s.get("discord_mute")), deaf=word(s.get("discord_deaf")))
+        if st == "error":
+            return tr("dc_error").format(err=d.error[:120])
+        return tr("dc_" + st)
 
     def _metric_tile(self, parent, col, title, accent):
         box = tk.Frame(parent, bg=ELEV, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
@@ -578,6 +620,8 @@ class ControlCenter:
                 self.lbl_live_hint.pack(anchor="w", pady=(3, 0))
         elif self.lbl_live_hint.winfo_ismapped():
             self.lbl_live_hint.pack_forget()
+
+        self.lbl_discord.configure(text=self._discord_text())
 
         if self.var_live.get() != bool(self.agent.live.enabled):
             self.var_live.set(bool(self.agent.live.enabled))
