@@ -1,6 +1,7 @@
 {
   "_comment": "Dock preset icons (Tabler Icons 3.58.0, MIT, https://tabler.io/icons). Index = MacroSlot.icon; 0-15 keep their old meaning. 'on' = glyph shown while a toggle is on. 'brand' = solid tile color.",
   "tabler_version": "3.58.0",
+  "tabs": ["cloud", "device-desktop", "crosshair", "live-view", "music", "layout-grid", "chart-line", "cat"],
   "icons": [
     {"name": "microphone", "on": "microphone-off", "group": "voice"},
     {"name": "screenshot", "group": "media"},

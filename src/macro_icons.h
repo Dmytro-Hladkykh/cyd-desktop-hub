@@ -13,3 +13,7 @@ struct MacroPresetIcon {
 };
 
 extern const MacroPresetIcon MACRO_PRESET_ICONS[MACRO_ICON_COUNT];
+
+// Tab bar icons (22x22 4-bit alpha), indexed by ScreenId.
+#define TAB_ICON_SIZE 22
+extern const uint8_t TAB_ICONS[SCREEN_COUNT][TAB_ICON_SIZE * TAB_ICON_SIZE / 2];

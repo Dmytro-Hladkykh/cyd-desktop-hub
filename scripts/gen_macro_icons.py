@@ -5,8 +5,8 @@ Usage: python scripts/gen_macro_icons.py <tabler-icons.ttf> <icons.json> <svg-di
   icons.json        from @tabler/icons (codepoints)
   svg-dir           outline SVGs from @tabler/icons (icons/outline/<name>.svg)
 
-Writes src/macro_icons.cpp (4-bit alpha bitmaps the firmware tints with the button
-color) and the PRESET_ICONS block in web/index.html (SVG paths for the panel picker).
+Writes src/macro_icons.cpp (4-bit alpha bitmaps the firmware tints at draw time:
+Dock presets and the tab bar icons) and the PRESET_ICONS block in web/index.html (SVG paths for the panel picker).
 Needs Pillow. Re-run after editing scripts/macro_icons.json.
 """
 import json
@@ -17,7 +17,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SIZE = 24        # bitmap edge in px; Tabler draws on a 24 grid
+SIZE = 24        # Dock bitmap edge in px; Tabler draws on a 24 grid
+TAB_SIZE = 22    # tab bar icons
 OVERSAMPLE = 8   # render big, then box-filter down
 
 
@@ -36,11 +37,11 @@ def glyph_renderer(ttf, codepoints):
     unit = (x1 - x0) / 20.0              # px per grid unit at this size
     ox, oy = x0 - 2 * unit, y0 - 2 * unit  # where grid (0,0) landed
 
-    def render(name):
+    def render(name, size=SIZE):
         img = Image.new("L", (big * 2, big * 2), 0)
         ImageDraw.Draw(img).text((big // 2, big // 2), chr(codepoints[name]), font=font, fill=255)
         box = (round(ox), round(oy), round(ox + 24 * unit), round(oy + 24 * unit))
-        return img.crop(box).resize((SIZE, SIZE), Image.Resampling.BOX)
+        return img.crop(box).resize((size, size), Image.Resampling.BOX)
 
     return render
 
@@ -97,6 +98,16 @@ def main():
         on = "BMP[%d]" % idx[ic["on"]] if ic.get("on") else "nullptr"
         brand = "0x%s" % ic["brand"] if ic.get("brand") else "0"
         c.append("    {BMP[%d], %s, %s},  // %s" % (idx[ic["name"]], on, brand, ic["name"]))
+    c.append("};")
+    c.append("")
+    c.append("// Tab bar icons, indexed by ScreenId.")
+    c.append("const uint8_t TAB_ICONS[SCREEN_COUNT][%d] = {" % (TAB_SIZE * TAB_SIZE // 2))
+    for n in man["tabs"]:
+        rows = ["0x%02x" % b for b in pack_a4(render(n, TAB_SIZE))]
+        c.append("    {  // %s" % n)
+        for i in range(0, len(rows), TAB_SIZE):
+            c.append("        " + ", ".join(rows[i:i + TAB_SIZE]) + ",")
+        c.append("    },")
     c.append("};")
     c.append("")
     with open(os.path.join(ROOT, "src", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
