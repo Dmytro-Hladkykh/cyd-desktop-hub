@@ -8,8 +8,8 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
 // Single source of truth: enum ID, English text, Ukrainian text.
 #define I18N_TABLE(X) \
     X(S_NO_WIFI,          "no Wi-Fi",                                                "немає Wi-Fi") \
-    X(S_PC_ON,            "PC: ON",                                                  "ПК: ON") \
-    X(S_PC_OFF,           "PC: OFF",                                                 "ПК: OFF") \
+    X(S_PC_ON,            "PC: ON",                                                  "ПК онлайн") \
+    X(S_PC_OFF,           "PC: OFF",                                                 "ПК офлайн") \
     X(S_PC_USB,           "PC: USB",                                                 "ПК: USB") \
     X(S_FEELS_FMT,        "Feels %s",                                                "Відчув. %s") \
     X(S_WEATHER_META_FMT, "#%06lx " LV_SYMBOL_TINT "# %d%%  #%06lx wind# %.1f m/s",  "#%06lx " LV_SYMBOL_TINT "# %d%%  #%06lx вітер# %.1f м/с") \
@@ -53,6 +53,12 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_CHART_RR_EMPTY,   "Not enough ranked games yet",                             "Поки недостатньо рейтингових ігор") \
     X(S_CHART_TEMP_TITLE, "CPU & GPU TEMP",                                          "ТЕМП. CPU ТА GPU") \
     X(S_CHART_TEMP_EMPTY, "Collecting temperature data...",                          "Збір даних температури...") \
+    X(S_CHART_NOW,        "now",                                                     "зараз") \
+    X(S_CHART_SEC_FMT,    "-%ds",                                                    "-%d с") \
+    X(S_CHART_MIN_FMT,    "-%dm",                                                    "-%d хв") \
+    X(S_CHART_DAY_FMT,    "-%dd",                                                    "-%d д") \
+    X(S_CHART_MAX_FMT,    "max %s / %s",                                             "макс. %s / %s") \
+    X(S_MEDIA_STREAM,     "LIVE",                                                    "ЕФІР") \
     X(S_CHART_PRICE_SUB,  "7-day trend",                                             "Тренд за 7 днів") \
     X(S_CHART_PRICE_NONE, "No chart data for this ticker",                           "Немає графіка для цього тікера") \
     X(S_TICKER_LOADING,   "Loading rates...",                                        "Завантаження курсів...") \

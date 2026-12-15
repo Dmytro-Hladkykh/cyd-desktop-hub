@@ -466,7 +466,7 @@ static void buildStatusBar(lv_obj_t *scr) {
     sb_time = mkLabel(bar, F14, s_th.text, "--:--");
     lv_obj_align(sb_time, LV_ALIGN_CENTER, 0, 0);
 
-    sb_pc = mkLabel(bar, F12, s_th.overlay0, T(S_PC_OFF));
+    sb_pc = mkLabel(bar, F12, s_th.subtext0, T(S_PC_OFF));
     lv_obj_set_style_bg_color(sb_pc, COL(s_th.surface0), 0);
     lv_obj_set_style_bg_opa(sb_pc, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(sb_pc, 6, 0);
@@ -477,9 +477,11 @@ static void buildStatusBar(lv_obj_t *scr) {
 
 static void buildTabs(lv_obj_t *scr) {
     // Icons, not words, on finger-sized buttons: all 8 fit in landscape; portrait
-    // scrolls the bar when they don't.
-    const int tabW = 37, tabGap = 2;
-    bool scrollTabs = s_visCount * (tabW + tabGap) + 4 > s_scrW;
+    // scrolls the bar when they don't. Fewer screens = wider buttons.
+    const int tabGap = 2, tabMin = 37, tabMax = 56;
+    const int tabFit = (s_scrW - 6) / s_visCount - tabGap;  // 6 = bar side padding
+    bool scrollTabs = tabFit < tabMin;
+    const int tabW = constrain(tabFit, tabMin, tabMax);
     lv_obj_t *bar = mkBox(scr);
     lv_obj_set_size(bar, s_scrW, TABS_H);
     lv_obj_set_pos(bar, 0, s_scrH - TABS_H);
@@ -516,6 +518,7 @@ static void buildTabs(lv_obj_t *scr) {
         lv_obj_set_style_bg_opa(b, LV_OPA_10, LV_STATE_PRESSED);
         lv_obj_set_style_bg_color(b, COL(s_th.text), LV_STATE_PRESSED);
         lv_obj_set_size(b, tabW, TABS_H - 4);
+        lv_obj_set_ext_click_area(b, 2);  // the whole bar height is touchable
         lv_obj_set_style_pad_all(b, 0, 0);
 
         lv_img_dsc_t &d = s_tabIconDsc[i];
@@ -788,7 +791,7 @@ static lv_obj_t *mkOverlay(lv_obj_t *tile, uint32_t accent, const char *icon, co
     lv_obj_set_width(tl, tw);
     lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
-    *ipLabel = mkLabel(o, F14, s_th.blue, "Open http://...");
+    *ipLabel = mkLabel(o, F14, s_th.blue, "");
     lv_obj_set_width(*ipLabel, tw);
     lv_label_set_long_mode(*ipLabel, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(*ipLabel, LV_TEXT_ALIGN_CENTER, 0);
@@ -956,8 +959,8 @@ static void onShowRrChart(lv_event_t *) {
 }
 
 static void fmtSecAgo(char *buf, size_t n, int sec) {
-    if (sec >= 60 && sec % 60 == 0) snprintf(buf, n, "-%dm", sec / 60);
-    else snprintf(buf, n, "-%ds", sec);
+    if (sec >= 60 && sec % 60 == 0) snprintf(buf, n, T(S_CHART_MIN_FMT), sec / 60);
+    else snprintf(buf, n, T(S_CHART_SEC_FMT), sec);
 }
 
 static void onShowTempChart(lv_event_t *) {
@@ -1024,21 +1027,21 @@ static void onShowTempChart(lv_event_t *) {
     }
     lv_chart_refresh(ch);
 
-    char yt[12], ym[12], yb[12], xl[12], xm[12];
+    char yt[12], ym[12], yb[12], xl[16], xm[16];
     snprintf(yt, sizeof(yt), "%d\xC2\xB0", yMax);
     snprintf(ym, sizeof(ym), "%d\xC2\xB0", yMid);
     snprintf(yb, sizeof(yb), "%d\xC2\xB0", yMin);
     int spanSec = max(3, (n - 1) * (int)(TEMP_HIST_INTERVAL_MS / 1000));
     fmtSecAgo(xl, sizeof(xl), spanSec);
     fmtSecAgo(xm, sizeof(xm), spanSec / 2);
-    addChartAxes(box, chX, chY, chW, chH, yt, ym, yb, xl, xm, "0s");
+    addChartAxes(box, chX, chY, chW, chH, yt, ym, yb, xl, xm, T(S_CHART_NOW));
 
     char sub[40], mcStr[12], mgStr[12];
     if (maxCpu > 0) snprintf(mcStr, sizeof(mcStr), "%d\xC2\xB0", maxCpu);
     else strlcpy(mcStr, "--", sizeof(mcStr));
     if (maxGpu > 0) snprintf(mgStr, sizeof(mgStr), "%d\xC2\xB0", maxGpu);
     else strlcpy(mgStr, "--", sizeof(mgStr));
-    snprintf(sub, sizeof(sub), "max %s / %s", mcStr, mgStr);
+    snprintf(sub, sizeof(sub), T(S_CHART_MAX_FMT), mcStr, mgStr);
     lv_obj_t *sl = mkLabel(box, F12, s_th.subtext0, sub);
     lv_obj_align(sl, LV_ALIGN_BOTTOM_LEFT, 0, 2);
 }
@@ -1459,6 +1462,7 @@ static void buildMedia(lv_obj_t *tile) {
 
         lv_obj_t *muteBtn = mkMediaBtn(top, 30, 24, false, LV_SYMBOL_MUTE, "mute");
         lv_obj_set_style_radius(muteBtn, 8, 0);
+        lv_obj_set_ext_click_area(muteBtn, 12);  // small look, finger-sized target
         lv_obj_align(muteBtn, LV_ALIGN_TOP_RIGHT, 0, 0);
 
         m_title = mkLabel(top, F16, s_th.text, T(S_MEDIA_IDLE));
@@ -1531,6 +1535,7 @@ static void buildMedia(lv_obj_t *tile) {
 
         lv_obj_t *muteBtn = mkMediaBtn(top, 32, 24, false, LV_SYMBOL_MUTE, "mute");
         lv_obj_set_style_radius(muteBtn, 8, 0);
+        lv_obj_set_ext_click_area(muteBtn, 12);  // small look, finger-sized target
         lv_obj_align(muteBtn, LV_ALIGN_TOP_RIGHT, 0, 0);
 
         m_pos = mkLabel(top, F12, s_th.overlay0, "0:00");
@@ -1733,7 +1738,10 @@ static void onShowTickerChart(lv_event_t *e) {
     fmtTickerPrice(yt, sizeof(yt), hi, it.isFiat);
     fmtTickerPrice(ym, sizeof(ym), mid, it.isFiat);
     fmtTickerPrice(yb, sizeof(yb), lo, it.isFiat);
-    addChartAxes(box, chX, chY, chW, chH, yt, ym, yb, "-7d", "-3d", "now");
+    char xl[12], xm[12];
+    snprintf(xl, sizeof(xl), T(S_CHART_DAY_FMT), 7);
+    snprintf(xm, sizeof(xm), T(S_CHART_DAY_FMT), 3);
+    addChartAxes(box, chX, chY, chW, chH, yt, ym, yb, xl, xm, T(S_CHART_NOW));
 
     lv_obj_t *sl = mkLabel(box, F12, s_th.subtext0, T(S_CHART_PRICE_SUB));
     lv_obj_align(sl, LV_ALIGN_BOTTOM_LEFT, 0, 2);
@@ -1848,6 +1856,7 @@ static void onSkinMascot(lv_event_t *) {
 static lv_obj_t *mkCatPillBtn(lv_obj_t *parent, const char *txt, uint32_t col, lv_event_cb_t cb) {
     lv_obj_t *b = mkBox(parent);
     lv_obj_set_size(b, LV_SIZE_CONTENT, 22);
+    lv_obj_set_ext_click_area(b, 12);  // small look, finger-sized target
     lv_obj_set_style_radius(b, 8, 0);
     lv_obj_set_style_pad_hor(b, 8, 0);
     lv_obj_set_style_bg_color(b, COL(col), 0);
@@ -1887,7 +1896,7 @@ static void buildMascot(lv_obj_t *tile) {
     lv_obj_t *btnCoat = mkCatPillBtn(stage, T(S_MASCOT_COAT), s_th.mauve, onSkinMascot);
     lv_obj_align(btnCoat, LV_ALIGN_TOP_RIGHT, -7, 6);
 
-    mc_lvl = mkLabel(stage, F12, s_th.yellow, "LV.1");
+    mc_lvl = mkLabel(stage, F12, s_th.yellow, "");
     lv_obj_align(mc_lvl, LV_ALIGN_TOP_MID, -26, 9);
     mc_xpbar = mkBar(stage, 44, 5, s_th.yellow, s_th.peach);
     lv_obj_align(mc_xpbar, LV_ALIGN_TOP_MID, 18, 14);
@@ -2644,7 +2653,7 @@ void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline, bool pcViaS
         lv_obj_set_style_bg_color(sb_pc, lv_color_mix(COL(s_th.green), COL(s_th.mantle), 50), 0);
     } else {
         lv_label_set_text(sb_pc, T(S_PC_OFF));
-        lv_obj_set_style_text_color(sb_pc, COL(s_th.overlay0), 0);
+        lv_obj_set_style_text_color(sb_pc, COL(s_th.subtext0), 0);
         lv_obj_set_style_bg_color(sb_pc, COL(s_th.surface0), 0);
     }
 }
@@ -3147,7 +3156,7 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
         if (s_mediaShownPos > 0) fmtMmSs(b1, sizeof(b1), s_mediaShownPos);
         else strlcpy(b1, "", sizeof(b1));
         lv_label_set_text(m_pos, b1);
-        lv_label_set_text(m_dur, effectivePlaying ? "LIVE" : "--:--");
+        lv_label_set_text(m_dur, effectivePlaying ? T(S_MEDIA_STREAM) : "--:--");
         lv_bar_set_value(m_bar, effectivePlaying ? 100 : 0, LV_ANIM_OFF);
     }
 }

@@ -392,7 +392,7 @@ static void setupWifi() {
 
 static bool applySettingsUpdate() {
     if (!g_state.dirtySettings) return false;
-    static char s_lastCity[32] = "";
+    static char s_lastCity[sizeof(UserSettings::city)] = "";
     static MacroSlot s_lastMacros[MACRO_COUNT];
     static bool s_initDone = false;
 
@@ -443,7 +443,7 @@ static bool applySettingsUpdate() {
 static void applyRemoteUpdates() {
     if (g_state.dirtyWeather) {
         WeatherData w;
-        char city[32];
+        char city[sizeof(g_state.settings.city)];
         stateLock();
         g_state.dirtyWeather = false;
         w = g_state.weather;

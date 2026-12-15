@@ -39,6 +39,8 @@ const char *i18nError(const char *en) {
         {"API timeout", "Тайм-аут API"},
         {"Rate limited", "Забагато запитів"},
         {"MMR error", "Помилка MMR"},
+        {"MMR parse error", "Помилка розбору MMR"},
+        {"Weather parse error", "Помилка розбору погоди"},
         {"Matches parse error", "Помилка розбору матчів"},
         {"Matches error", "Помилка матчів"},
         {"Weather error", "Помилка погоди"},

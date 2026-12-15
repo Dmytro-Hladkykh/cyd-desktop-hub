@@ -164,7 +164,7 @@ struct PairedPc {
 };
 
 struct UserSettings {
-    char  city[32];
+    char  city[48];
     float lat;
     float lon;
     char  tz[48];
