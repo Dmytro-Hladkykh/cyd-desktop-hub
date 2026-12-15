@@ -510,8 +510,9 @@ static void applyUpdates() {
         offlineSince = 0;
         wentHome = false;
     } else {
-        if (!offlineSince) offlineSince = millis() | 1;
-        if (!wentHome && millis() - offlineSince >= PC_OFFLINE_HOME_MS) {
+        uint32_t now = millis();
+        if (!offlineSince) offlineSince = now ? now : 1;
+        if (!wentHome && now - offlineSince >= PC_OFFLINE_HOME_MS) {
             wentHome = true;
             uiShowScreen(SCR_WEATHER);
         }
