@@ -50,7 +50,7 @@ const uint8_t CRASH_INFO_VERSION = 2;
 // Deliberate restarts recorded by crashLogRestart(); stored in PanicRecord::exception
 // above the panic_exception_t range.
 const uint8_t EXC_RESTART_BASE = 0xF0;
-const char *const RESTART_NAMES[] = {"web_hang", "wifi_offline"};
+const char *const RESTART_NAMES[] = {"wifi_offline"};
 const uint8_t RESTART_COUNT = sizeof(RESTART_NAMES) / sizeof(RESTART_NAMES[0]);
 
 char s_reset[12] = "";

@@ -13,7 +13,7 @@ void crashLogBegin();
 void crashLogToJson(JsonObject o);
 
 // Restarts the board and records `why` as the cause for the next boot.
-enum class CrashRestart : uint8_t { WebHang = 0, WifiOffline = 1 };
+enum class CrashRestart : uint8_t { WifiOffline = 0 };
 [[noreturn]] void crashLogRestart(CrashRestart why);
 
 // Forgets the stored crash and resets the counter.
