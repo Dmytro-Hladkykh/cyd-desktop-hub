@@ -46,8 +46,6 @@ const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
 /// Icon edge in points: the native Tabler grid, so strokes land on whole pixels at 100% scale.
 const ICON: f32 = 24.0;
 const LOGO: f32 = 32.0;
-/// Keys are issued on the dashboard, only to members of the API's Discord server.
-const HENRIK_DISCORD: &str = "https://discord.gg/X3GaVkX2YN";
 const HENRIK_DASHBOARD: &str = "https://api.henrikdev.xyz/dashboard/";
 /// Space between groups.
 const GAP: f32 = 16.0;
@@ -1275,15 +1273,11 @@ impl ControlCenterApp {
                 ui.set_width(500.0);
                 card(ui, None, |ui| {
                     row(ui, tr("key_1"), Some((tr("key_1_hint"), SUB)), |ui| {
-                        if btn(ui, tr("key_1_btn")).clicked() {
-                            open_url_safe(HENRIK_DISCORD);
-                        }
-                    });
-                    row(ui, tr("key_2"), Some((tr("key_2_hint"), SUB)), |ui| {
-                        if primary_btn(ui, tr("key_2_btn")).clicked() {
+                        if primary_btn(ui, tr("key_1_btn")).clicked() {
                             open_url_safe(HENRIK_DASHBOARD);
                         }
                     });
+                    row(ui, tr("key_2"), Some((tr("key_2_hint"), SUB)), |_| {});
                     row(ui, tr("key_3"), Some((tr("key_3_hint"), SUB)), |_| {});
                     row(ui, tr("key_4"), Some((tr("key_4_hint"), SUB)), |_| {});
                 });
