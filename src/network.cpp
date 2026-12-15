@@ -177,10 +177,13 @@ static bool fetchWeather(const UserSettings &s) {
     stateUnlock();
 
     if (code != 200 || !ok || doc["current"].isNull()) {
-        snprintf(w.error, sizeof(w.error), "Weather error %d", code);
+        if (code == 200) strlcpy(w.error, "Weather parse error", sizeof(w.error));
+        else snprintf(w.error, sizeof(w.error), "Weather error %d", code);
         stateLock();
-        strlcpy(g_state.weather.error, w.error, sizeof(w.error));
-        g_state.dirtyWeather = true;
+        if (code != ERR_LOW_HEAP || !g_state.weather.valid) {
+            strlcpy(g_state.weather.error, w.error, sizeof(g_state.weather.error));
+            g_state.dirtyWeather = true;
+        }
         stateUnlock();
         return false;
     }

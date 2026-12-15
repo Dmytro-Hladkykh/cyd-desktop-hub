@@ -856,15 +856,20 @@ static esp_err_t handleWs(httpd_req_t *req) {
             if (slot >= MACRO_COUNT) return ESP_OK;
             if (pkt.len == 2) {
                 storageSaveMacroIcon(slot, nullptr);
+                uint8_t *immediateFree = nullptr;
                 stateLock();
                 g_state.macroIconMask &= (uint8_t)~(1U << slot);
                 // Defer free() to Core 1 after LVGL detaches the image descriptor pointer.
+                // If macroIconsFree[slot] is already occupied, Core 1 still holds that older
+                // buffer and has never seen macroIcons[slot], so macroIcons[slot] can be freed now.
                 if (g_state.macroIcons[slot]) {
                     if (!g_state.macroIconsFree[slot]) g_state.macroIconsFree[slot] = g_state.macroIcons[slot];
+                    else immediateFree = g_state.macroIcons[slot];
                     g_state.macroIcons[slot] = nullptr;
                 }
                 g_state.dirtyMacroIcons = true;
                 stateUnlock();
+                free(immediateFree);
             } else if (pkt.len == 2 + MACRO_ICON_BYTES) {
                 if (storageSaveMacroIcon(slot, s_wsBuf + 2)) {
                     uint8_t *fresh = (uint8_t *)malloc(MACRO_ICON_BYTES);
@@ -937,6 +942,11 @@ static void onSessionClose(httpd_handle_t, int sockfd) {
 }
 
 static esp_err_t handleIndex(httpd_req_t *req) {
+    if (s_apMode && !validHost(req, nullptr, 0)) {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "http://" AP_IP "/");
+        return httpd_resp_send(req, nullptr, 0);
+    }
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
@@ -953,9 +963,10 @@ static esp_err_t handleState(httpd_req_t *req) {
     UserSettings s;
     bool pcOnline;
     int ldr;
+    bool wsUp = webWsConnected();  // acquires stateLock() internally; must stay outside lock below
     stateLock();
     s = g_state.settings;
-    pcOnline = webWsConnected() || (g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
+    pcOnline = wsUp || (g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
     ldr = g_state.ldrRaw;
     stateUnlock();
 
@@ -1101,9 +1112,12 @@ static esp_err_t handlePair(httpd_req_t *req) {
         if (s.paired[i].token[0] && strcmp(s.paired[i].name, name) == 0) slot = i;
     for (int i = 0; i < MAX_PAIRED && slot < 0; ++i)
         if (!s.paired[i].token[0]) slot = i;
+    int evictWsFd = -1;
     if (slot < 0) {
         for (int i = 0; i + 1 < MAX_PAIRED; ++i) s.paired[i] = s.paired[i + 1];
         slot = MAX_PAIRED - 1;
+        if (s_wsSlot == 0) evictWsFd = s_wsFd;
+        else if (s_wsSlot > 0) s_wsSlot--;
     }
     for (int i = 0; i < TOKEN_LEN; i += 8) snprintf(s.paired[slot].token + i, 9, "%08lx", (unsigned long)esp_random());
     strlcpy(s.paired[slot].name, name, sizeof(s.paired[slot].name));
@@ -1115,6 +1129,7 @@ static esp_err_t handlePair(httpd_req_t *req) {
     UserSettings copy = s;
     stateUnlock();
     if (!storageSave(copy)) return sendErr(req, "500 Internal Server Error", "nvs");
+    if (evictWsFd >= 0) httpd_sess_trigger_close(req->handle, evictWsFd);
 
     char id[13];
     boardId(id);

@@ -2398,6 +2398,9 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     }
 
     initStyles();
+    lv_anim_del(scr_main, nullptr);
+    lv_anim_del(scr_setup, nullptr);
+    lv_anim_del(scr_night, nullptr);
     lv_obj_t *blank = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(blank, COL(s_th.crust), 0);
     lv_scr_load(blank);
