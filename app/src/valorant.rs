@@ -914,11 +914,9 @@ fn poll_live_once(
         .cloned()
         .collect();
     for s in rank_targets {
-        let rk = riot
-            .pd(&format!("/mmr/v1/players/{s}"))
-            .map(|mmr| compute_ranks(&mmr, riot.act_id.as_deref(), &riot.season_start))
-            .unwrap_or((0, 0));
-        ranks.insert(s, rk);
+        if let Ok(mmr) = riot.pd(&format!("/mmr/v1/players/{s}")) {
+            ranks.insert(s, compute_ranks(&mmr, riot.act_id.as_deref(), &riot.season_start));
+        }
     }
 
     // Fill K/D: HenrikDev stored-matches first, Riot history fallback (skip when riot_budget < 3)

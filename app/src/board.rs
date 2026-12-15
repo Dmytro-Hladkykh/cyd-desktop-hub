@@ -22,7 +22,6 @@ pub struct DiscoveredBoard {
 
 #[derive(Debug)]
 pub enum BoardError {
-    Unauthorized,
     PairRejected(String),
     Other(String),
 }
@@ -30,7 +29,6 @@ pub enum BoardError {
 impl std::fmt::Display for BoardError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BoardError::Unauthorized => write!(f, "unauthorized"),
             BoardError::PairRejected(r) => write!(f, "pair rejected: {r}"),
             BoardError::Other(s) => write!(f, "{s}"),
         }
@@ -129,12 +127,11 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
 
 pub struct BoardClient {
     pub ip: String,
-    pub token: String,
     http: ureq::Agent,
 }
 
 impl BoardClient {
-    pub fn new(raw_ip: &str, token: String) -> Result<Self, BoardError> {
+    pub fn new(raw_ip: &str) -> Result<Self, BoardError> {
         let ip = normalize_host(raw_ip);
         if ip.is_empty() {
             return Err(BoardError::Other(format!("invalid board host: {raw_ip:?}")));
@@ -145,7 +142,7 @@ impl BoardClient {
             .timeout_read(Duration::from_secs(4))
             .user_agent(USER_AGENT)
             .build();
-        Ok(Self { ip, token, http })
+        Ok(Self { ip, http })
     }
 
     fn url(&self, path: &str) -> String {
@@ -155,7 +152,6 @@ impl BoardClient {
     fn handle_resp(res: Result<ureq::Response, ureq::Error>) -> Result<Value, BoardError> {
         match res {
             Ok(r) => r.into_json::<Value>().map_err(|e| BoardError::Other(e.to_string())),
-            Err(ureq::Error::Status(401, _)) => Err(BoardError::Unauthorized),
             Err(ureq::Error::Status(code, _)) => Err(BoardError::Other(format!("HTTP {code}"))),
             Err(e) => Err(BoardError::Other(e.to_string())),
         }
@@ -170,7 +166,7 @@ impl BoardClient {
         )
     }
 
-    pub fn pair(&mut self, code: &str, name: &str) -> Result<Value, BoardError> {
+    pub fn pair(&self, code: &str, name: &str) -> Result<Value, BoardError> {
         let short_name: String = name.chars().take(MAX_PC_NAME_LEN).collect();
         let body = json!({ "code": code, "name": short_name });
         let res = self
@@ -188,13 +184,7 @@ impl BoardClient {
                     .unwrap_or_else(|| "wrong_code".into());
                 Err(BoardError::PairRejected(reason))
             }
-            other => {
-                let data = Self::handle_resp(other)?;
-                if let Some(tok) = data.get("token").and_then(|v| v.as_str()) {
-                    self.token = tok.to_string();
-                }
-                Ok(data)
-            }
+            other => Self::handle_resp(other),
         }
     }
 }

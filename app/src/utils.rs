@@ -10,13 +10,12 @@ pub const MAX_PC_NAME_LEN: usize = 23;
 /// Strip optional http(s):// and path, returning a validated IPv4 or local hostname (.local / single-label).
 pub fn normalize_host(raw: &str) -> String {
     let mut s = raw.trim();
-    if let Some(rest) = s.strip_prefix("http://").or_else(|| s.strip_prefix("HTTP://")) {
-        s = rest;
-    } else if let Some(rest) = s.strip_prefix("https://").or_else(|| s.strip_prefix("HTTPS://")) {
-        s = rest;
-    } else if s.len() >= 7 && s[..7].eq_ignore_ascii_case("http://") {
+    if !s.is_ascii() {
+        return String::new();
+    }
+    if s.len() >= 7 && s.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
         s = &s[7..];
-    } else if s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://") {
+    } else if s.len() >= 8 && s.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
         s = &s[8..];
     }
     if let Some((host, _)) = s.split_once('/') {
@@ -36,7 +35,10 @@ pub fn normalize_host(raw: &str) -> String {
 }
 
 fn is_valid_local_host(s: &str) -> bool {
-    let base = if s.len() > 6 && s[s.len() - 6..].eq_ignore_ascii_case(".local") {
+    if !s.is_ascii() {
+        return false;
+    }
+    let base = if s.len() > 6 && s.as_bytes()[s.len() - 6..].eq_ignore_ascii_case(b".local") {
         &s[..s.len() - 6]
     } else {
         s
@@ -85,7 +87,7 @@ pub fn board_text(s: &str, byte_limit: usize) -> String {
 /// Parse RFC3339 / ISO-8601 UTC timestamp like `2026-04-12T18:30:05Z` or `2026-04-12T18:30:05.123+00:00` into Unix seconds.
 pub fn parse_iso_ts(s: &str) -> f64 {
     let s = s.trim();
-    if s.len() < 19 {
+    if s.len() < 19 || !s.is_ascii() {
         return 0.0;
     }
     let b = s.as_bytes();
@@ -191,16 +193,12 @@ pub fn open_folder(path: &Path) {
 fn open_shell_target(target: &str) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let file: Vec<u16> = std::ffi::OsStr::new(target)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let op = to_wide("open");
+        let file = to_wide(target);
         let h = unsafe {
             ShellExecuteW(None, PCWSTR(op.as_ptr()), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
         };
@@ -270,6 +268,8 @@ mod tests {
         assert_eq!(normalize_host("192.168.0.1:8080"), "");
         assert_eq!(normalize_host("evil.com"), "");
         assert_eq!(normalize_host("8.8.8.8"), "");
+        assert_eq!(normalize_host("Привіт"), "");
+        assert_eq!(normalize_host("їїїa"), "");
         assert_eq!(normalize_host("-bad.local"), "");
     }
 

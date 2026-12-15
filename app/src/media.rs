@@ -318,8 +318,11 @@ impl MediaWatcher {
                             }
                         }
                     }
-                    Err(_) => {
-                        mgr = None; // recover automatically if explorer/SMTC restarts
+                    Err(e) => {
+                        // S_OK (0) just means no media player is currently active; only reset mgr on real COM/RPC errors
+                        if e.code().0 != 0 {
+                            mgr = None;
+                        }
                         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         g.snap = None;
                         g.art_key = None;

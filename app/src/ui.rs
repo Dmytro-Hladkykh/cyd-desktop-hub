@@ -54,9 +54,18 @@ const SCREEN_NAMES: &[&str] = &[
     "Weather", "PC Monitor", "Valorant", "Live Match", "Media", "Macro Deck", "Tickers", "Bongo Cat",
 ];
 
-const THEME_NAMES: &[&str] = &["Catppuccin", "OLED Dark", "Nord", "Gruvbox", "Custom"];
+const THEME_NAMES: &[&str] = &["Catppuccin", "VALORANT", "Pure Black", "Nord", "Custom"];
 const COLOR_LABELS: &[&str] = &["Bg", "Card", "Text", "Accent 1", "Accent 2"];
-const MACRO_COLOR_NAMES: &[&str] = &["Blue", "Pink", "Red", "Teal", "Amber", "Purple"];
+const MACRO_COLOR_NAMES: &[&str] = &["Blue", "Mauve", "Red", "Green", "Peach", "Teal"];
+const MACRO_ICON_NAMES: &[&str] = &[
+    "Microphone", "Screenshot", "Clip / Movie", "Lock", "Play / Pause", "Bell", "Volume", "Settings",
+    "Refresh", "Keyboard", "Discord", "Spotify", "OBS", "YouTube", "Steam", "Browser",
+    "Headphones", "Camera", "Video", "Next Track", "Prev Track", "Stop", "Desktop", "Broadcast",
+    "Power", "Moon", "Bulb", "Sun", "Terminal", "Folder", "Calculator", "Clipboard",
+    "Copy", "Search", "Home", "Mail", "Message", "Code", "Gamepad", "Eye",
+    "Wi-Fi", "Bolt", "Star", "Heart", "Twitch", "Chrome", "Telegram", "GitHub", "VS Code",
+];
+const MAX_ICON_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const ACTION_PRESETS: &[(&str, &str)] = &[
     ("Mic Mute", "sys:mic_mute"),
     ("Audio Mute", "media:mute"),
@@ -342,7 +351,7 @@ impl ControlCenterApp {
         self.pair_rx = Some(rx);
         let ctx_c = ctx.clone();
         std::thread::spawn(move || {
-            let res = BoardClient::new(&host, String::new())
+            let res = BoardClient::new(&host)
                 .and_then(|b| b.pair_start().map(|_| ()))
                 .map_err(|_| tr_fmt("d_unreach", &[("{ip}", &host)]));
             let _ = tx.send(PairOpMsg::CodeShown(res));
@@ -362,7 +371,7 @@ impl ControlCenterApp {
             return;
         }
         if pin.len() != PIN_LENGTH || !pin.chars().all(|c| c.is_ascii_digit()) {
-            self.pair_msg = tr("d_enter_code").into();
+            self.pair_msg = tr("d_nocode").into();
             self.pair_err = true;
             return;
         }
@@ -373,8 +382,8 @@ impl ControlCenterApp {
         self.pair_rx = Some(rx);
         let ctx_c = ctx.clone();
         std::thread::spawn(move || {
-            let res = BoardClient::new(&host, String::new())
-                .and_then(|mut b| b.pair(&pin, &pc_hostname()))
+            let res = BoardClient::new(&host)
+                .and_then(|b| b.pair(&pin, &pc_hostname()))
                 .map(|data| {
                     let tok = data.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -403,7 +412,7 @@ impl ControlCenterApp {
                     if self.pair_ip.trim().is_empty() {
                         self.pair_ip = self.boards[0].ip.clone();
                     }
-                    self.pair_msg = tr("d_pick").into();
+                    self.pair_msg = tr_fmt("d_found", &[("{n}", &self.boards.len().to_string())]);
                     self.pair_err = false;
                 }
             }
@@ -414,7 +423,7 @@ impl ControlCenterApp {
                 self.pair_rx = None;
                 match msg {
                     PairOpMsg::CodeShown(Ok(())) => {
-                        self.pair_msg = tr("d_code_sent").into();
+                        self.pair_msg = tr("d_code_shown").into();
                         self.pair_err = false;
                     }
                     PairOpMsg::CodeShown(Err(e)) => {
@@ -519,7 +528,7 @@ impl ControlCenterApp {
                 let fw_info = if snap.fw.is_empty() {
                     format!("v{APP_VERSION}")
                 } else {
-                    format!("v{APP_VERSION} · Board v{}", snap.fw)
+                    format!("v{APP_VERSION} · Board v{}", snap.fw.trim_start_matches('v'))
                 };
                 ui.label(RichText::new(fw_info).size(11.0).color(MUTED));
             });
@@ -563,7 +572,7 @@ impl ControlCenterApp {
                     ui.label(RichText::new(sub).size(11.0).color(SUB));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost_btn(ui, tr("w_switch")).clicked() {
+                    if ghost_btn(ui, tr("btn_switch")).clicked() {
                         self.pair_ip = snap.ip.clone();
                         self.mode = ViewMode::Pairing;
                         self.start_scan(ctx);
@@ -589,7 +598,7 @@ impl ControlCenterApp {
         ui.add_space(8.0);
 
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new(tr("w_pc_metrics")).size(10.5).strong().color(MUTED));
+            ui.label(RichText::new(tr("sec_telemetry")).size(10.5).strong().color(MUTED));
             ui.add_space(4.0);
             let t = &snap.telemetry;
             let cpu_t = if t.cpu_t > 0.0 {
@@ -632,7 +641,7 @@ impl ControlCenterApp {
             let arrow = if self.integrations_open { "v" } else { ">" };
             let has_active = snap.live_enabled || snap.discord.status == "ok";
             ui.horizontal(|ui| {
-                let btn = egui::Button::new(RichText::new(format!("{arrow}  {}", tr("w_integrations"))).size(12.5).strong().color(TEXT))
+                let btn = egui::Button::new(RichText::new(format!("{arrow}  {}", tr("sec_integrations"))).size(12.5).strong().color(TEXT))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE);
                 if ui.add(btn).clicked() {
@@ -640,7 +649,7 @@ impl ControlCenterApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        RichText::new(if has_active { tr("w_int_active") } else { tr("w_int_optional") })
+                        RichText::new(if has_active { tr("int_active") } else { tr("int_optional") })
                             .size(11.0)
                             .color(if has_active { GREEN } else { MUTED }),
                     );
@@ -663,7 +672,7 @@ impl ControlCenterApp {
                     self.agent.set_live_enabled(live_on);
                 }
                 if live_on && !snap.board_live_enabled {
-                    ui.label(RichText::new(tr("w_live_off")).size(11.0).color(AMBER));
+                    ui.label(RichText::new(tr("live_disabled_board")).size(11.0).color(AMBER));
                 }
 
                 ui.add_space(6.0);
@@ -671,25 +680,31 @@ impl ControlCenterApp {
                 ui.add_space(6.0);
 
                 let (dc_txt, dc_col) = match snap.discord.status.as_str() {
-                    "ok" => (tr("dc_ok").to_string(), GREEN),
+                    "ok" => (
+                        tr_fmt("dc_ok", &[
+                            ("{mute}", if snap.discord.mute == Some(true) { tr("dc_on") } else { tr("dc_live") }),
+                            ("{deaf}", if snap.discord.deaf == Some(true) { tr("dc_on") } else { tr("dc_live") }),
+                        ]),
+                        GREEN,
+                    ),
                     "need_auth" => (tr("dc_need_auth").to_string(), AMBER),
                     "authorizing" => (tr("dc_authorizing").to_string(), AMBER),
                     "no_discord" => (tr("dc_no_discord").to_string(), SUB),
-                    "error" => (format!("{}: {}", tr("dc_err"), snap.discord.error), RED),
+                    "error" => (tr_fmt("dc_error", &[("{err}", &snap.discord.error)]), RED),
                     _ => (tr("dc_off").to_string(), MUTED),
                 };
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("DISCORD RPC").size(10.5).strong().color(MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(dc_txt).size(11.5).color(dc_col));
-                    });
+                    ui.label(RichText::new(dc_txt).size(11.5).color(dc_col));
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                egui::Grid::new("dc_creds").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                     ui.label(RichText::new(tr("dc_id")).size(11.5).color(SUB));
-                    ui.add(egui::TextEdit::singleline(&mut self.dc_id).desired_width(140.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.dc_id).desired_width(240.0));
+                    ui.end_row();
                     ui.label(RichText::new(tr("dc_secret")).size(11.5).color(SUB));
-                    ui.add(egui::TextEdit::singleline(&mut self.dc_secret).password(true).desired_width(140.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.dc_secret).password(true).desired_width(240.0));
+                    ui.end_row();
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -737,23 +752,23 @@ impl ControlCenterApp {
                 }
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("City").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.draft.city).desired_width(120.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut self.draft.city).desired_width(110.0)).changed() {
                     self.draft_dirty = true;
                 }
                 ui.label(RichText::new("Lat").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.lat_str).desired_width(70.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut self.lat_str).desired_width(66.0)).changed() {
                     self.draft_dirty = true;
                 }
                 ui.label(RichText::new("Lon").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.lon_str).desired_width(70.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut self.lon_str).desired_width(66.0)).changed() {
                     self.draft_dirty = true;
                 }
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("POSIX TZ").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.draft.tz).desired_width(260.0)).changed() {
+                if ui.add(egui::TextEdit::singleline(&mut self.draft.tz).desired_width(250.0)).changed() {
                     self.draft_dirty = true;
                 }
             });
@@ -770,7 +785,7 @@ impl ControlCenterApp {
                 self.draft_dirty = true;
                 self.send_preview_throttled();
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.checkbox(&mut self.draft.autodim, "Auto-dim (LDR)").changed() { self.draft_dirty = true; }
                 if ui.checkbox(&mut self.draft.night_clock, "Night Clock").changed() { self.draft_dirty = true; }
                 ui.label(RichText::new("Board Lang:").size(11.5).color(SUB));
@@ -869,9 +884,9 @@ impl ControlCenterApp {
         card_frame().show(ui, |ui| {
             ui.label(RichText::new("CURRENCY & CRYPTO TICKERS (4 SLOTS)").size(10.5).strong().color(MUTED));
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for i in 0..self.draft.tickers.len().min(4) {
-                    if ui.add(egui::TextEdit::singleline(&mut self.draft.tickers[i]).desired_width(96.0)).changed() {
+                    if ui.add(egui::TextEdit::singleline(&mut self.draft.tickers[i]).desired_width(88.0)).changed() {
                         self.draft.tickers[i] = self.draft.tickers[i].to_ascii_uppercase();
                         self.draft_dirty = true;
                     }
@@ -889,11 +904,11 @@ impl ControlCenterApp {
                 ui.push_id(i, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("#{}", i + 1)).strong().color(ACCENT));
-                        if ui.add(egui::TextEdit::singleline(&mut self.draft.macros[i].action).desired_width(155.0)).changed() {
+                        if ui.add(egui::TextEdit::singleline(&mut self.draft.macros[i].action).desired_width(175.0)).changed() {
                             self.draft_dirty = true;
                         }
                         egui::ComboBox::from_id_salt(("preset", i))
-                            .width(86.0)
+                            .width(82.0)
                             .selected_text("Preset")
                             .show_ui(ui, |ui| {
                                 for &(lbl, act) in ACTION_PRESETS {
@@ -903,14 +918,29 @@ impl ControlCenterApp {
                                     }
                                 }
                             });
-                        let mut ico = self.draft.macros[i].icon as i32;
-                        if ui.add(egui::DragValue::new(&mut ico).range(0..=48).prefix("ico:")).changed() {
-                            self.draft.macros[i].icon = ico as u8;
+                        if ui.checkbox(&mut self.draft.macros[i].toggle, "Toggle").changed() {
                             self.draft_dirty = true;
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        let ico_idx = (self.draft.macros[i].icon as usize).min(MACRO_ICON_NAMES.len() - 1);
+                        let ico_name = MACRO_ICON_NAMES[ico_idx];
+                        ui.label(RichText::new("Icon").size(11.0).color(SUB));
+                        egui::ComboBox::from_id_salt(("ico", i))
+                            .width(120.0)
+                            .selected_text(ico_name)
+                            .show_ui(ui, |ui| {
+                                for (ii, &name) in MACRO_ICON_NAMES.iter().enumerate() {
+                                    if ui.selectable_label(ico_idx == ii, name).clicked() {
+                                        self.draft.macros[i].icon = ii as u8;
+                                        self.draft_dirty = true;
+                                    }
+                                }
+                            });
+                        ui.label(RichText::new("Color").size(11.0).color(SUB));
                         let col_name = MACRO_COLOR_NAMES.get(self.draft.macros[i].color as usize).copied().unwrap_or("Blue");
                         egui::ComboBox::from_id_salt(("col", i))
-                            .width(56.0)
+                            .width(72.0)
                             .selected_text(col_name)
                             .show_ui(ui, |ui| {
                                 for (ci, &cn) in MACRO_COLOR_NAMES.iter().enumerate() {
@@ -920,27 +950,33 @@ impl ControlCenterApp {
                                     }
                                 }
                             });
-                        if ui.checkbox(&mut self.draft.macros[i].toggle, "Tgl").changed() {
-                            self.draft_dirty = true;
-                        }
                     });
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.icon_paths[i]).hint_text("Custom PNG/JPG path...").desired_width(240.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.icon_paths[i]).hint_text("Custom PNG/JPG path...").desired_width(210.0));
                         if ghost_btn(ui, "Upload 32px").clicked() {
                             let p = self.icon_paths[i].trim().trim_matches('"');
-                            if let Ok(raw) = std::fs::read(p) {
-                                let rgb565 = encode_album_art(&raw, 32);
-                                if rgb565.len() == 32 * 32 * 2 {
-                                    self.agent.push_macro_icon(i as u8, Some(&rgb565));
-                                    self.toast(format!("Uploaded custom icon #{}", i + 1));
-                                } else {
-                                    self.toast("Could not decode image");
+                            match std::fs::metadata(p) {
+                                Ok(meta) if meta.len() > MAX_ICON_FILE_BYTES => {
+                                    self.toast("Image too large (max 4 MB)");
                                 }
-                            } else {
-                                self.toast("File not found");
+                                Ok(_) => match std::fs::read(p) {
+                                    Ok(raw) => {
+                                        let rgb565 = encode_album_art(&raw, 32);
+                                        if rgb565.len() == 32 * 32 * 2 {
+                                            self.draft.macros[i].has_icon = true;
+                                            self.agent.push_macro_icon(i as u8, Some(&rgb565));
+                                            self.toast(format!("Uploaded custom icon #{}", i + 1));
+                                        } else {
+                                            self.toast("Could not decode image");
+                                        }
+                                    }
+                                    Err(_) => self.toast("Could not read file"),
+                                },
+                                Err(_) => self.toast("File not found"),
                             }
                         }
                         if self.draft.macros[i].has_icon && ghost_btn(ui, "Clear").clicked() {
+                            self.draft.macros[i].has_icon = false;
                             self.agent.push_macro_icon(i as u8, None);
                             self.toast(format!("Cleared custom icon #{}", i + 1));
                         }
@@ -963,7 +999,7 @@ impl ControlCenterApp {
             ui.add_space(4.0);
             ui.label(RichText::new("API key stays strictly on this PC and is never sent to the board over LAN.").size(11.0).color(SUB));
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Region").size(11.5).color(SUB));
                 for reg in ["eu", "na", "ap", "kr", "latam", "br"] {
                     if seg_btn(ui, &reg.to_ascii_uppercase(), self.riot_region == reg).clicked() {
@@ -972,11 +1008,11 @@ impl ControlCenterApp {
                 }
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Riot ID").size(11.5).color(SUB));
-                ui.add(egui::TextEdit::singleline(&mut self.riot_name).hint_text("Name").desired_width(170.0));
+                ui.add(egui::TextEdit::singleline(&mut self.riot_name).hint_text("Name").desired_width(155.0));
                 ui.label(RichText::new("#").color(MUTED));
-                ui.add(egui::TextEdit::singleline(&mut self.riot_tag).hint_text("TAG").desired_width(90.0));
+                ui.add(egui::TextEdit::singleline(&mut self.riot_tag).hint_text("TAG").desired_width(82.0));
             });
             ui.add_space(4.0);
             let key_hint = if cfg.henrik_key.is_empty() {
@@ -1031,15 +1067,15 @@ impl ControlCenterApp {
     fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let can_cancel = self.agent.cfg.snapshot().paired();
         card_frame().show(ui, |ui| {
-            ui.label(RichText::new(tr("d_title")).size(15.0).strong().color(TEXT));
+            ui.label(RichText::new(tr("d_pair_title")).size(15.0).strong().color(TEXT));
             ui.add_space(2.0);
-            ui.label(RichText::new(tr("d_sub")).size(12.0).color(SUB));
+            ui.label(RichText::new(tr("d_intro")).size(12.0).color(SUB));
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("d_step1")).size(11.0).strong().color(ACCENT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.scanning, egui::Button::new(tr("d_scan"))).clicked() {
+                    if ui.add_enabled(!self.scanning, egui::Button::new(tr("d_search"))).clicked() {
                         self.start_scan(ctx);
                     }
                 });
@@ -1048,7 +1084,7 @@ impl ControlCenterApp {
 
             for b in self.boards.clone() {
                 let selected = self.pair_ip == b.ip;
-                let lbl = format!("{}  —  {}  (v{})", b.name, b.ip, b.fw);
+                let lbl = format!("{}  —  {}  (v{})", b.name, b.ip, b.fw.trim_start_matches('v'));
                 if ui.selectable_label(selected, RichText::new(lbl).color(TEXT)).clicked() {
                     self.pair_ip = b.ip;
                 }
@@ -1056,7 +1092,7 @@ impl ControlCenterApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_or_ip")).size(11.5).color(SUB));
+                ui.label(RichText::new(tr("d_manual")).size(11.5).color(SUB));
                 ui.add(egui::TextEdit::singleline(&mut self.pair_ip).hint_text("192.168.1.50").desired_width(170.0));
             });
 
@@ -1090,7 +1126,7 @@ impl ControlCenterApp {
                 if ui.add_enabled(!self.pair_busy, egui::Button::new(RichText::new(tr("d_connect")).color(BG)).fill(ACCENT)).clicked() {
                     self.start_pair(ctx);
                 }
-                if can_cancel && ghost_btn(ui, tr("d_cancel")).clicked() {
+                if can_cancel && ghost_btn(ui, tr("btn_back")).clicked() {
                     self.mode = ViewMode::Dashboard;
                 }
             });
@@ -1122,8 +1158,31 @@ impl eframe::App for ControlCenterApp {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
+        egui::TopBottomPanel::bottom("footer")
+            .frame(Frame::NONE.fill(BG).inner_margin(Margin::symmetric(14, 8)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some((ref msg, until)) = self.save_toast {
+                        if Instant::now() < until {
+                            ui.label(RichText::new(msg).size(11.5).color(GREEN));
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_btn(ui, tr("btn_hide")).clicked() {
+                            self.visible = false;
+                            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        }
+                        if ghost_btn(ui, tr("btn_logs")).clicked() {
+                            if let Some(p) = log_path().parent() {
+                                open_folder(p);
+                            }
+                        }
+                    });
+                });
+            });
+
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(BG).inner_margin(Margin::same(14)))
+            .frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 14, right: 14, top: 14, bottom: 4 }))
             .show(ctx, |ui| {
                 self.render_header(ui, &snap);
                 ui.add_space(10.0);
@@ -1138,26 +1197,6 @@ impl eframe::App for ControlCenterApp {
                         },
                         ViewMode::Pairing => self.render_pairing(ui, ctx),
                     }
-                });
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if let Some((ref msg, until)) = self.save_toast {
-                        if Instant::now() < until {
-                            ui.label(RichText::new(msg).size(11.5).color(GREEN));
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ghost_btn(ui, tr("w_hide")).clicked() {
-                            self.visible = false;
-                            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                        }
-                        if ghost_btn(ui, tr("w_logs")).clicked() {
-                            if let Some(p) = log_path().parent() {
-                                open_folder(p);
-                            }
-                        }
-                    });
                 });
             });
     }

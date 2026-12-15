@@ -264,12 +264,11 @@ impl HWiNFOSharedMem {
 
 #[cfg(windows)]
 fn read_hwinfo_mapping(name: &str) -> Option<Vec<u8>> {
-    use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ};
 
-    let wname: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().chain(std::iter::once(0)).collect();
+    let wname = crate::utils::to_wide(name);
     let h = unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(wname.as_ptr())) }.ok()?;
 
     let result = (|| -> Option<Vec<u8>> {
@@ -316,7 +315,6 @@ fn read_hwinfo_mapping(name: &str) -> Option<Vec<u8>> {
 mod win_native {
     use super::*;
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
     use windows::core::{PCSTR, PCWSTR};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -512,7 +510,7 @@ mod win_native {
             let flags = PDH_FMT(PDH_FMT_DOUBLE.0 | if nocap100 { PDH_FMT_NOCAP100_BIT } else { 0 });
             let mut query: isize = 0;
             let mut counter: isize = 0;
-            let wpath: Vec<u16> = std::ffi::OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+            let wpath = crate::utils::to_wide(path);
             let ok = unsafe {
                 if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
                     false

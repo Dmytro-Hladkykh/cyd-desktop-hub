@@ -462,7 +462,17 @@ impl DiscordLink {
         if !c.discord_refresh.is_empty() {
             match self.token_request(http, &[("grant_type", "refresh_token"), ("refresh_token", &c.discord_refresh)]) {
                 Ok(t) => return Ok(t),
-                Err(e) => log::info!("discord token refresh failed: {e}"),
+                Err(e) => {
+                    log::info!("discord token refresh failed: {e}");
+                    // Clear revoked/invalid refresh token so run_loop does not hammer Discord OAuth every 5s.
+                    if e.contains("400") || e.contains("401") || e.contains("403") {
+                        self.cfg.update_and_save(|cfg| {
+                            cfg.discord_token.clear();
+                            cfg.discord_refresh.clear();
+                            cfg.discord_expires = 0;
+                        });
+                    }
+                }
             }
         }
         let want_auth = {

@@ -412,28 +412,37 @@ impl Agent {
 
     pub fn push_settings(&self, s: BoardSettings, preview: bool) {
         let payload = s.to_ws_payload(preview).to_string();
-        let (loc_ch, tk_ch) = {
+        let (loc_ch, tk_ch, val_ch) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let (lc, tc) = if let Some(ref prev) = g.settings {
+            if preview && g.status != "connected" {
+                return;
+            }
+            let (lc, tc, vc) = if let Some(ref prev) = g.settings {
+                let pm = prev.screen_mask();
+                let nm = s.screen_mask();
                 (
-                    !preview && ((prev.lat - s.lat).abs() > 1e-5 || (prev.lon - s.lon).abs() > 1e-5),
-                    !preview && prev.tickers != s.tickers,
+                    !preview && ((prev.lat - s.lat).abs() > 1e-5 || (prev.lon - s.lon).abs() > 1e-5 || (pm & BIT_WEATHER == 0 && nm & BIT_WEATHER != 0)),
+                    !preview && (prev.tickers != s.tickers || (pm & BIT_TICKER == 0 && nm & BIT_TICKER != 0)),
+                    !preview && (pm & BIT_VALORANT == 0 && nm & BIT_VALORANT != 0),
                 )
             } else {
-                (!preview, !preview)
+                (!preview, !preview, !preview)
             };
             if !preview {
                 g.settings = Some(s);
                 g.settings_rev += 1;
             }
+            if g.outbox.len() >= 32 {
+                g.outbox.pop_front();
+            }
             g.outbox.push_back(OutMsg::Text(payload));
-            (lc, tc)
+            (lc, tc, vc)
         };
         if !preview {
             self.sync_media_watcher();
             self.sync_live_config();
-            if loc_ch || tk_ch {
-                self.trigger_feeds(loc_ch, tk_ch, false);
+            if loc_ch || tk_ch || val_ch {
+                self.trigger_feeds(loc_ch, tk_ch, val_ch);
             }
             self.fire_change();
         }
@@ -449,14 +458,20 @@ impl Agent {
         if let Some(bytes) = rgb565 {
             frame.extend_from_slice(bytes);
         }
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut s) = g.settings {
-            if let Some(m) = s.macros.get_mut(slot as usize) {
-                m.has_icon = rgb565.is_some();
-                g.settings_rev += 1;
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut s) = g.settings {
+                if let Some(m) = s.macros.get_mut(slot as usize) {
+                    m.has_icon = rgb565.is_some();
+                    g.settings_rev += 1;
+                }
             }
+            if g.outbox.len() >= 32 {
+                g.outbox.pop_front();
+            }
+            g.outbox.push_back(OutMsg::Binary(frame));
         }
-        g.outbox.push_back(OutMsg::Binary(frame));
+        self.fire_change();
     }
 
     pub fn trigger_touch_cal(&self) {
@@ -681,6 +696,16 @@ impl Agent {
                     self.fire_change();
                 }
             }
+            "ack" => {
+                if doc.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    log::warn!("board rejected settings update; re-syncing from board");
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .outbox
+                        .push_back(OutMsg::Text(r#"{"t":"get_settings"}"#.into()));
+                }
+            }
             "cmd" => {
                 let cmd = doc.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
                 if cmd == "refresh:val" {
@@ -753,17 +778,18 @@ impl Agent {
                             break;
                         }
 
-                        // 1. Drain outbound UI/Feed messages immediately
+                        // 1. Drain outbound UI/Feed messages (re-queue front on transient send error)
                         let mut io_err = false;
                         loop {
                             let msg = self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.pop_front();
                             let Some(m) = msg else { break };
-                            let res = match m {
-                                OutMsg::Text(s) => ws.send_text(&s),
-                                OutMsg::Binary(b) => ws.send_binary(&b),
+                            let res = match &m {
+                                OutMsg::Text(s) => ws.send_text(s),
+                                OutMsg::Binary(b) => ws.send_binary(b),
                             };
                             if let Err(e) = res {
                                 log::info!("ws send failed: {e}");
+                                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_front(m);
                                 io_err = true;
                                 break;
                             }
@@ -884,6 +910,9 @@ impl Agent {
 
                     ws.close();
                     self.set_feeds_connected(false);
+                    if self.inner.lock().unwrap_or_else(|e| e.into_inner()).status == "connected" {
+                        self.set_status("searching");
+                    }
                 }
                 Err(WsError::Unauthorized) => {
                     self.clear_token_if_gen(gen);

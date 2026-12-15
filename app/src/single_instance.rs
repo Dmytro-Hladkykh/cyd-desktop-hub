@@ -29,15 +29,11 @@ const SHOW_EVENT_NAME: &str = "Local\\CYDDesktopHubShow";
 pub fn acquire() -> Option<SingleInstance> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
         use windows::Win32::System::Threading::CreateMutexW;
 
-        let name: Vec<u16> = std::ffi::OsStr::new(MUTEX_NAME)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let name = crate::utils::to_wide(MUTEX_NAME);
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?;
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe { let _ = CloseHandle(handle); }
@@ -57,15 +53,11 @@ pub fn acquire() -> Option<SingleInstance> {
 pub fn signal_existing_show() -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
 
-        let name: Vec<u16> = std::ffi::OsStr::new(SHOW_EVENT_NAME)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let name = crate::utils::to_wide(SHOW_EVENT_NAME);
         if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
             let ok = unsafe { SetEvent(h).is_ok() };
             unsafe { let _ = CloseHandle(h); }
@@ -83,15 +75,11 @@ pub fn signal_existing_show() -> bool {
 /// Background waiter that fires `on_show` whenever a second launch signals the show event.
 #[cfg(windows)]
 pub fn spawn_show_listener<F: Fn() + Send + 'static>(on_show: F) {
-    use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 
-    let name: Vec<u16> = std::ffi::OsStr::new(SHOW_EVENT_NAME)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let name = crate::utils::to_wide(SHOW_EVENT_NAME);
     let Ok(h) = (unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }) else {
         return;
     };

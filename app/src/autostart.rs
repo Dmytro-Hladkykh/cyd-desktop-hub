@@ -4,10 +4,7 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "CYD Desktop Hub";
 
 #[cfg(windows)]
-fn to_wide(s: &str) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-}
+use crate::utils::to_wide;
 
 pub fn is_enabled() -> bool {
     #[cfg(windows)]

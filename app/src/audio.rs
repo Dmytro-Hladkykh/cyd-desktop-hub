@@ -9,30 +9,13 @@ pub struct MuteStates {
 
 #[cfg(windows)]
 mod win_audio {
+    use crate::utils::ComGuard;
     use super::MuteStates;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eConsole, eRender, EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-    };
-
-    struct ComGuard(bool);
-    impl ComGuard {
-        fn init() -> Self {
-            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            // S_OK (0) or S_FALSE (1) must be paired with CoUninitialize
-            Self(hr.0 == 0 || hr.0 == 1)
-        }
-    }
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
     fn endpoint_volume(enum_: &IMMDeviceEnumerator, flow: EDataFlow, role: ERole) -> Option<IAudioEndpointVolume> {
         let dev = unsafe { enum_.GetDefaultAudioEndpoint(flow, role) }
@@ -48,7 +31,7 @@ mod win_audio {
     }
 
     pub fn get_mute_states() -> MuteStates {
-        let _com = ComGuard::init();
+        let _com = ComGuard::init_mta();
         let Ok(enum_) = (unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) })
         else {
             return MuteStates::default();
@@ -63,7 +46,7 @@ mod win_audio {
     }
 
     pub fn toggle(flow: EDataFlow, role: ERole) -> bool {
-        let _com = ComGuard::init();
+        let _com = ComGuard::init_mta();
         let Ok(enum_) = (unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) })
         else {
             return false;

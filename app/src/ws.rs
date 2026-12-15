@@ -7,9 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 
-use crate::utils::USER_AGENT;
+use crate::utils::{is_lan_ipv4, USER_AGENT};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS_CLOSE_UNAUTH: u16 = 4001;
 const MAX_FRAME_BYTES: usize = 16_384;
 const MAX_HTTP_HDR: usize = 4_096;
 
@@ -153,11 +154,17 @@ pub fn encode_client_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8>
 
 impl WsClient {
     pub fn connect(host: &str, token: &str, timeout: Duration) -> Result<Self, WsError> {
+        if token.bytes().any(|b| b <= 0x20 || b == 0x7F) {
+            return Err(WsError::Protocol("invalid token characters".into()));
+        }
         let addr: SocketAddr = (host, 80u16)
             .to_socket_addrs()
             .map_err(|e| WsError::Io(e.to_string()))?
             .find(|a| a.is_ipv4())
             .ok_or_else(|| WsError::Io("no IPv4 address".into()))?;
+        if !is_lan_ipv4(&addr.ip().to_string()) {
+            return Err(WsError::Protocol("refusing non-LAN websocket target".into()));
+        }
 
         let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| WsError::Io(e.to_string()))?;
         let _ = stream.set_nodelay(true);
@@ -245,6 +252,10 @@ impl WsClient {
 
     fn ensure_bytes(&mut self, need: usize, allow_timeout_at_zero: bool) -> Result<bool, WsError> {
         while self.buf.len() < need {
+            if !self.buf.is_empty() {
+                // Once at least 1 byte of a frame arrived, switch off the short poll slice
+                let _ = self.stream.set_read_timeout(Some(Duration::from_secs(3)));
+            }
             let mut tmp = [0u8; 1024];
             match self.stream.read(&mut tmp) {
                 Ok(0) => return Err(WsError::Closed),
@@ -265,15 +276,17 @@ impl WsClient {
     /// Reads the next complete frame within `timeout`, returning `Ok(None)` if idle.
     pub fn poll_frame(&mut self, timeout: Duration) -> Result<Option<WsFrame>, WsError> {
         let _ = self.stream.set_read_timeout(Some(timeout));
+        let mut frag_op: Option<u8> = None;
+        let mut frag_buf: Vec<u8> = Vec::new();
         loop {
-            if !self.ensure_bytes(2, true)? {
+            if !self.ensure_bytes(2, frag_op.is_none())? {
                 return Ok(None);
             }
-            // Once header started, switch to a generous read timeout so partial frames don't tear
             let _ = self.stream.set_read_timeout(Some(Duration::from_secs(3)));
 
             let b0 = self.buf[0];
             let b1 = self.buf[1];
+            let fin = (b0 & 0x80) != 0;
             let opcode = b0 & 0x0F;
             let masked = (b1 & 0x80) != 0;
             let mut len = (b1 & 0x7F) as usize;
@@ -309,19 +322,58 @@ impl WsClient {
             self.buf.drain(..total);
 
             match opcode {
-                0x1 => {
-                    let s = String::from_utf8(payload).map_err(|_| WsError::Protocol("invalid utf-8".into()))?;
-                    return Ok(Some(WsFrame::Text(s)));
+                0x8 => {
+                    if payload.len() >= 2 && u16::from_be_bytes([payload[0], payload[1]]) == WS_CLOSE_UNAUTH {
+                        return Err(WsError::Unauthorized);
+                    }
+                    return Err(WsError::Closed);
                 }
-                0x2 => return Ok(Some(WsFrame::Binary(payload))),
-                0x8 => return Err(WsError::Closed),
                 0x9 => {
                     self.send_raw(0xA, &payload)?;
-                    let _ = self.stream.set_read_timeout(Some(timeout));
+                    if frag_op.is_none() {
+                        let _ = self.stream.set_read_timeout(Some(timeout));
+                    }
                 }
-                0xA => return Ok(Some(WsFrame::Pong)),
+                0xA => {
+                    if frag_op.is_none() {
+                        return Ok(Some(WsFrame::Pong));
+                    }
+                }
+                0x0 | 0x1 | 0x2 => {
+                    let eff_op = if opcode == 0x0 {
+                        frag_op.ok_or_else(|| WsError::Protocol("unexpected continuation".into()))?
+                    } else {
+                        if frag_op.is_some() {
+                            return Err(WsError::Protocol("interleaved data frame".into()));
+                        }
+                        opcode
+                    };
+                    if frag_buf.len() + payload.len() > MAX_FRAME_BYTES {
+                        return Err(WsError::Protocol("fragmented frame exceeds cap".into()));
+                    }
+                    if fin {
+                        let data = if frag_buf.is_empty() {
+                            payload
+                        } else {
+                            frag_buf.extend_from_slice(&payload);
+                            frag_buf
+                        };
+                        return if eff_op == 0x1 {
+                            String::from_utf8(data)
+                                .map(|s| Some(WsFrame::Text(s)))
+                                .map_err(|_| WsError::Protocol("invalid utf-8".into()))
+                        } else {
+                            Ok(Some(WsFrame::Binary(data)))
+                        };
+                    } else {
+                        frag_op = Some(eff_op);
+                        frag_buf.extend_from_slice(&payload);
+                    }
+                }
                 _ => {
-                    let _ = self.stream.set_read_timeout(Some(timeout));
+                    if frag_op.is_none() {
+                        let _ = self.stream.set_read_timeout(Some(timeout));
+                    }
                 }
             }
         }
