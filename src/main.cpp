@@ -509,6 +509,9 @@ static void applyUpdates() {
     if (pcOnline) {
         offlineSince = 0;
         wentHome = false;
+    } else if (WiFi.status() != WL_CONNECTED) {
+        // Our own link is down, so this says nothing about the PC: start counting once it is back.
+        offlineSince = 0;
     } else {
         uint32_t now = millis();
         if (!offlineSince) offlineSince = now ? now : 1;
