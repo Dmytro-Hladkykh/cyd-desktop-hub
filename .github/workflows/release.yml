@@ -143,7 +143,7 @@ jobs:
           else
             FW_VER="2.0.0-dev"
           fi
-          PLATFORMIO_BUILD_FLAGS="-DGITHUB_REPO=\"${GITHUB_REPO}\" -DFW_VERSION=\"${FW_VER}\"" pio run -e ${{ matrix.env }}
+          PLATFORMIO_BUILD_FLAGS="-DGITHUB_REPO=\\\"${GITHUB_REPO}\\\" -DFW_VERSION=\\\"${FW_VER}\\\"" pio run -e ${{ matrix.env }}
       - name: Merge into a single flashable image
         run: |
           B=.pio/build/${{ matrix.env }}
