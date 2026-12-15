@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION       "1.0.22"
+#define FW_VERSION       "1.0.23"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
@@ -164,8 +164,7 @@ struct TickerItem {
 
 struct TickerData {
     TickerItem items[TICKER_COUNT];
-    uint32_t updatedMs;
-    char error[48];
+    bool error;
 };
 
 struct PairedPc {
@@ -215,7 +214,6 @@ struct WeatherData {
     int16_t code;
     bool    isDay;
     ForecastDay days[3];
-    uint32_t updatedMs;
     char    error[48];
 };
 
@@ -341,7 +339,6 @@ struct AppState {
     volatile bool startTouchCal;
     char     pendingCmd[16];
     char     pairCode[PAIR_CODE_LEN + 1];
-    uint32_t pairIssuedAt;
     uint32_t pairUntil;
     uint32_t pairCooldownUntil;
     uint8_t  pairTries;

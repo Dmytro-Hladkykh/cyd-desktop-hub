@@ -5,10 +5,7 @@
 
 static const uint32_t ICON_MAGIC = 0x49434F31;  // 'ICO1'
 static const size_t ICON_SECTOR = 4096;
-
-static void copyStr(char *dst, size_t cap, const String &src) {
-    strlcpy(dst, src.c_str(), cap);
-}
+static_assert(sizeof(ICON_MAGIC) + MACRO_ICON_BYTES <= ICON_SECTOR, "macro icon exceeds 4 KB flash sector");
 
 void storageDefaults(UserSettings &s) {
     memset(&s, 0, sizeof(s));
@@ -51,18 +48,19 @@ void storageLoad(UserSettings &s) {
     storageDefaults(s);
     Preferences p;
     if (!p.begin(NVS_NAMESPACE, true)) return;
-    copyStr(s.city, sizeof(s.city), p.getString("city", s.city));
+    p.getString("city", s.city, sizeof(s.city));
     float lat = p.getFloat("lat", s.lat);
     float lon = p.getFloat("lon", s.lon);
     if (isfinite(lat) && lat >= -90.0f && lat <= 90.0f) s.lat = lat;
     if (isfinite(lon) && lon >= -180.0f && lon <= 180.0f) s.lon = lon;
-    copyStr(s.tz, sizeof(s.tz), p.getString("tz", s.tz));
+    p.getString("tz", s.tz, sizeof(s.tz));
     char reg[sizeof(s.region)];
-    copyStr(reg, sizeof(reg), p.getString("region", s.region));
+    strlcpy(reg, s.region, sizeof(reg));
+    p.getString("region", reg, sizeof(reg));
     if (validRegion(reg)) strlcpy(s.region, reg, sizeof(s.region));
-    copyStr(s.riotName, sizeof(s.riotName), p.getString("rname", ""));
-    copyStr(s.riotTag, sizeof(s.riotTag), p.getString("rtag", ""));
-    copyStr(s.apiKey, sizeof(s.apiKey), p.getString("apikey", ""));
+    p.getString("rname", s.riotName, sizeof(s.riotName));
+    p.getString("rtag", s.riotTag, sizeof(s.riotTag));
+    p.getString("apikey", s.apiKey, sizeof(s.apiKey));
     s.brightness = constrain(p.getUChar("bright", s.brightness), BRIGHTNESS_MIN, BRIGHTNESS_MAX);
     s.autoDim = p.getBool("autodim", s.autoDim);
     s.autoSwitch = p.getBool("autosw", s.autoSwitch);
@@ -177,6 +175,7 @@ bool storageSaveMacroIcon(uint8_t slot, const uint8_t *data) {
     if (esp_partition_erase_range(pt, off, ICON_SECTOR) != ESP_OK) return false;
     if (!data) return true;
     uint32_t magic = ICON_MAGIC;
-    if (esp_partition_write(pt, off, &magic, sizeof(magic)) != ESP_OK) return false;
-    return esp_partition_write(pt, off + sizeof(magic), data, MACRO_ICON_BYTES) == ESP_OK;
+    // Commit payload first so power loss mid-write never leaves valid magic over 0xFF garbage
+    if (esp_partition_write(pt, off + sizeof(magic), data, MACRO_ICON_BYTES) != ESP_OK) return false;
+    return esp_partition_write(pt, off, &magic, sizeof(magic)) == ESP_OK;
 }

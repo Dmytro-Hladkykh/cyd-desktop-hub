@@ -60,7 +60,7 @@
 #define LV_USE_REFR_DEBUG       0
 #define LV_SPRINTF_CUSTOM       0
 #define LV_SPRINTF_USE_FLOAT    0
-#define LV_USE_USER_DATA        1
+#define LV_USE_USER_DATA        0
 #define LV_ENABLE_GC            0
 #if defined(ESP_PLATFORM)
     #include "esp_attr.h"

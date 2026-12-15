@@ -5,6 +5,7 @@
 #include <esp_attr.h>
 #include <esp_debug_helpers.h>
 #include <esp_private/panic_internal.h>
+#include <esp_rom_sys.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <xtensa/xtensa_context.h>
@@ -23,7 +24,7 @@ struct PanicRecord {
     uint32_t pc;
     uint32_t excvaddr;
     uint32_t exccause;
-    uint32_t uptimeS;
+    int64_t uptimeUs;
     uint8_t exception;  // panic_exception_t
     uint8_t depth;
     uint32_t bt[BT_DEPTH];
@@ -126,13 +127,19 @@ void printLast() {
 extern "C" void __real_esp_panic_handler(panic_info_t *info);
 
 // Runs with interrupts off and possibly with the flash cache disabled: IRAM code,
-// RTC memory and IRAM-safe helpers only.
+// RTC memory and IRAM-safe helpers only. Avoid 64-bit division (__divdi3 lives in Flash).
 extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
+    static bool inWrap = false;
+    if (inWrap) {
+        __real_esp_panic_handler(info);
+        return;
+    }
+    inWrap = true;
     s_panic.magic = 0;
     // abort() (task watchdog, failed assert) reaches here as a StoreProhibited fault
     // from a deliberate write to address 0; IDF marks it with g_panic_abort.
     s_panic.exception = g_panic_abort ? (uint8_t)PANIC_EXCEPTION_ABORT : (uint8_t)info->exception;
-    s_panic.uptimeS = (uint32_t)(esp_timer_get_time() / 1000000);
+    s_panic.uptimeUs = esp_timer_get_time();
     s_panic.pc = 0;
     s_panic.excvaddr = 0;
     s_panic.exccause = 0xffffffff;
@@ -149,11 +156,12 @@ extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
         s_panic.pc = (uint32_t)f->pc;
         s_panic.excvaddr = (uint32_t)f->excvaddr;
         s_panic.exccause = (uint32_t)f->exccause;
-        esp_backtrace_frame_t fr;
+        esp_backtrace_frame_t fr = {};
         fr.pc = (uint32_t)f->pc;
         fr.sp = (uint32_t)f->a1;
         fr.next_pc = (uint32_t)f->a0;
-        s_panic.bt[s_panic.depth++] = stackPc(fr.pc);
+        // Frame 0 is EPC1 (exact faulting instruction, not a call return address)
+        s_panic.bt[s_panic.depth++] = fr.pc;
         while (s_panic.depth < BT_DEPTH && fr.next_pc != 0 && esp_backtrace_get_next_frame(&fr))
             s_panic.bt[s_panic.depth++] = stackPc(fr.pc);
     }
@@ -179,12 +187,12 @@ void crashLogBegin() {
         if (forced) {
             strlcpy(s_last.reason, "watchdog", sizeof(s_last.reason));
             strlcpy(s_last.exc, RESTART_NAMES[s_panic.exception - EXC_RESTART_BASE], sizeof(s_last.exc));
-            s_last.uptimeS = s_panic.uptimeS;
+            s_last.uptimeS = s_panic.uptimeUs > 0 ? (uint32_t)(s_panic.uptimeUs / 1000000LL) : 0;
         } else if (panicKind && s_panic.magic == PANIC_MAGIC && s_panic.depth <= BT_DEPTH) {
             describeException(s_panic, s_last.exc, sizeof(s_last.exc));
             s_last.pc = s_panic.pc;  // as the serial dump prints it ("PC : ...")
             s_last.addr = s_panic.excvaddr;
-            s_last.uptimeS = s_panic.uptimeS;
+            s_last.uptimeS = s_panic.uptimeUs > 0 ? (uint32_t)(s_panic.uptimeUs / 1000000LL) : 0;
             s_last.depth = s_panic.depth;
             memcpy(s_last.bt, s_panic.bt, sizeof(uint32_t) * s_panic.depth);
             for (int core = 0; core < 2; ++core) {
@@ -210,12 +218,14 @@ void crashLogBegin() {
 }
 
 void crashLogRestart(CrashRestart why) {
+    uint8_t idx = (uint8_t)why;
+    if (idx >= RESTART_COUNT) idx = 0;
     memset(&s_panic, 0, sizeof(s_panic));
-    s_panic.exception = (uint8_t)(EXC_RESTART_BASE + (uint8_t)why);
-    s_panic.uptimeS = (uint32_t)(esp_timer_get_time() / 1000000);
+    s_panic.exception = (uint8_t)(EXC_RESTART_BASE + idx);
+    s_panic.uptimeUs = esp_timer_get_time();
     s_panic.magic = PANIC_MAGIC;
-    Serial.printf("[crash] restarting: %s\n", RESTART_NAMES[(uint8_t)why]);
-    Serial.flush();
+    // Use lock-free ROM printf (never Serial.flush, which can deadlock if loopTask hung in UART)
+    esp_rom_printf("[crash] restarting: %s\n", RESTART_NAMES[idx]);
     esp_restart();
 }
 
@@ -244,11 +254,11 @@ void crashLogToJson(JsonObject o) {
     l["pc"] = hex;
     snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)s_last.addr);
     l["addr"] = hex;
-    String bt;
+    char bt[BT_DEPTH * 11 + 1];
+    size_t pos = 0;
+    bt[0] = '\0';
     for (uint8_t i = 0; i < s_last.depth && i < BT_DEPTH; ++i) {
-        snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)s_last.bt[i]);
-        if (i) bt += ' ';
-        bt += hex;
+        pos += (size_t)snprintf(bt + pos, sizeof(bt) - pos, "%s0x%08lx", i ? " " : "", (unsigned long)s_last.bt[i]);
     }
     l["bt"] = bt;
     JsonArray tasks = l["tasks"].to<JsonArray>();

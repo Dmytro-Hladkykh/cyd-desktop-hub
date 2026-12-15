@@ -40,6 +40,7 @@ static const ThemePalette THEMES[THEME_PRESET_COUNT] = {
 };
 
 inline uint32_t themeMix(uint32_t a, uint32_t b, uint8_t pctA) {
+    if (pctA > 100) pctA = 100;
     uint32_t pctB = 100 - pctA;
     uint32_t r = (((a >> 16) & 0xFF) * pctA + ((b >> 16) & 0xFF) * pctB) / 100;
     uint32_t g = (((a >> 8) & 0xFF) * pctA + ((b >> 8) & 0xFF) * pctB) / 100;

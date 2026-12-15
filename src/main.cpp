@@ -40,7 +40,7 @@ static lv_indev_drv_t s_indevDrv;
 
 static bool s_portalActive = false;
 static bool s_netUp = false;
-static uint8_t s_rotation = 0;  // 0=0°, 1=90°(portrait), 2=180°, 3=270°(portrait)
+static volatile uint8_t s_rotation = 0;  // 0=0°, 1=90°(portrait), 2=180°, 3=270°(portrait)
 static char s_ip[16] = "0.0.0.0";
 static char s_appliedTz[48] = "";
 
@@ -69,6 +69,7 @@ static void applyDisplayRotation(uint8_t rot) {
 }
 
 static void startTouchCalibration(bool firstBoot) {
+    if (g_state.otaBusy) return;
     if (s_rotation != 0) applyDisplayRotation(0);
     touchCalStart(firstBoot);
 }
@@ -144,10 +145,14 @@ static void touchPush(const TouchSample &s) {
     uint16_t next = (uint16_t)((s_tHead + 1) % TOUCH_RING);
     if (next == s_tTail) {
         // LVGL is far behind. Never lose a release: overwrite the newest sample.
-        if (!s.down) s_tRing[(s_tHead + TOUCH_RING - 1) % TOUCH_RING] = s;
+        if (!s.down) {
+            s_tRing[(s_tHead + TOUCH_RING - 1) % TOUCH_RING] = s;
+            asm volatile("" ::: "memory");
+        }
         return;
     }
     s_tRing[s_tHead] = s;
+    asm volatile("" ::: "memory");
     s_tHead = next;
 }
 
@@ -218,7 +223,9 @@ static void touchTask(void *) {
 
 static void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
     if (s_tTail != s_tHead) {
+        asm volatile("" ::: "memory");
         s_tLast = s_tRing[s_tTail];
+        asm volatile("" ::: "memory");
         s_tTail = (uint16_t)((s_tTail + 1) % TOUCH_RING);
         data->continue_reading = (s_tTail != s_tHead);
     }
@@ -384,7 +391,7 @@ static void setupWifi() {
 
     s_wm = new WiFiManager();
     if (!s_wm) {
-        WiFi.begin();
+        wifiRebegin();
         return;
     }
     s_wm->setDebugOutput(false);
@@ -403,6 +410,7 @@ static void setupWifi() {
         onWifiConnected();
     } else if (!s_portalActive && !s_wm->getConfigPortalActive()) {
         freeWifiManager();
+        wifiRebegin();
     }
 }
 
@@ -568,16 +576,8 @@ static void applyUpdates() {
     if (pcDirty || mediaDirty || pcOnline != lastPcOnline) {
         uiSetMascotState(pcOnline, pc.cpu, pc.gpu, media.valid && media.playing, media.title);
     }
-    if (artDirty) {
-        stateLock();
-        uiSetMediaArt(g_state.mediaArt, artValid);
-        stateUnlock();
-    }
-    if (iconsDirty) {
-        stateLock();
-        uiSetMacroIcons(g_state.macroIcons, iconMask);
-        stateUnlock();
-    }
+    if (artDirty) uiSetMediaArt(g_state.mediaArt, artValid);
+    if (iconsDirty) uiSetMacroIcons(g_state.macroIcons, iconMask);
     if (macStDirty) uiSetMacroState(macActive);
     if (!touchCalActive()) uiSetNight(nightEn && g_state.isDark && !s_portalActive && !g_state.otaBusy);
     uiSetOtaProgress(g_state.otaBusy, g_state.otaPct);
@@ -753,9 +753,11 @@ void loop() {
         g_state.startTouchCal = false;
         startTouchCalibration(false);
     }
-    xSemaphoreTake(s_tsMutex, portMAX_DELAY);  // calibration reads the panel directly
-    touchCalTick();
-    xSemaphoreGive(s_tsMutex);
+    if (touchCalActive()) {
+        xSemaphoreTake(s_tsMutex, portMAX_DELAY);  // calibration reads the panel directly
+        touchCalTick();
+        xSemaphoreGive(s_tsMutex);
+    }
     bool calNow = touchCalActive();
     if (wasCal && !calNow) {
         stateLock();
@@ -779,13 +781,12 @@ void loop() {
             freeWifiManager();
             s_portalActive = false;
             WiFi.softAPdisconnect(true);
-            WiFi.mode(WIFI_STA);
-            WiFi.begin();
+            wifiRebegin();
             uiShowMainScreen();
         }
     } else if (!s_netUp && WiFi.status() == WL_CONNECTED) {
         onWifiConnected();
-    } else if (s_netUp) {
+    } else {
         static uint32_t lostSince = 0;
         static uint32_t lastBegin = 0;
         // Per-board stagger (Tasmota) so several boards do not retry in step.

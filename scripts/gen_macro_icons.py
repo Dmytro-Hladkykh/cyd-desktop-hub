@@ -109,6 +109,8 @@ def main():
             c.append("        " + ", ".join(rows[i:i + TAB_SIZE]) + ",")
         c.append("    },")
     c.append("};")
+    c.append("static_assert(MACRO_ICON_COUNT == %d, \"MACRO_ICON_COUNT mismatch\");" % len(man["icons"]))
+    c.append("static_assert(SCREEN_COUNT == %d, \"SCREEN_COUNT mismatch\");" % len(man["tabs"]))
     c.append("")
     with open(os.path.join(ROOT, "src", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(c))

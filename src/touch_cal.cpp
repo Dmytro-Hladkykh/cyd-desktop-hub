@@ -24,13 +24,14 @@ static const uint32_t FIRST_BOOT_TIMEOUT_MS = 60000;
 static const uint32_t RETRY_DELAY_MS = 1500;
 static const uint32_t DONE_DELAY_MS = 1200;
 
-static inline ThemePalette calTheme() { return themeResolve(g_state.settings.theme, g_state.settings.customColors); }
+static ThemePalette s_th;
 
 static XPT2046_Touchscreen *s_ts;
 static StoredCal s_cal;
 static bool s_valid = false;
 
-static bool s_active = false, s_firstBoot = false, s_pressed = false;
+static volatile bool s_active = false;
+static bool s_firstBoot = false, s_pressed = false;
 static int s_step = 0, s_samples = 0;
 static long s_sumX = 0, s_sumY = 0;
 static int s_raw[4][2];
@@ -39,7 +40,7 @@ static uint32_t s_startedMs = 0, s_doneAtMs = 0, s_retryUntilMs = 0;
 
 static lv_obj_t *s_root, *s_target, *s_hint;
 
-bool touchCalSolve(const int raw[3][2], const int scr[3][2], float out[6]) {
+static bool touchCalSolve(const int raw[3][2], const int scr[3][2], float out[6]) {
     double x0 = raw[0][0], y0 = raw[0][1], x1 = raw[1][0], y1 = raw[1][1], x2 = raw[2][0], y2 = raw[2][1];
     double det = x0 * (y1 - y2) - y0 * (x1 - x2) + (x1 * y2 - x2 * y1);
     if (fabs(det) < 1000.0) return false;
@@ -68,6 +69,9 @@ void touchCalInit(XPT2046_Touchscreen *ts) {
         p.end();
     }
     s_valid = s_cal.magic == CAL_MAGIC;
+    for (int i = 0; s_valid && i < 6; ++i) {
+        if (!isfinite(s_cal.k[i])) s_valid = false;
+    }
 }
 
 bool touchCalNeeded() { return !s_valid; }
@@ -86,7 +90,7 @@ static lv_obj_t *bar(lv_obj_t *parent, int w, int h) {
     lv_obj_remove_style_all(o);
     lv_obj_set_size(o, w, h);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(calTheme().text), 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(s_th.text), 0);
     lv_obj_center(o);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
     return o;
@@ -99,28 +103,26 @@ static void setTargetColor(uint32_t color) {
 }
 
 static void showStep() {
-    const ThemePalette &th = calTheme();
     int i = s_step < 4 ? s_step : 3;
     lv_obj_set_pos(s_target, TARGETS[i][0] - 18, TARGETS[i][1] - 18);
     lv_obj_clear_flag(s_target, LV_OBJ_FLAG_HIDDEN);
-    setTargetColor(th.mauve);
+    setTargetColor(s_th.mauve);
     lv_label_set_text_fmt(s_hint, T(S_CAL_HINT_FMT), s_step + 1);
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(th.subtext0), 0);
+    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.subtext0), 0);
 }
 
 static void buildUi() {
-    const ThemePalette &th = calTheme();
     s_root = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_root);
     lv_obj_set_size(s_root, SCREEN_W, SCREEN_H);
-    lv_obj_set_style_bg_color(s_root, lv_color_hex(th.crust), 0);
+    lv_obj_set_style_bg_color(s_root, lv_color_hex(s_th.crust), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *title = lv_label_create(s_root);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20_ua, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(th.text), 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(s_th.text), 0);
     lv_label_set_text(title, T(S_CAL_TITLE));
     lv_obj_set_width(title, SCREEN_W);
     lv_obj_set_y(title, 84);
@@ -134,7 +136,7 @@ static void buildUi() {
 
     lv_obj_t *foot = lv_label_create(s_root);
     lv_obj_set_style_text_font(foot, &lv_font_montserrat_12_ua, 0);
-    lv_obj_set_style_text_color(foot, lv_color_hex(th.overlay0), 0);
+    lv_obj_set_style_text_color(foot, lv_color_hex(s_th.overlay0), 0);
     lv_label_set_text(foot, T(S_CAL_FOOTER));
     lv_obj_set_width(foot, 210);
     lv_label_set_long_mode(foot, LV_LABEL_LONG_WRAP);
@@ -155,6 +157,7 @@ static void buildUi() {
 
 void touchCalStart(bool firstBoot) {
     if (s_active) return;
+    s_th = themeResolve(g_state.settings.theme, g_state.settings.customColors);
     s_active = true;
     s_firstBoot = firstBoot;
     s_step = 0;
@@ -175,7 +178,7 @@ static void finish(bool saved) {
 static void restart() {
     s_step = 0;
     lv_label_set_text(s_hint, T(S_CAL_RETRY));
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(calTheme().red), 0);
+    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.red), 0);
     lv_obj_add_flag(s_target, LV_OBJ_FLAG_HIDDEN);
     s_retryUntilMs = millis() + RETRY_DELAY_MS;
     if (s_retryUntilMs == 0) s_retryUntilMs = 1;
@@ -215,7 +218,7 @@ static void accept(int rx, int ry) {
     s_valid = true;
     lv_obj_add_flag(s_target, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(s_hint, T(S_CAL_DONE));
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(calTheme().green), 0);
+    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.green), 0);
     s_doneAtMs = millis() + DONE_DELAY_MS;
     if (s_doneAtMs == 0) s_doneAtMs = 1;
 }
@@ -237,23 +240,22 @@ void touchCalTick() {
         return;
     }
     bool down = s_ts->touched();
-    if (down) {
-        TS_Point p = s_ts->getPoint();
-        if (p.z < MIN_PRESSURE_Z) return;
+    TS_Point p = down ? s_ts->getPoint() : TS_Point(0, 0, 0);
+    if (down && p.z >= MIN_PRESSURE_Z) {
         if (!s_pressed) {
             s_pressed = true;
             s_samples = 0;
             s_sumX = s_sumY = 0;
-            setTargetColor(calTheme().green);
-        }
-        if (s_samples < MAX_SAMPLES) {
+            setTargetColor(s_th.green);
+        } else if (s_samples < MAX_SAMPLES) {
+            // Skip the noisy first settling sample on initial contact
             s_sumX += p.x;
             s_sumY += p.y;
             ++s_samples;
         }
     } else if (s_pressed) {
         s_pressed = false;
-        setTargetColor(calTheme().mauve);
+        setTargetColor(s_th.mauve);
         if (s_samples >= MIN_SAMPLES) accept(s_sumX / s_samples, s_sumY / s_samples);
     }
 }
