@@ -23,8 +23,7 @@ function Say([string]$En, [string]$UkB64, [string]$Color = "Gray", [string]$Arg 
 }
 
 function Stop-App {
-    Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 700
+    Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
 }
 
 function Get-Asset([string]$Name, [string]$Target) {
@@ -61,6 +60,7 @@ function Get-VerifiedApp {
 }
 
 function Install-App {
+    $freshInstall = -not (Test-Path -LiteralPath $ExePath)
     $downloaded = Get-VerifiedApp
     $tmpDir = Split-Path $downloaded
     try {
@@ -81,8 +81,10 @@ function Install-App {
     $lnk.Description = $AppName
     $lnk.Save()
 
-    New-Item -Path $RunKey -Force | Out-Null
-    New-ItemProperty -Path $RunKey -Name $AppName -Value ('"' + $ExePath + '" --background') -PropertyType String -Force | Out-Null
+    if ($freshInstall) {
+        New-Item -Path $RunKey -Force | Out-Null
+        New-ItemProperty -Path $RunKey -Name $AppName -Value ('"' + $ExePath + '" --background') -PropertyType String -Force | Out-Null
+    }
 
     $qApp = $AppName.Replace("'", "''")
     $qRun = $RunKey.Replace("'", "''")
@@ -92,8 +94,7 @@ function Install-App {
     $uninstaller = Join-Path $InstallDir "uninstall.ps1"
     $self = @"
 `$ErrorActionPreference = 'SilentlyContinue'
-Get-Process -Name '$qApp' | Stop-Process -Force
-Start-Sleep -Milliseconds 700
+Get-Process -Name '$qApp' | Stop-Process -Force -PassThru | Wait-Process -Timeout 5
 Remove-ItemProperty -Path '$qRun' -Name '$qApp'
 Remove-Item -LiteralPath '$qLnk' -Force
 Remove-Item -Path '$qUni' -Recurse -Force

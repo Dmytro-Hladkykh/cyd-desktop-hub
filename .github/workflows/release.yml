@@ -13,33 +13,32 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r app/requirements.txt pyinstaller==6.11.1
-      - name: Stamp app version
-        shell: bash
-        run: echo "VERSION = \"${GITHUB_REF_NAME#v}\"" > app/cyd_hub/_version.py
-      - name: Sensor smoke test (no driver, no admin)
+          workspaces: app
+      - name: Run unit tests
         working-directory: app
+        run: cargo test --locked
+      - name: Build release exe
+        working-directory: app
+        shell: bash
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          python -c "import time; from cyd_hub.winsensors import WindowsSensors; from cyd_hub.telemetry import Telemetry; s = WindowsSensors(); print(s.describe()); t = Telemetry(); [print(s.read(), t.sample()) or time.sleep(1.5) for _ in range(4)]"
-      - name: Build icon
-        run: python app/cyd_hub/icon.py app/icon.ico
-      - name: Build exe
-        run: >
-          pyinstaller --noconfirm --onefile --windowed
-          --name "CYD Desktop Hub"
-          --icon app/icon.ico
-          --paths app
-          --hidden-import pystray._win32
-          --hidden-import winrt.windows.foundation
-          --hidden-import winrt.windows.media.control
-          --hidden-import winrt.windows.storage.streams
-          app/main.py
-      - name: Rename for release
-        run: Copy-Item "dist/CYD Desktop Hub.exe" "dist/CYD-Desktop-Hub.exe"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            export APP_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            export APP_VERSION="dev"
+          fi
+          cargo build --release --locked
+      - name: Sensor smoke test (no driver, no admin)
+        run: ./app/target/release/cyd-desktop-hub.exe --sensor-smoke
+      - name: Stage release exe
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item "app/target/release/cyd-desktop-hub.exe" "dist/CYD-Desktop-Hub.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: windows-app
