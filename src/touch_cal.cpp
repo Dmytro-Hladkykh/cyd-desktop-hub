@@ -157,7 +157,9 @@ static void buildUi() {
 
 void touchCalStart(bool firstBoot) {
     if (s_active) return;
+    stateLock();
     s_th = themeResolve(g_state.settings.theme, g_state.settings.customColors);
+    stateUnlock();
     s_active = true;
     s_firstBoot = firstBoot;
     s_step = 0;

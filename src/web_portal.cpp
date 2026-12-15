@@ -15,6 +15,7 @@
 
 static httpd_handle_t s_httpd = nullptr;
 static volatile int s_wsFd = -1;
+static volatile int s_wsSlot = -1;
 static volatile bool s_apMode = false;
 static DNSServer s_dns;
 static bool s_dnsStarted = false;
@@ -30,10 +31,12 @@ static const char *const DISCOVERY_MAGIC = "CYDHUB?";
 static const size_t MAX_HTTP_BODY = 2048;
 static const size_t MAX_WS_FRAME = 8192;
 static const uint32_t BODY_DEADLINE_MS = 3000UL;
+static const uint32_t WS_STALE_MS = 45000UL;
+static const uint32_t OTA_DEADLINE_MS = 120000UL;
 
-// Single-threaded httpd task scratch buffers (no heap churn per request/frame).
-static char s_httpBuf[MAX_HTTP_BODY + 1];
+// Single-threaded httpd task shared scratch buffer (HTTP body, WS frame, and OTA chunks never overlap).
 static uint8_t s_wsBuf[MAX_WS_FRAME + 1];
+static char *const s_httpBuf = (char *)s_wsBuf;
 
 static bool constTimeEq(const char *a, const char *b, size_t len) {
     uint8_t diff = 0;
@@ -147,7 +150,7 @@ static bool validHost(httpd_req_t *req, char *normOut, size_t cap) {
     if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK || !host[0]) return false;
     char *colon = strrchr(host, ':');
     if (colon) {
-        if (atoi(colon + 1) != HTTP_PORT) return false;
+        if (strcmp(colon + 1, "80") != 0) return false;
         *colon = '\0';
     }
     char localIp[20];
@@ -179,14 +182,15 @@ static bool sameOriginOk(httpd_req_t *req, bool requireUiHeader) {
         return false;
     }
     char origin[96] = "";
-    if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK && origin[0]) {
+    esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    if (oe != ESP_ERR_NOT_FOUND) {
         char expect[80];
         snprintf(expect, sizeof(expect), "http://%s", normHost);
         char rawHost[64] = "";
         httpd_req_get_hdr_value_str(req, "Host", rawHost, sizeof(rawHost));
         char expectRaw[80];
         snprintf(expectRaw, sizeof(expectRaw), "http://%s", rawHost);
-        if (strcasecmp(origin, expect) != 0 && strcasecmp(origin, expectRaw) != 0) {
+        if (oe != ESP_OK || (strcasecmp(origin, expect) != 0 && strcasecmp(origin, expectRaw) != 0)) {
             sendErr(req, "403 Forbidden", "origin");
             return false;
         }
@@ -441,8 +445,10 @@ static void ingestWeatherDoc(const JsonDocument &doc) {
     stateLock();
     if (w.valid || !g_state.weather.valid) g_state.weather = w;
     else strlcpy(g_state.weather.error, w.error, sizeof(g_state.weather.error));
-    uint32_t now = millis();
-    g_state.weatherPcMs = now ? now : 1;
+    if (w.valid) {
+        uint32_t now = millis();
+        g_state.weatherPcMs = now ? now : 1;
+    }
     g_state.dirtyWeather = true;
     stateUnlock();
 }
@@ -534,11 +540,11 @@ static void ingestTickersDoc(const JsonDocument &doc) {
             }
         }
         g_state.tickers.error = false;
+        uint32_t now = millis();
+        g_state.tickersPcMs = now ? now : 1;
     } else {
         g_state.tickers.error = true;
     }
-    uint32_t now = millis();
-    g_state.tickersPcMs = now ? now : 1;
     g_state.dirtyTickers = true;
     stateUnlock();
 }
@@ -694,6 +700,7 @@ static bool applySettingsDoc(const JsonDocument &doc) {
                 }
             }
             if (tkDiff) {
+                g_state.tickersPcMs = 0;
                 g_state.forceTickers = true;
                 g_state.dirtyTickers = true;
             }
@@ -706,7 +713,10 @@ static bool applySettingsDoc(const JsonDocument &doc) {
         }
         if (doc["rotation"].is<int>()) s.rotation = (uint8_t)constrain(doc["rotation"].as<int>(), 0, ROTATION_COUNT - 1);
         if (doc["night_clock"].is<bool>()) s.nightClock = doc["night_clock"];
-        if (locChanged) g_state.forceWeather = true;
+        if (locChanged) {
+            g_state.weatherPcMs = 0;
+            g_state.forceWeather = true;
+        }
     }
     g_state.dirtySettings = true;
     UserSettings copy = s;
@@ -757,26 +767,39 @@ static void wsFlushCmdsWork(void *) {
         pkt.type = HTTPD_WS_TYPE_TEXT;
         pkt.payload = (uint8_t *)payload;
         pkt.len = (size_t)n;
-        if (httpd_ws_send_frame_async(s_httpd, fd, &pkt) != ESP_OK) break;
+        if (httpd_ws_send_frame_async(s_httpd, fd, &pkt) != ESP_OK) {
+            httpd_sess_trigger_close(s_httpd, fd);
+            break;
+        }
     }
 }
 
 static esp_err_t handleWs(httpd_req_t *req) {
     if (req->method == HTTP_GET) {
-        if (tokenSlot(req) < 0) {
-            Serial.println("[ws] rejected unauthorized client");
+        int slot = s_apMode ? -1 : tokenSlot(req);
+        if (slot < 0) {
+            // esp_http_server already sent 101 Switching Protocols; send explicit WS Close 4001
+            // so the PC companion immediately unpairs instead of looping reconnects.
+            uint8_t code[2] = {0x0F, 0xA1};  // 4001 big-endian
+            httpd_ws_frame_t cl = {};
+            cl.type = HTTPD_WS_TYPE_CLOSE;
+            cl.payload = code;
+            cl.len = sizeof(code);
+            httpd_ws_send_frame(req, &cl);
+            Serial.println("[ws] rejected unauthorized client (4001)");
             return ESP_FAIL;
         }
         int fd = httpd_req_to_sockfd(req);
         int prev = s_wsFd;
         if (prev >= 0 && prev != fd) httpd_sess_trigger_close(req->handle, prev);
         s_wsFd = fd;
+        s_wsSlot = slot;
         stateLock();
         g_state.wsConnected = true;
         g_state.pc.lastRxMs = millis() ? millis() : 1;
         g_state.dirtyPc = true;
         stateUnlock();
-        Serial.printf("[ws] PC connected (fd %d)\n", fd);
+        Serial.printf("[ws] PC connected (fd %d, slot %d)\n", fd, slot);
         wsSendSettings(req);
         return ESP_OK;
     }
@@ -798,6 +821,9 @@ static esp_err_t handleWs(httpd_req_t *req) {
     s_wsBuf[pkt.len] = '\0';
 
     if (pkt.type == HTTPD_WS_TYPE_PING) {
+        stateLock();
+        g_state.pc.lastRxMs = millis() ? millis() : 1;
+        stateUnlock();
         pkt.type = HTTPD_WS_TYPE_PONG;
         return httpd_ws_send_frame(req, &pkt);
     }
@@ -832,20 +858,32 @@ static esp_err_t handleWs(httpd_req_t *req) {
                 storageSaveMacroIcon(slot, nullptr);
                 stateLock();
                 g_state.macroIconMask &= (uint8_t)~(1U << slot);
-                free(g_state.macroIcons[slot]);
-                g_state.macroIcons[slot] = nullptr;
+                // Defer free() to Core 1 after LVGL detaches the image descriptor pointer.
+                if (g_state.macroIcons[slot]) {
+                    if (!g_state.macroIconsFree[slot]) g_state.macroIconsFree[slot] = g_state.macroIcons[slot];
+                    g_state.macroIcons[slot] = nullptr;
+                }
                 g_state.dirtyMacroIcons = true;
                 stateUnlock();
             } else if (pkt.len == 2 + MACRO_ICON_BYTES) {
                 if (storageSaveMacroIcon(slot, s_wsBuf + 2)) {
-                    stateLock();
-                    if (!g_state.macroIcons[slot]) g_state.macroIcons[slot] = (uint8_t *)malloc(MACRO_ICON_BYTES);
-                    if (g_state.macroIcons[slot]) {
-                        memcpy(g_state.macroIcons[slot], s_wsBuf + 2, MACRO_ICON_BYTES);
+                    uint8_t *fresh = (uint8_t *)malloc(MACRO_ICON_BYTES);
+                    if (fresh) {
+                        memcpy(fresh, s_wsBuf + 2, MACRO_ICON_BYTES);
+                        stateLock();
+                        if (g_state.macroIcons[slot] && !g_state.macroIconsFree[slot]) {
+                            g_state.macroIconsFree[slot] = g_state.macroIcons[slot];
+                        } else if (g_state.macroIcons[slot]) {
+                            // Overwrite in place only if a previous free is still pending on Core 1
+                            memcpy(g_state.macroIcons[slot], fresh, MACRO_ICON_BYTES);
+                            free(fresh);
+                            fresh = nullptr;
+                        }
+                        if (fresh) g_state.macroIcons[slot] = fresh;
                         g_state.macroIconMask |= (uint8_t)(1U << slot);
                         g_state.dirtyMacroIcons = true;
+                        stateUnlock();
                     }
-                    stateUnlock();
                 }
             }
         }
@@ -886,9 +924,12 @@ static esp_err_t handleWs(httpd_req_t *req) {
 static void onSessionClose(httpd_handle_t, int sockfd) {
     if (sockfd == s_wsFd) {
         s_wsFd = -1;
+        s_wsSlot = -1;
         stateLock();
         g_state.wsConnected = false;
+        g_state.valorantBusy = false;
         g_state.dirtyPc = true;
+        g_state.dirtyValorant = true;
         stateUnlock();
         Serial.printf("[ws] PC disconnected (fd %d)\n", sockfd);
     }
@@ -912,12 +953,10 @@ static esp_err_t handleState(httpd_req_t *req) {
     UserSettings s;
     bool pcOnline;
     int ldr;
-    uint8_t iconMask;
     stateLock();
     s = g_state.settings;
-    pcOnline = g_state.wsConnected || (g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
+    pcOnline = webWsConnected() || (g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
     ldr = g_state.ldrRaw;
-    iconMask = g_state.macroIconMask;
     stateUnlock();
 
     JsonDocument doc;
@@ -948,13 +987,12 @@ static esp_err_t handleState(httpd_req_t *req) {
             o["slot"] = i;
             o["name"] = s.paired[i].name;
         }
-        fillSettingsJson(doc["settings"].to<JsonObject>(), s, iconMask);
     }
     return sendJson(req, doc);
 }
 
 static esp_err_t handleWifiScan(httpd_req_t *req) {
-    if (!s_apMode) return sendErr(req, "403 Forbidden", "not_ap");
+    if (!s_apMode || !validHost(req, nullptr, 0)) return sendErr(req, "403 Forbidden", "not_ap");
     int n = WiFi.scanNetworks(false, false);
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
@@ -997,6 +1035,7 @@ static esp_err_t handleWifiSave(httpd_req_t *req) {
 }
 
 static esp_err_t handlePairStart(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!sameOriginOk(req, false)) return ESP_OK;
     uint32_t now = millis();
     uint32_t ttlSec = PAIR_CODE_TTL_MS / 1000;
@@ -1029,6 +1068,7 @@ static esp_err_t handlePairStart(httpd_req_t *req) {
 }
 
 static esp_err_t handlePair(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!sameOriginOk(req, false)) return ESP_OK;
     int n = readHttpBody(req, s_httpBuf, 512);
     if (n <= 0) return sendErr(req, n == -2 ? "413 Payload Too Large" : "400 Bad Request");
@@ -1087,6 +1127,7 @@ static esp_err_t handlePair(httpd_req_t *req) {
 }
 
 static esp_err_t handleUnpair(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!authedOrUi(req)) return ESP_OK;
     int n = readHttpBody(req, s_httpBuf, 256);
     if (n <= 0) return sendErr(req, n == -2 ? "413 Payload Too Large" : "400 Bad Request");
@@ -1101,33 +1142,43 @@ static esp_err_t handleUnpair(httpd_req_t *req) {
     UserSettings copy = g_state.settings;
     stateUnlock();
     if (!storageSave(copy)) return sendErr(req, "500 Internal Server Error", "nvs");
-    if (all && s_wsFd >= 0) httpd_sess_trigger_close(req->handle, s_wsFd);
+    if (s_wsFd >= 0 && (all || slot == s_wsSlot)) httpd_sess_trigger_close(req->handle, s_wsFd);
     return sendOk(req);
 }
 
 static esp_err_t handleOta(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!authedOrUi(req)) return ESP_OK;
     size_t total = req->content_len;
-    if (total == 0 || total > OTA_MAX_SIZE) return sendErr(req, "413 Payload Too Large", "bad_size");
+    if (total == 0 || total > OTA_MAX_SIZE) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        return sendErr(req, "413 Payload Too Large", "bad_size");
+    }
 
     g_state.otaBusy = true;
     g_state.otaPct = 0;
-    uint8_t buf[1024];
     size_t written = 0;
     bool started = false;
     const char *errCode = nullptr;
+    int timeouts = 0;
+    uint32_t t0 = millis();
 
     while (written < total) {
-        size_t take = min(sizeof(buf), total - written);
-        int r = httpd_req_recv(req, (char *)buf, take);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (millis() - t0 > OTA_DEADLINE_MS) { errCode = "timeout"; break; }
+        size_t take = min((size_t)1024, total - written);
+        int r = httpd_req_recv(req, (char *)s_wsBuf, take);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts >= 3) { errCode = "timeout"; break; }
+            continue;
+        }
+        timeouts = 0;
         if (r <= 0) { errCode = "recv"; break; }
         if (!started) {
-            if (buf[0] != 0xE9) { errCode = "bad_magic"; break; }
+            if (s_wsBuf[0] != 0xE9) { errCode = "bad_magic"; break; }
             if (!Update.begin(total, U_FLASH)) { errCode = "ota_begin"; break; }
             started = true;
         }
-        if (Update.write(buf, (size_t)r) != (size_t)r) { errCode = "ota_write"; break; }
+        if (Update.write(s_wsBuf, (size_t)r) != (size_t)r) { errCode = "ota_write"; break; }
         written += (size_t)r;
         g_state.otaPct = (uint8_t)constrain((int)((uint64_t)written * 100ULL / (uint64_t)total), 0, 99);
     }
@@ -1136,6 +1187,7 @@ static esp_err_t handleOta(httpd_req_t *req) {
         if (started) Update.abort();
         g_state.otaBusy = false;
         g_state.otaPct = 0;
+        httpd_resp_set_hdr(req, "Connection", "close");
         return sendErr(req, "400 Bad Request", errCode ? errCode : "ota_end");
     }
     g_state.otaPct = 100;
@@ -1146,18 +1198,21 @@ static esp_err_t handleOta(httpd_req_t *req) {
 }
 
 static esp_err_t handleTouchCal(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!authedOrUi(req)) return ESP_OK;
     g_state.startTouchCal = true;
     return sendOk(req);
 }
 
 static esp_err_t handleCrashClear(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!authedOrUi(req)) return ESP_OK;
     crashLogClear();
     return sendOk(req);
 }
 
 static esp_err_t handleWifiReset(httpd_req_t *req) {
+    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
     if (!authedOrUi(req)) return ESP_OK;
     sendOk(req);
     vTaskDelay(pdMS_TO_TICKS(250));
@@ -1215,6 +1270,10 @@ void webBegin(bool apMode) {
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 5;
     cfg.send_wait_timeout = 5;
+    cfg.keep_alive_enable = true;
+    cfg.keep_alive_idle = 15;
+    cfg.keep_alive_interval = 5;
+    cfg.keep_alive_count = 3;
     cfg.core_id = 0;
     cfg.close_fn = onSessionClose;
 
@@ -1256,7 +1315,11 @@ void webNotifyCmd() {
 }
 
 bool webWsConnected() {
-    return s_wsFd >= 0;
+    if (s_wsFd < 0) return false;
+    stateLock();
+    uint32_t rx = g_state.pc.lastRxMs;
+    stateUnlock();
+    return rx != 0 && (millis() - rx < WS_STALE_MS);
 }
 
 bool webTakeWifiSaved(char *ssid, size_t ssidCap, char *pass, size_t passCap) {

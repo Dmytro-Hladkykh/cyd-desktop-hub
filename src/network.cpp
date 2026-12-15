@@ -134,10 +134,6 @@ void networkApplyTime(const char *tz) {
     stateUnlock();
 }
 
-bool timeIsValid() {
-    return time(nullptr) > TIME_VALID_EPOCH;
-}
-
 static int weekdayFromIso(const char *iso) {
     int y, m, d;
     if (!iso || sscanf(iso, "%d-%d-%d", &y, &m, &d) != 3) return -1;
@@ -438,8 +434,8 @@ static void netTask(void *) {
         uint32_t now = millis();
         bool wxFreshFromPc = wxPcMs && (now - wxPcMs < WEATHER_INTERVAL_MS);
         bool wxNeeded = screenEnabled(s, SCR_WEATHER) || s.nightClock;
-        if (!g_state.otaBusy && !webWsConnected() && wxNeeded && !wxFreshFromPc &&
-            (fw || !weatherDone || now - lastWeather >= weatherRetry)) {
+        if (!g_state.otaBusy && !webWsConnected() && wxNeeded &&
+            (fw || (!wxFreshFromPc && (!weatherDone || now - lastWeather >= weatherRetry)))) {
             bool ok = fetchWeather(s);
             lastWeather = millis();
             weatherDone = true;
@@ -448,8 +444,8 @@ static void netTask(void *) {
 
         now = millis();
         bool tkFreshFromPc = tkPcMs && (now - tkPcMs < TICKER_INTERVAL_MS);
-        if (!g_state.otaBusy && !webWsConnected() && screenEnabled(s, SCR_TICKER) && !tkFreshFromPc &&
-            (ft || !tickersDone || now - lastTickers >= tickerRetry)) {
+        if (!g_state.otaBusy && !webWsConnected() && screenEnabled(s, SCR_TICKER) &&
+            (ft || (!tkFreshFromPc && (!tickersDone || now - lastTickers >= tickerRetry)))) {
             bool ok = fetchTickers(s);
             lastTickers = millis();
             tickersDone = true;

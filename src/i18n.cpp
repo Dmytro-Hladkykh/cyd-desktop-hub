@@ -38,7 +38,6 @@ const char *i18nError(const char *en) {
         {"Player not found", "Гравця не знайдено"},
         {"API timeout", "Тайм-аут API"},
         {"Rate limited", "Забагато запитів"},
-        {"Set Riot ID in web panel", "Вкажіть Riot ID у веб-панелі"},
         {"MMR error", "Помилка MMR"},
         {"Matches parse error", "Помилка розбору матчів"},
         {"Matches error", "Помилка матчів"},

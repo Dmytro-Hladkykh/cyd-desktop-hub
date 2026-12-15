@@ -51,7 +51,6 @@
 #define TOUCH_MISO      39
 #define TOUCH_MOSI      32
 #define TOUCH_CS        33
-#define TOUCH_IRQ       36
 
 #define TOUCH_MIN_X     200
 #define TOUCH_MAX_X     3700
@@ -100,13 +99,11 @@
 #define NET_TASK_STACK         9216U
 #define TIME_VALID_EPOCH       1700000000L
 
-#define VAL_RECENT_MATCHES     10
 #define MAX_LIVE_PLAYERS       10
 #define MAX_VAL_TIER           27
 #define MAX_MEDIA_SEC          36000
 #define MEDIA_ART_SIZE         56
 #define MEDIA_ART_BYTES        (MEDIA_ART_SIZE * MEDIA_ART_SIZE * 2)
-#define MEDIA_ART_B64_LEN      (((MEDIA_ART_BYTES + 2) / 3) * 4)
 #define RR_HIST_LEN            20
 #define TEMP_HIST_LEN          40
 #define TICKER_COUNT           4
@@ -117,7 +114,6 @@
 #define MACRO_COLOR_COUNT      6
 #define MACRO_ICON_SIZE        32
 #define MACRO_ICON_BYTES       (MACRO_ICON_SIZE * MACRO_ICON_SIZE * 2)
-#define MACRO_ICON_B64_LEN     (((MACRO_ICON_BYTES + 2) / 3) * 4)
 #define OTA_MAX_SIZE           0x1F0000U
 #define THEME_PRESET_COUNT     4
 #define THEME_CUSTOM           4
@@ -316,6 +312,7 @@ struct AppState {
     uint8_t  mediaArt[MEDIA_ART_BYTES];
     uint8_t  macroIconMask;
     uint8_t *macroIcons[MACRO_COUNT];
+    uint8_t *macroIconsFree[MACRO_COUNT];  // deferred Core-1 free after LVGL detaches old pointer
     uint8_t  macroActiveMask;
     uint32_t macroHoldUntil[MACRO_COUNT];
     volatile bool forceWeather;
@@ -360,14 +357,6 @@ inline bool popPendingCmd(char *out, size_t cap) {
 
 inline bool screenEnabled(const UserSettings &s, uint8_t id) {
     return id < SCREEN_COUNT && (s.screenMask & (1U << id)) != 0;
-}
-
-inline bool validRegion(const char *r) {
-    if (!r) return false;
-    static const char *const REGIONS[] = {"eu", "na", "ap", "kr", "latam", "br"};
-    for (const char *ok : REGIONS)
-        if (strcmp(r, ok) == 0) return true;
-    return false;
 }
 
 inline bool validCryptoId(const char *id) {

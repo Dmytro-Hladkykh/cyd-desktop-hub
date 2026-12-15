@@ -114,26 +114,6 @@ def main():
     c.append("")
     with open(os.path.join(ROOT, "src", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(c))
-
-    js = {
-        "g": [ic["group"] for ic in man["icons"]],
-        "n": [ic.get("label") or ic["name"].replace("brand-", "") for ic in man["icons"]],
-        "b": [ic.get("brand", "") for ic in man["icons"]],
-        "s": [svg_body(os.path.join(svg_dir, ic["name"] + ".svg")) for ic in man["icons"]],
-        "o": [svg_body(os.path.join(svg_dir, ic["on"] + ".svg")) if ic.get("on") else ""
-              for ic in man["icons"]],
-    }
-    block = "/*PRESET-ICONS*/const PRESET_ICONS=%s;/*/PRESET-ICONS*/" % json.dumps(
-        js, separators=(",", ":"), ensure_ascii=True)
-    html_path = os.path.join(ROOT, "web", "index.html")
-    with open(html_path, encoding="utf-8", newline="") as f:
-        html = f.read()
-    pat = re.compile(r"/\*PRESET-ICONS\*/.*?/\*/PRESET-ICONS\*/", re.S)
-    if not pat.search(html):
-        sys.exit("web/index.html has no /*PRESET-ICONS*/ marker")
-    html = pat.sub(lambda _: block, html)
-    with open(html_path, "w", encoding="utf-8", newline="") as f:
-        f.write(html)
     print("icons: %d presets, %d bitmaps (%d bytes)" % (
         len(man["icons"]), len(names), len(names) * SIZE * SIZE // 2))
 

@@ -96,7 +96,7 @@ code{background:var(--elev);padding:2px 6px;border-radius:6px;font-size:12px;col
 <div id="toast"></div>
 <script>
 const $=id=>document.getElementById(id);
-let otaBusy=false;
+let otaBusy=false,scannedOnce=false;
 function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(t._t);t._t=setTimeout(()=>t.style.display="none",2600);}
 const post=(u,b)=>fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-CYD-UI":"1"},body:JSON.stringify(b||{})});
 function fmtUp(s){return s<60?s+"s":s<3600?Math.floor(s/60)+"m":Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m";}
@@ -125,17 +125,17 @@ async function load(){
     $("hdr").className="pill"+(st.ap?"":" ok");
     $("apCard").style.display=st.ap?"block":"none";
     $("mainWrap").style.display=st.ap?"none":"block";
-    if(st.ap){if(!$("nets").childElementCount)scanWifi();return;}
+    if(st.ap){if(!scannedOnce){scannedOnce=true;scanWifi();}return;}
     $("sWifi").textContent=st.rssi+" dBm";
     $("sWifi").title=st.wifi_drops?("Drops: "+st.wifi_drops+(st.wifi_reason?" ("+st.wifi_reason+")":"")):"No drops";
     $("sPc").textContent=st.pc?"Connected":"Offline";
-    $("sFw").textContent="v"+st.fw;
+    $("sFw").textContent="v"+String(st.fw).replace(/^v/,"");
     $("sMeta").textContent="Uptime "+fmtUp(st.uptime)+" · Heap "+Math.round(st.heap/1024)+" KB"+(st.wifi_drops?" · Drops "+st.wifi_drops:"");
     $("icmd").textContent=st.install_cmd||"";
     const cr=st.crash;
     if(cr&&cr.crashes&&cr.last){
       const l=cr.last;$("crashBox").style.display="flex";
-      $("crashTxt").textContent="Crashes ("+cr.crashes+"): "+[l.exc,l.reason,"v"+l.fw,l.uptime?fmtUp(l.uptime):"",l.bt].filter(Boolean).join(" · ");
+      $("crashTxt").textContent="Crashes ("+cr.crashes+"): "+[l.exc,l.reason,"v"+String(l.fw).replace(/^v/,""),l.uptime?fmtUp(l.uptime):"",l.bt].filter(Boolean).join(" · ");
     }else{$("crashBox").style.display="none";}
     const pb=$("paired");pb.textContent="";
     (j.paired||[]).forEach(pc=>{
@@ -153,7 +153,7 @@ $("wifiSave").onclick=async()=>{
   const ssid=$("ssid").value.trim(),pass=$("pass").value;
   if(!ssid){toast("Enter SSID");return;}
   $("wifiSave").disabled=true;
-  try{const r=await post("/api/wifi/save",{ssid,pass});if(!r.ok)throw 0;toast("Connecting to "+ssid+"...");}
+  try{const r=await post("/api/wifi/save",{ssid,pass});if(!r.ok)throw 0;toast("Connecting to "+ssid+"...");setTimeout(()=>$("wifiSave").disabled=false,12000);}
   catch(e){toast("Save failed");$("wifiSave").disabled=false;}
 };
 $("pairBtn").onclick=async()=>{const r=await post("/api/pair/start");toast(r.ok?"PIN shown on display":"Cooldown");};

@@ -53,7 +53,8 @@ void storageLoad(UserSettings &s) {
     if (isfinite(lat) && lat >= -90.0f && lat <= 90.0f) s.lat = lat;
     if (isfinite(lon) && lon >= -180.0f && lon <= 180.0f) s.lon = lon;
     p.getString("tz", s.tz, sizeof(s.tz));
-    s.brightness = constrain(p.getUChar("bright", s.brightness), BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+    uint8_t br = p.getUChar("bright", s.brightness);
+    s.brightness = constrain(br, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
     s.autoDim = p.getBool("autodim", s.autoDim);
     s.autoSwitch = p.getBool("autosw", s.autoSwitch);
     s.lang = p.getUChar("lang", s.lang) == 1 ? 1 : 0;
@@ -65,7 +66,8 @@ void storageLoad(UserSettings &s) {
         s.rotation = p.getBool("flip180", false) ? 2 : 0;
     }
     s.nightClock = p.getBool("nightclk", s.nightClock);
-    s.nightBrightness = constrain(p.getUChar("nightbr", s.nightBrightness), NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
+    uint8_t nbr = p.getUChar("nightbr", s.nightBrightness);
+    s.nightBrightness = constrain(nbr, NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
     uint8_t th = p.getUChar("theme", s.theme);
     s.theme = th < THEME_COUNT ? th : 0;
     if (p.getBytesLength("ctheme") == sizeof(s.customColors)) {

@@ -6,5 +6,3 @@ void networkStart();
 void networkSetReady(bool ready);
 
 void networkApplyTime(const char *tz);
-
-bool timeIsValid();

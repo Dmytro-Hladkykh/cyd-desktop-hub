@@ -2714,8 +2714,8 @@ void uiSetValorant(const ValorantData &v, bool busy, bool configured, const char
     char buf[64];
 
     if (!configured) {
-        snprintf(buf, sizeof(buf), T(S_OPEN_URL_FMT), ip);
-        lv_label_set_text(v_overlay_ip, buf);
+        (void)ip;
+        lv_label_set_text(v_overlay_ip, "CYD Desktop Hub");
         lv_obj_clear_flag(v_overlay, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(v_overlay, LV_OBJ_FLAG_HIDDEN);

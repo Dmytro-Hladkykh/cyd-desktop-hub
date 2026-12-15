@@ -491,13 +491,13 @@ static void applyUpdates() {
     applyRemoteUpdates();
 
     PcData pc;
-    bool pcDirty, wsUp;
+    bool pcDirty;
     stateLock();
     pc = g_state.pc;
     pcDirty = g_state.dirtyPc;
-    wsUp = g_state.wsConnected;
     g_state.dirtyPc = false;
     stateUnlock();
+    bool wsUp = webWsConnected();
     bool pcOnline = wsUp || (pc.lastRxMs && (millis() - pc.lastRxMs < PC_TIMEOUT_MS));
     bool pcSerial = pc.viaSerial && !wsUp;
     if (pcDirty || pcOnline != lastPcOnline) uiSetPc(pc, pcOnline, s_ip);
@@ -543,7 +543,14 @@ static void applyUpdates() {
     g_state.dirtyMediaArt = false;
     bool iconsDirty = g_state.dirtyMacroIcons;
     uint8_t iconMask = g_state.macroIconMask;
-    g_state.dirtyMacroIcons = false;
+    uint8_t *iconPtrs[MACRO_COUNT];
+    uint8_t *toFree[MACRO_COUNT] = {};
+    if (iconsDirty) {
+        memcpy(iconPtrs, g_state.macroIcons, sizeof(iconPtrs));
+        memcpy(toFree, g_state.macroIconsFree, sizeof(toFree));
+        memset(g_state.macroIconsFree, 0, sizeof(g_state.macroIconsFree));
+        g_state.dirtyMacroIcons = false;
+    }
     bool macStDirty = g_state.dirtyMacroState;
     uint8_t macActive = g_state.macroActiveMask;
     g_state.dirtyMacroState = false;
@@ -560,7 +567,10 @@ static void applyUpdates() {
         uiSetMascotState(pcOnline, pc.cpu, pc.gpu, media.valid && media.playing, media.title);
     }
     if (artDirty) uiSetMediaArt(g_state.mediaArt, artValid);
-    if (iconsDirty) uiSetMacroIcons(g_state.macroIcons, iconMask);
+    if (iconsDirty) {
+        uiSetMacroIcons(iconPtrs, iconMask);
+        for (int i = 0; i < MACRO_COUNT; ++i) free(toFree[i]);
+    }
     if (macStDirty) uiSetMacroState(macActive);
     if (!touchCalActive()) uiSetNight(nightEn && g_state.isDark && !s_portalActive && !g_state.otaBusy);
     uiSetOtaProgress(g_state.otaBusy, g_state.otaPct);
@@ -764,6 +774,7 @@ void loop() {
         char ssid[33], pass[65];
         if (webTakeWifiSaved(ssid, sizeof(ssid), pass, sizeof(pass))) {
             s_hasSavedWifi = true;
+            s_portalStartMs = millis() ? millis() : 1;
             WiFi.begin(ssid, pass);
         }
         if (WiFi.status() == WL_CONNECTED) {
