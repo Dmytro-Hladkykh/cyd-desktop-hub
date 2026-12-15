@@ -17,6 +17,15 @@ static const uint32_t WIFI_WAIT_MS = 1000UL;
 static const int ERR_LOW_HEAP = -100;
 static volatile bool s_netReady = false;
 
+// Single-instance netTask scratch storage kept off the task stack so mbedTLS
+// handshakes and ArduinoJson recursion keep ~1.4 KB of extra stack headroom.
+static UserSettings s_netSettings;
+static union {
+    WeatherData weather;
+    ValorantData val;
+    TickerData tickers;
+} s_netScratch;
+
 void networkSetReady(bool ready) {
     s_netReady = ready;
 }
@@ -193,7 +202,7 @@ static bool fetchWeather(const UserSettings &s) {
     bool ok = false;
     int code = httpsGetJson(url, nullptr, doc, filter, ok);
 
-    WeatherData w;
+    WeatherData &w = s_netScratch.weather;
     stateLock();
     w = g_state.weather;
     stateUnlock();
@@ -279,8 +288,8 @@ static time_t isoToEpoch(const char *iso) {
     return (time_t)(days * 86400L + hh * 3600L + mm * 60L + ss);
 }
 
-static bool fetchValMatches(const UserSettings &s, const String &region, const String &name, const String &tag,
-                            ValorantData &v) {
+static int fetchValMatches(const UserSettings &s, const String &region, const String &name, const String &tag,
+                           ValorantData &v) {
     JsonDocument filter;
     JsonObject m = filter["data"][0].to<JsonObject>();
     m["meta"]["started_at"] = true;
@@ -313,7 +322,7 @@ static bool fetchValMatches(const UserSettings &s, const String &region, const S
             else if (code == 200) strlcpy(v.error, "Matches parse error", sizeof(v.error));
             else snprintf(v.error, sizeof(v.error), "Matches error %d", code);
         }
-        return false;
+        return code == 200 ? -2 : code;
     }
 
     long kills = 0, deaths = 0, hs = 0, shots = 0;
@@ -365,7 +374,7 @@ static bool fetchValMatches(const UserSettings &s, const String &region, const S
         int src = 4 - i;
         v.last5[i] = (src < nres) ? results[src] : -1;
     }
-    return true;
+    return 200;
 }
 
 static void fetchValHistory(const UserSettings &s, const String &region, const String &name, const String &tag,
@@ -421,7 +430,7 @@ static void fetchValHistory(const UserSettings &s, const String &region, const S
 }
 
 static bool fetchValorant(const UserSettings &s) {
-    ValorantData v;
+    ValorantData &v = s_netScratch.val;
     uint32_t gen;
     stateLock();
     v = g_state.val;
@@ -434,9 +443,12 @@ static bool fetchValorant(const UserSettings &s) {
     String tag  = urlEncode(s.riotTag);
     String region = s.region;
 
-    if (fetchValMmr(s, region, name, tag, v)) {
-        fetchValMatches(s, region, name, tag, v);
-        fetchValHistory(s, region, name, tag, v);
+    if (fetchValMmr(s, region, name, tag, v) && !g_state.otaBusy && WiFi.status() == WL_CONNECTED) {
+        int mCode = fetchValMatches(s, region, name, tag, v);
+        // Skip the 3rd TLS request if we just got rate-limited, ran low on heap, or lost link.
+        if (!g_state.otaBusy && WiFi.status() == WL_CONNECTED && mCode != 429 && mCode != ERR_LOW_HEAP) {
+            fetchValHistory(s, region, name, tag, v);
+        }
     }
 
     v.updatedMs = millis();
@@ -511,7 +523,7 @@ static bool fetchFiatRates(const String &url, const char *rootKey, bool lower, T
 }
 
 static bool fetchTickers(const UserSettings &s) {
-    TickerData td;
+    TickerData &td = s_netScratch.tickers;
     memset(&td, 0, sizeof(td));
     String cgIds;
     bool needFiat = false;
@@ -660,7 +672,7 @@ static void netTask(void *) {
             continue;
         }
 
-        UserSettings s;
+        UserSettings &s = s_netSettings;
         bool clockReady = timeIsValid() || millis() > CLOCK_READY_FALLBACK_MS;
         stateLock();
         s = g_state.settings;

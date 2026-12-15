@@ -662,12 +662,25 @@ static void buildWeather(lv_obj_t *tile) {
     }
 }
 
+static uint32_t s_lastManualValRefresh = 0;
+
 static void onRefresh(lv_event_t *) {
+    if (!s_ipText[0]) return;  // Wi-Fi offline: do not spin forever
+    uint32_t now = millis();
+    bool started = false;
     stateLock();
-    g_state.forceValorant = true;
+    bool busy = g_state.valorantBusy || g_state.forceValorant;
+    bool cfg = settingsValConfigured(g_state.settings);
+    if (!busy && cfg && (!s_lastManualValRefresh || now - s_lastManualValRefresh >= VAL_REFRESH_COOLDOWN_MS)) {
+        g_state.forceValorant = true;
+        s_lastManualValRefresh = now ? now : 1;
+        started = true;
+    }
     stateUnlock();
-    s_valBusy = true;
-    lv_obj_clear_flag(v_spin, LV_OBJ_FLAG_HIDDEN);
+    if (started) {
+        s_valBusy = true;
+        if (v_spin) lv_obj_clear_flag(v_spin, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void buildBadge(lv_obj_t *card) {
@@ -1360,7 +1373,7 @@ static void onMediaCmd(lv_event_t *e) {
     const char *cmd = (const char *)lv_event_get_user_data(e);
     if (!cmd) return;
     stateLock();
-    strlcpy(g_state.pendingCmd, cmd, sizeof(g_state.pendingCmd));
+    pushPendingCmd(cmd);
     stateUnlock();
     if (strcmp(cmd, "play_pause") == 0 && m_play_lbl && s_mediaValid) {
         s_mediaPlaying = !s_mediaPlaying;
@@ -1598,7 +1611,7 @@ static void onMacroClick(lv_event_t *e) {
     snprintf(cmd, sizeof(cmd), "macro:%d", idx);
     uint8_t newMask = s_macroActiveMask;
     stateLock();
-    strlcpy(g_state.pendingCmd, cmd, sizeof(g_state.pendingCmd));
+    pushPendingCmd(cmd);
     if (g_state.settings.macros[idx].toggle) {
         g_state.macroActiveMask ^= (uint8_t)(1U << idx);
         uint32_t hold = millis() + MACRO_SYNC_HOLD_MS;

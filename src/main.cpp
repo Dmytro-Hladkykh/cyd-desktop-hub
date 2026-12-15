@@ -597,10 +597,15 @@ static void applyUpdates() {
 
     int screen = (liveEn && live.active) ? SCR_LIVE : (valEn && pcOnline && pc.gameValorant) ? SCR_VALORANT : -1;
     if (screen != lastScreen) {
-        if ((lastScreen == SCR_LIVE || screen == SCR_VALORANT) && valEn) {
-            stateLock();
-            g_state.forceValorant = true;
-            stateUnlock();
+        static uint32_t lastValAutoMs = 0;
+        if (pcOnline && valEn && (lastScreen == SCR_LIVE || screen == SCR_VALORANT)) {
+            uint32_t now = millis();
+            if (!lastValAutoMs || now - lastValAutoMs >= 60000UL) {
+                lastValAutoMs = now ? now : 1;
+                stateLock();
+                if (!g_state.valorantBusy) g_state.forceValorant = true;
+                stateUnlock();
+            }
         }
         lastScreen = screen;
         Serial.printf("[game] screen -> %d\n", screen);
@@ -796,6 +801,8 @@ void loop() {
             if (lostSince) {
                 Serial.printf("[wifi] back after %lus, rssi %d\n", (unsigned long)((now - lostSince) / 1000), WiFi.RSSI());
                 wifiApplyRadio();
+                MDNS.end();
+                if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
             }
             lostSince = 0;
             lastBegin = 0;

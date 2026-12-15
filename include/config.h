@@ -77,9 +77,10 @@
 #define WEATHER_RETRY_MS       (60UL * 1000UL)
 #define VALORANT_INTERVAL_MS   (3UL * 60UL * 1000UL)
 #define VALORANT_RETRY_MS      (90UL * 1000UL)
+#define VAL_REFRESH_COOLDOWN_MS 15000UL
 #define TICKER_INTERVAL_MS     (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS        (60UL * 1000UL)
-#define PC_TIMEOUT_MS          5000UL
+#define PC_TIMEOUT_MS          10000UL
 #define PC_OFFLINE_HOME_MS     60000UL  // PC gone this long -> show weather once
 #define TEMP_HIST_INTERVAL_MS  3000UL
 #define NIGHT_WAKE_MS          30000UL
@@ -116,6 +117,7 @@
 #define TEMP_HIST_LEN          40
 #define TICKER_COUNT           4
 #define TICKER_HIST_LEN        24
+#define CMD_QUEUE_LEN          4
 #define MACRO_COUNT            6
 #define MACRO_ICON_COUNT       49
 #define MACRO_COLOR_COUNT      6
@@ -337,7 +339,9 @@ struct AppState {
     volatile bool isDark;
     volatile bool dirtyPair;
     volatile bool startTouchCal;
-    char     pendingCmd[16];
+    char     pendingCmds[CMD_QUEUE_LEN][16];
+    uint8_t  pendingHead;
+    uint8_t  pendingTail;
     char     pairCode[PAIR_CODE_LEN + 1];
     uint32_t pairUntil;
     uint32_t pairCooldownUntil;
@@ -350,6 +354,22 @@ void stateUnlock();
 
 inline bool settingsValConfigured(const UserSettings &s) {
     return s.riotName[0] != '\0' && s.riotTag[0] != '\0' && s.apiKey[0] != '\0';
+}
+
+// Callers must hold stateLock().
+inline void pushPendingCmd(const char *cmd) {
+    if (!cmd || !cmd[0]) return;
+    uint8_t next = (uint8_t)((g_state.pendingHead + 1) % CMD_QUEUE_LEN);
+    if (next == g_state.pendingTail) g_state.pendingTail = (uint8_t)((g_state.pendingTail + 1) % CMD_QUEUE_LEN);
+    strlcpy(g_state.pendingCmds[g_state.pendingHead], cmd, sizeof(g_state.pendingCmds[0]));
+    g_state.pendingHead = next;
+}
+
+inline bool popPendingCmd(char *out, size_t cap) {
+    if (g_state.pendingTail == g_state.pendingHead) return false;
+    strlcpy(out, g_state.pendingCmds[g_state.pendingTail], cap);
+    g_state.pendingTail = (uint8_t)((g_state.pendingTail + 1) % CMD_QUEUE_LEN);
+    return true;
 }
 
 inline bool screenEnabled(const UserSettings &s, uint8_t id) {

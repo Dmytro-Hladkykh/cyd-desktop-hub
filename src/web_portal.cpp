@@ -34,6 +34,7 @@ static const uint32_t WEB_IDLE_CLIENT_MS = 500;
 static CydWebServer server(HTTP_PORT);
 static WiFiUDP s_udp;
 static bool s_started = false;
+static bool s_wakeSent = false;
 
 static const char *const CT_JSON = "application/json";
 static const char *const DISCOVERY_MAGIC = "CYDHUB?";
@@ -177,11 +178,46 @@ static bool requireToken() {
     return false;
 }
 
+// Stack-buffered Print sink so JSON responses stream directly without growing a
+// multi-KB heap String via realloc() while netTask holds mbedTLS buffers.
+class WebJsonSink : public Print {
+public:
+    size_t write(uint8_t b) override {
+        _buf[_pos++] = (char)b;
+        if (_pos == sizeof(_buf)) flushBuf();
+        return 1;
+    }
+    size_t write(const uint8_t *buf, size_t size) override {
+        size_t sent = 0;
+        while (sent < size) {
+            size_t room = sizeof(_buf) - _pos;
+            size_t take = (size - sent < room) ? (size - sent) : room;
+            memcpy(_buf + _pos, buf + sent, take);
+            _pos += take;
+            sent += take;
+            if (_pos == sizeof(_buf)) flushBuf();
+        }
+        return size;
+    }
+    void flushBuf() {
+        if (!_pos) return;
+        server.sendContent(_buf, _pos);
+        _pos = 0;
+    }
+
+private:
+    char _buf[256];
+    size_t _pos = 0;
+};
+
 static void sendJson(JsonDocument &doc, int code = 200) {
-    String out;
-    serializeJson(doc, out);
+    size_t len = measureJson(doc);
     sendApiHeaders();
-    server.send(code, CT_JSON, out);
+    server.setContentLength(len);
+    server.send(code, CT_JSON, "");
+    WebJsonSink sink;
+    serializeJson(doc, sink);
+    sink.flushBuf();
 }
 
 static String boardId() {
@@ -358,15 +394,13 @@ static void handlePc() {
     char cmd[16] = "";
     bool syncCfg = false;
     stateLock();
-    if (g_state.pendingCmd[0]) {
-        strlcpy(cmd, g_state.pendingCmd, sizeof(cmd));
-        g_state.pendingCmd[0] = '\0';
-    }
+    popPendingCmd(cmd, sizeof(cmd));
     if (g_state.agentConfigDirty) {
         syncCfg = true;
         g_state.agentConfigDirty = false;
     }
     stateUnlock();
+    if (cmd[0]) s_wakeSent = false;  // re-arm wake if another queued command remains
     if (cmd[0] || syncCfg) {
         JsonDocument resp;
         resp["ok"] = true;
@@ -1126,11 +1160,16 @@ static void handleSettings() {
 
 static void handleRefresh() {
     if (!sameOriginOk(true)) return;
-    stateLock();
-    g_state.forceWeather = true;
-    g_state.forceValorant = true;
-    g_state.forceTickers = true;
-    stateUnlock();
+    static uint32_t lastRefreshMs = 0;
+    uint32_t now = millis();
+    if (!lastRefreshMs || now - lastRefreshMs >= 10000UL) {
+        lastRefreshMs = now ? now : 1;
+        stateLock();
+        g_state.forceWeather = true;
+        if (!g_state.valorantBusy && !g_state.forceValorant) g_state.forceValorant = true;
+        g_state.forceTickers = true;
+        stateUnlock();
+    }
     sendOk();
 }
 
@@ -1302,7 +1341,6 @@ struct WakeSub {
     uint32_t seenMs = 0;
 };
 static WakeSub s_wakeSubs[2];
-static bool s_wakeSent = false;
 
 static void wakeSubscribe(IPAddress ip, uint16_t port) {
     uint32_t now = millis();
@@ -1317,7 +1355,10 @@ static void wakeSubscribe(IPAddress ip, uint16_t port) {
 }
 
 static void wakeLoop() {
-    if (!g_state.pendingCmd[0]) {
+    stateLock();
+    bool hasCmd = g_state.pendingTail != g_state.pendingHead;
+    stateUnlock();
+    if (!hasCmd) {
         s_wakeSent = false;
         return;
     }
