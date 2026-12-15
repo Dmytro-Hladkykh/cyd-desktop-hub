@@ -1,5 +1,4 @@
 #include "rank_icons.h"
-#include "icons.h"
 #include <pgmspace.h>
 
 // Auto-generated minimalist VALORANT rank icons (LV_IMG_CF_TRUE_COLOR_ALPHA, RGB565_SWAP + 8-bit Alpha).

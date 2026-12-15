@@ -1,5 +1,5 @@
 #include "ui.h"
-#include "icons.h"
+#include "rank_icons.h"
 #include "macro_icons.h"
 #include "theme.h"
 #include <lvgl.h>
@@ -149,6 +149,7 @@ static uint8_t s_mcSkin = 0;
 static uint8_t s_mcFrame = 0;
 
 static int s_wxLastCode = -1, s_wxLastDay = -1;
+static int s_fLastCode[3] = {-1, -1, -1};
 static int s_tickLastSec = -1, s_tickLastMin = -1;
 
 static int s_returnScreen = -1;
@@ -713,7 +714,7 @@ static void buildBadge(lv_obj_t *card) {
 }
 
 static void setBadge(int tier) {
-    if (const lv_img_dsc_t *img = iconGet(tier, ICON_BIG)) {
+    if (const lv_img_dsc_t *img = builtinRankIcon(tier, ICON_BIG)) {
         lv_img_set_src(v_badge_img, img);
         lv_obj_clear_flag(v_badge_img, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(v_badge, LV_OBJ_FLAG_HIDDEN);
@@ -1452,7 +1453,7 @@ static void buildMedia(lv_obj_t *tile) {
         lv_obj_set_style_text_align(m_title, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_align(m_title, LV_ALIGN_TOP_MID, 0, 76);
 
-        m_artist = mkLabel(top, F12, s_th.subtext0, T(S_MEDIA_IDLE_HINT));
+        m_artist = mkLabel(top, F12, s_th.subtext0, "");
         lv_obj_set_width(m_artist, 208);
         lv_label_set_long_mode(m_artist, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(m_artist, LV_TEXT_ALIGN_CENTER, 0);
@@ -1509,7 +1510,7 @@ static void buildMedia(lv_obj_t *tile) {
         lv_label_set_long_mode(m_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_align(m_title, LV_ALIGN_TOP_LEFT, 66, 4);
 
-        m_artist = mkLabel(top, F12, s_th.subtext0, T(S_MEDIA_IDLE_HINT));
+        m_artist = mkLabel(top, F12, s_th.subtext0, "");
         lv_obj_set_width(m_artist, 222);
         lv_label_set_long_mode(m_artist, LV_LABEL_LONG_DOT);
         lv_obj_align(m_artist, LV_ALIGN_TOP_LEFT, 66, 28);
@@ -1694,7 +1695,7 @@ static void onShowTickerChart(lv_event_t *e) {
         if (it.hist[i] > hi) hi = it.hist[i];
     }
     float span = hi - lo;
-    if (span < lo * 0.002f) {
+    if (span <= max(lo * 0.002f, 1e-6f)) {
         float pad = max(lo * 0.01f, 0.0001f);
         lo -= pad;
         hi += pad;
@@ -2246,17 +2247,16 @@ static void afterTileBuilt(uint8_t id) {
     switch (id) {
         case SCR_WEATHER:
             s_wxLastCode = s_wxLastDay = -1;     // redraw the icon
+            s_fLastCode[0] = s_fLastCode[1] = s_fLastCode[2] = -1;
             s_tickLastSec = s_tickLastMin = -1;  // clock and date on the next tick
             break;
         case SCR_MEDIA: syncMediaArtVis(); break;
         case SCR_DECK:
             for (int i = 0; i < MACRO_COUNT; ++i) applyMacroVisual(i);
             break;
-        case SCR_TICKER: {
-            TickerData td = s_tickersCache;
-            uiSetTickers(td);
+        case SCR_TICKER:
+            uiSetTickers(s_tickersCache);
             break;
-        }
         case SCR_MASCOT: mascotApplySub(); break;
     }
     s_refreshMask |= (uint8_t)(1U << id);
@@ -2395,6 +2395,7 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     lv_obj_del(blank);
 
     s_wxLastCode = s_wxLastDay = -1;
+    s_fLastCode[0] = s_fLastCode[1] = s_fLastCode[2] = -1;
     s_tickLastSec = s_tickLastMin = -1;
     return true;
 }
@@ -2547,6 +2548,19 @@ static void tickMascot() {
     lv_obj_set_pos(mc_fx, cx + 48, deskY - 56 + headBob);
 }
 
+static void updateValStatus() {
+    if (!v_status) return;
+    if (s_valError[0]) {
+        lv_label_set_text(v_status, i18nError(s_valError));
+        lv_obj_set_style_text_color(v_status, COL(s_th.red), 0);
+    } else if (s_valUpdatedMs) {
+        uint32_t mins = (millis() - s_valUpdatedMs) / 60000;
+        if (mins == 0) lv_label_set_text(v_status, T(S_JUST_NOW));
+        else lv_label_set_text_fmt(v_status, T(S_MIN_AGO_FMT), (unsigned long)mins);
+        lv_obj_set_style_text_color(v_status, COL(s_th.overlay0), 0);
+    }
+}
+
 void uiTick() {
     int &lastSec = s_tickLastSec, &lastMin = s_tickLastMin;
     static uint32_t lastAgo = 0;
@@ -2578,15 +2592,7 @@ void uiTick() {
 
     if (v_status && !s_valBusy && s_valHasUpdate && millis() - lastAgo > VAL_AGO_REFRESH_MS) {
         lastAgo = millis();
-        if (s_valError[0]) {
-            lv_label_set_text(v_status, i18nError(s_valError));
-            lv_obj_set_style_text_color(v_status, COL(s_th.red), 0);
-        } else {
-            uint32_t mins = (millis() - s_valUpdatedMs) / 60000;
-            if (mins == 0) lv_label_set_text(v_status, T(S_JUST_NOW));
-            else lv_label_set_text_fmt(v_status, T(S_MIN_AGO_FMT), (unsigned long)mins);
-            lv_obj_set_style_text_color(v_status, COL(s_th.overlay0), 0);
-        }
+        updateValStatus();
     }
     tickMascot();
 
@@ -2662,7 +2668,10 @@ void uiSetWeather(const WeatherData &w, const char *city) {
         const char *sep = (!s_portrait && (strlen(mx) + strlen(mn) >= 7)) ? "/" : " ";
         snprintf(buf, sizeof(buf), "%s%s#%06lx %s#", mx, sep, (unsigned long)s_th.overlay0, mn);
         lv_label_set_text(f_temp[i], buf);
-        drawWeatherIcon(f_icon[i], d.code, true, 20);
+        if (d.code != s_fLastCode[i]) {
+            drawWeatherIcon(f_icon[i], d.code, true, 20);
+            s_fLastCode[i] = d.code;
+        }
     }
 }
 
@@ -2709,13 +2718,7 @@ void uiSetValorant(const ValorantData &v, bool busy, bool configured, const char
     s_valUpdatedMs = v.updatedMs;
     strlcpy(s_valError, v.error, sizeof(s_valError));
 
-    if (v.error[0]) {
-        lv_label_set_text(v_status, i18nError(v.error));
-        lv_obj_set_style_text_color(v_status, COL(s_th.red), 0);
-    } else if (v.updatedMs) {
-        lv_label_set_text(v_status, T(S_JUST_NOW));
-        lv_obj_set_style_text_color(v_status, COL(s_th.overlay0), 0);
-    }
+    updateValStatus();
 
     if (!v.valid) return;
     setBadge(v.tier);
@@ -2983,7 +2986,7 @@ void uiSetLive(const LiveData &l, bool showEnemyStats) {
 
         for (int k = 0; k < 2; ++k) {
             int tier = k == 0 ? p.tier : p.peak;
-            if (const lv_img_dsc_t *img = iconGet(tier, ICON_SMALL)) {
+            if (const lv_img_dsc_t *img = builtinRankIcon(tier, ICON_SMALL)) {
                 lv_img_set_src(r.rank[k], img);
                 lv_obj_clear_flag(r.rank[k], LV_OBJ_FLAG_HIDDEN);
                 lv_obj_add_flag(r.code[k], LV_OBJ_FLAG_HIDDEN);
@@ -3162,7 +3165,7 @@ void uiSetMacroState(uint8_t activeMask) {
 }
 
 void uiSetTickers(const TickerData &td) {
-    s_tickersCache = td;
+    if (&td != &s_tickersCache) s_tickersCache = td;
     if (!built(SCR_TICKER)) return;
     char buf[32];
     for (int i = 0; i < TICKER_COUNT; ++i) {
@@ -3171,7 +3174,7 @@ void uiSetTickers(const TickerData &td) {
         lv_label_set_text(tk_sym[i], it.id[0] ? it.id : "---");
         if (!it.valid) {
             lv_obj_set_style_text_font(tk_price[i], F14, 0);
-            lv_label_set_text(tk_price[i], td.error[0] ? "--" : T(S_TICKER_LOADING));
+            lv_label_set_text(tk_price[i], td.error ? "--" : T(S_TICKER_LOADING));
             lv_obj_set_style_text_color(tk_price[i], COL(s_th.overlay0), 0);
             if (tk_chgBg[i]) lv_obj_add_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
             continue;

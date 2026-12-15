@@ -11,14 +11,6 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_PC_ON,            "PC: ON",                                                  "ПК: ON") \
     X(S_PC_OFF,           "PC: OFF",                                                 "ПК: OFF") \
     X(S_PC_USB,           "PC: USB",                                                 "ПК: USB") \
-    X(S_TAB_WEATHER,      "WEATHER",                                                 "ПОГОДА") \
-    X(S_TAB_VALORANT,     "VALORANT",                                                "VALORANT") \
-    X(S_TAB_LIVE,         "LIVE",                                                    "НАЖИВО") \
-    X(S_TAB_PC,           "PC",                                                      "ПК") \
-    X(S_TAB_MEDIA,        "MEDIA",                                                   "МЕДІА") \
-    X(S_TAB_DECK,         "DECK",                                                    "МАКРО") \
-    X(S_TAB_TICKER,       "MARKET",                                                  "РИНОК") \
-    X(S_TAB_MASCOT,       "CAT",                                                     "КОТИК") \
     X(S_FEELS_FMT,        "Feels %s",                                                "Відчув. %s") \
     X(S_WEATHER_META_FMT, "#%06lx " LV_SYMBOL_TINT "# %d%%  #%06lx wind# %.1f m/s",  "#%06lx " LV_SYMBOL_TINT "# %d%%  #%06lx вітер# %.1f м/с") \
     X(S_WAITING_DATA,     "waiting for data",                                        "очікування даних") \
@@ -55,7 +47,6 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_PC_OFFLINE_HINT,  "Launch the CYD Desktop Hub app on your PC\nor install it from the web panel", \
                           "Запустіть CYD Desktop Hub на ПК\nабо встановіть через веб-панель") \
     X(S_MEDIA_IDLE,       "No media",                                                "Тиша") \
-    X(S_MEDIA_IDLE_HINT,  "",                                                        "") \
     X(S_MEDIA_PLAYING,    "PLAYING",                                                 "ГРАЄ") \
     X(S_MEDIA_PAUSED,     "PAUSED",                                                  "ПАУЗА") \
     X(S_CHART_RR_TITLE,   "ACT RR HISTORY",                                          "ГРАФІК RR · АКТ") \
