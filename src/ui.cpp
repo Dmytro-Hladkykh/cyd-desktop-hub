@@ -70,7 +70,7 @@ static lv_obj_t *scr_main, *scr_setup, *scr_night;
 static lv_obj_t *lbl_setup_ap, *lbl_setup_ip;
 static lv_obj_t *n_clock, *n_date, *n_temp;
 static bool s_nightActive = false;
-static uint32_t s_nightWakeUntil = 0;
+static bool s_nightAwake = false;  // tapped awake while the night clock is still due
 
 static lv_obj_t *sb_wifi, *sb_ip, *sb_time, *sb_pc;
 static char s_ipText[20] = "";
@@ -2129,8 +2129,7 @@ static void buildMascot(lv_obj_t *tile) {
 }
 
 static void onNightTap(lv_event_t *) {
-    s_nightWakeUntil = millis() + NIGHT_WAKE_MS;
-    if (s_nightWakeUntil == 0) s_nightWakeUntil = 1;
+    s_nightAwake = true;
     s_nightActive = false;
     if (lv_scr_act() == scr_night) lv_scr_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_ON, 220, 0, false);
 }
@@ -3301,17 +3300,17 @@ void uiSetOtaProgress(bool active, uint8_t pct) {
     lv_label_set_text(s_otaPctLbl, buf);
 }
 
-void uiSetNight(bool darkAndEnabled) {
-    if (!darkAndEnabled) {
-        s_nightWakeUntil = 0;
+void uiSetNight(bool on, uint32_t wakeMs) {
+    if (!on) {
+        s_nightAwake = false;
         if (s_nightActive) {
             s_nightActive = false;
             if (lv_scr_act() == scr_night) lv_scr_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_ON, 250, 0, false);
         }
         return;
     }
-    if (s_nightWakeUntil && (int32_t)(s_nightWakeUntil - millis()) > 0) return;
-    s_nightWakeUntil = 0;
+    if (s_nightAwake && lv_disp_get_inactive_time(nullptr) < wakeMs) return;
+    s_nightAwake = false;
     if (!s_nightActive) {
         s_nightActive = true;
         if (s_chartBox) {

@@ -236,7 +236,9 @@ static void backlightTask() {
     nightPct = g_state.settings.nightBrightness;
     autoDim = g_state.settings.autoDim;
     stateUnlock();
-    if (!touchCalActive() && (uiIsNightActive() || (autoDim && dark))) pct = min(pct, nightPct);
+    // With auto-dim on, the night clock also follows the room light (it shows by day when the PC is off).
+    bool dim = autoDim ? dark : uiIsNightActive();
+    if (!touchCalActive() && dim) pct = min(pct, nightPct);
     int target = pctToDuty(pct);
     if (curDuty < 0) {
         curDuty = target;
@@ -519,6 +521,7 @@ static void applyUpdates() {
     MediaData media;
     bool liveDirty, mediaDirty, artDirty, artValid;
     bool showEnemy, liveEn, valEn, autoSw, nightEn;
+    bool pcOffEn, paired = false;
     stateLock();
     if (!pcOnline && g_state.live.active) {
         memset(&g_state.live, 0, sizeof(g_state.live));
@@ -559,6 +562,8 @@ static void applyUpdates() {
     valEn = screenEnabled(g_state.settings, SCR_VALORANT);
     autoSw = g_state.settings.autoSwitch;
     nightEn = g_state.settings.nightClock;
+    pcOffEn = g_state.settings.pcOffClock;
+    for (const PairedPc &p : g_state.settings.paired) paired |= p.token[0] != 0;
     stateUnlock();
 
     if (liveDirty) uiSetLive(live, showEnemy);
@@ -572,7 +577,10 @@ static void applyUpdates() {
         for (int i = 0; i < MACRO_COUNT; ++i) free(toFree[i]);
     }
     if (macStDirty) uiSetMacroState(macActive);
-    if (!touchCalActive()) uiSetNight(nightEn && g_state.isDark && !s_portalActive && !g_state.otaBusy);
+    // A board that never had a PC is a standalone display, so it keeps its screens.
+    bool pcOff = pcOffEn && wentHome && paired;
+    bool night = (pcOff || (nightEn && g_state.isDark)) && !s_portalActive && !g_state.otaBusy;
+    if (!touchCalActive()) uiSetNight(night, pcOff ? PC_OFF_WAKE_MS : NIGHT_WAKE_MS);
     uiSetOtaProgress(g_state.otaBusy, g_state.otaPct);
 
     char pairCode[PAIR_CODE_LEN + 1] = "";

@@ -23,7 +23,8 @@ void uiSetOtaProgress(bool active, uint8_t pct);
 void uiSetLive(const LiveData &l, bool showEnemyStats);
 void uiShowPairCode(const char *code);
 
-void uiSetNight(bool darkAndEnabled);
+// wakeMs: how long a tap keeps the normal screens up, counted from the last touch.
+void uiSetNight(bool on, uint32_t wakeMs);
 bool uiIsNightActive();
 
 // Bit (1 << SCR_*) for each tile built since the last call: its widgets are new

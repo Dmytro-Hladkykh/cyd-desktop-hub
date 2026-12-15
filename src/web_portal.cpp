@@ -562,6 +562,7 @@ static void fillSettingsJson(JsonObject js, const UserSettings &s, uint8_t iconM
     js["enemy_stats"] = s.showEnemyStats;
     js["rotation"] = s.rotation;
     js["night_clock"] = s.nightClock;
+    js["pc_off_clock"] = s.pcOffClock;
     js["night_brightness"] = s.nightBrightness;
     js["theme"] = s.theme;
     JsonArray cc = js["custom_colors"].to<JsonArray>();
@@ -714,6 +715,7 @@ static bool applySettingsDoc(const JsonDocument &doc) {
         }
         if (doc["rotation"].is<int>()) s.rotation = (uint8_t)constrain(doc["rotation"].as<int>(), 0, ROTATION_COUNT - 1);
         if (doc["night_clock"].is<bool>()) s.nightClock = doc["night_clock"];
+        if (doc["pc_off_clock"].is<bool>()) s.pcOffClock = doc["pc_off_clock"];
         if (locChanged) {
             g_state.weatherPcMs = 0;
             g_state.forceWeather = true;

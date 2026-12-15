@@ -74,9 +74,10 @@
 #define TICKER_INTERVAL_MS     (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS        (60UL * 1000UL)
 #define PC_TIMEOUT_MS          10000UL
-#define PC_OFFLINE_HOME_MS     60000UL  // PC gone this long -> show weather once
+#define PC_OFFLINE_HOME_MS     60000UL  // PC gone this long -> night clock (tap wakes to weather)
 #define TEMP_HIST_INTERVAL_MS  3000UL
-#define NIGHT_WAKE_MS          30000UL
+#define NIGHT_WAKE_MS          30000UL   // dark room: stay awake this long after the last touch
+#define PC_OFF_WAKE_MS         300000UL  // same while the PC is off
 #define MACRO_SYNC_HOLD_MS     3500UL
 #define BOOT_CAL_HOLD_MS       3000UL
 #define LDR_POLL_MS            500UL
@@ -174,7 +175,8 @@ struct UserSettings {
     uint8_t lang;
     bool  showEnemyStats;
     uint8_t rotation;  // 0=0°(320x240), 1=90°(240x320), 2=180°(320x240), 3=270°(240x320)
-    bool  nightClock;
+    bool  nightClock;      // night clock in a dark room
+    bool  pcOffClock;      // night clock while the PC is off
     uint8_t nightBrightness;
     uint8_t theme;
     uint32_t customColors[CUSTOM_COLOR_COUNT];

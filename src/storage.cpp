@@ -20,6 +20,7 @@ void storageDefaults(UserSettings &s) {
     s.showEnemyStats = false;
     s.rotation = 0;
     s.nightClock = false;
+    s.pcOffClock = true;
     s.nightBrightness = NIGHT_BRIGHTNESS_DEFAULT;
     s.theme = 0;
     s.customColors[0] = 0x11111B;
@@ -66,6 +67,7 @@ void storageLoad(UserSettings &s) {
         s.rotation = p.getBool("flip180", false) ? 2 : 0;
     }
     s.nightClock = p.getBool("nightclk", s.nightClock);
+    s.pcOffClock = p.getBool("pcoffclk", s.pcOffClock);
     uint8_t nbr = p.getUChar("nightbr", s.nightBrightness);
     s.nightBrightness = constrain(nbr, NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
     uint8_t th = p.getUChar("theme", s.theme);
@@ -132,6 +134,7 @@ bool storageSave(const UserSettings &s) {
     ok &= p.putBool("enemy", s.showEnemyStats) == 1;
     ok &= p.putUChar("rot", s.rotation) == 1;
     ok &= p.putBool("nightclk", s.nightClock) == 1;
+    ok &= p.putBool("pcoffclk", s.pcOffClock) == 1;
     ok &= p.putUChar("nightbr", s.nightBrightness) == 1;
     ok &= p.putUChar("theme", s.theme) == 1;
     ok &= p.putBytes("ctheme", s.customColors, sizeof(s.customColors)) == sizeof(s.customColors);

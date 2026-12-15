@@ -436,8 +436,7 @@ static void netTask(void *) {
 
         uint32_t now = millis();
         bool wxFreshFromPc = wxPcMs && (now - wxPcMs < WEATHER_INTERVAL_MS);
-        bool wxNeeded = screenEnabled(s, SCR_WEATHER) || s.nightClock;
-        if (!g_state.otaBusy && !webWsConnected() && wxNeeded &&
+        if (!g_state.otaBusy && !webWsConnected() &&  // always needed: the night clock shows the temperature
             (fw || (!wxFreshFromPc && (!weatherDone || now - lastWeather >= weatherRetry)))) {
             bool ok = fetchWeather(s);
             lastWeather = millis();
