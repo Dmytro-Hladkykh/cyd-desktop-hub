@@ -339,8 +339,8 @@ struct ControlCenterApp {
     wake: WakeUi,
     /// Mirrors `visible` for other threads.
     shown: Arc<AtomicBool>,
-    /// A settle paint is on its way, see `settle_hidden`.
-    settling: bool,
+    /// Settle paints still on their way, see `settle_hidden`.
+    settling: u32,
     agent: Agent,
     agent_thread: Option<std::thread::JoinHandle<()>>,
     tray: Option<TrayController>,
@@ -454,7 +454,7 @@ impl ControlCenterApp {
             hwnd,
             wake,
             shown,
-            settling: false,
+            settling: 0,
             agent,
             agent_thread,
             tray,
@@ -510,16 +510,22 @@ impl ControlCenterApp {
 
     /// Puts eframe's event loop to sleep while the window is hidden. A repaint scheduled before hiding (or by
     /// egui itself) still comes due, cannot be delivered, and leaves the loop polling at 100% of a core.
-    /// One more paint after that makes it wait for events again.
+    /// A paint after that makes it wait for events again. It takes a few, because egui follows every repaint
+    /// request with a second one.
     fn settle_hidden(&mut self) {
-        if std::mem::take(&mut self.settling) {
+        const PAINTS: u32 = 3;
+        if self.settling > 0 {
+            self.settling -= 1;
             return;
         }
-        self.settling = true;
+        self.settling = PAINTS;
         let hwnd = self.hwnd;
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            wake_win32_window(hwnd, false);
+            std::thread::sleep(Duration::from_millis(1200));
+            for _ in 0..PAINTS {
+                std::thread::sleep(Duration::from_millis(300));
+                wake_win32_window(hwnd, false);
+            }
         });
     }
 
@@ -1543,7 +1549,9 @@ impl eframe::App for ControlCenterApp {
         }
 
         self.shown.store(self.visible, Ordering::Relaxed);
-        if !self.visible {
+        if self.visible {
+            self.settling = 0;
+        } else {
             self.settle_hidden();
         }
     }
