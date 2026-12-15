@@ -324,7 +324,7 @@ details.fold .fold-body{padding:2px 0 14px}
 .ico-cell.on{border-color:var(--accent);color:var(--accent)}
 .ota-bar{height:8px;background:var(--bg);border-radius:99px;overflow:hidden;border:1px solid var(--border);margin:10px 0 6px;display:none}
 .ota-bar.show{display:block}
-.ota-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .15s}
+.ota-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent-2));transition:width .15s}
 .cp-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
 @media(max-width:600px){.cp-grid{grid-template-columns:repeat(2,1fr)}}
 .cp-item{
@@ -1158,28 +1158,31 @@ function renderTickers(){
 }
 function imageToRgb565B64(file){
   return new Promise((res,rej)=>{
-    const img=new Image();
-    const url=URL.createObjectURL(file);
-    img.onload=()=>{
-      try{
-        const cv=document.createElement("canvas");cv.width=32;cv.height=32;
-        const ctx=cv.getContext("2d");
-        ctx.fillStyle="#1e1e2e";ctx.fillRect(0,0,32,32);
-        const s=Math.min(img.width,img.height);
-        ctx.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,32,32);
-        const d=ctx.getImageData(0,0,32,32).data;
-        const out=new Uint8Array(2048);
-        for(let p=0,o=0;p<d.length;p+=4,o+=2){
-          const v=((d[p]&0xF8)<<8)|((d[p+1]&0xFC)<<3)|(d[p+2]>>3);
-          out[o]=v>>8;out[o+1]=v&0xFF;
-        }
-        let bin="";for(let k=0;k<out.length;++k)bin+=String.fromCharCode(out[k]);
-        res(btoa(bin));
-      }catch(e){rej(e);}
-      finally{URL.revokeObjectURL(url);}
+    const rd=new FileReader();
+    rd.onerror=()=>rej(new Error("read"));
+    rd.onload=()=>{
+      const img=new Image();
+      img.onload=()=>{
+        try{
+          const cv=document.createElement("canvas");cv.width=32;cv.height=32;
+          const ctx=cv.getContext("2d");
+          ctx.fillStyle="#1e1e2e";ctx.fillRect(0,0,32,32);
+          const s=Math.min(img.width,img.height);
+          ctx.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,32,32);
+          const d=ctx.getImageData(0,0,32,32).data;
+          const out=new Uint8Array(2048);
+          for(let p=0,o=0;p<d.length;p+=4,o+=2){
+            const v=((d[p]&0xF8)<<8)|((d[p+1]&0xFC)<<3)|(d[p+2]>>3);
+            out[o]=v>>8;out[o+1]=v&0xFF;
+          }
+          let bin="";for(let k=0;k<out.length;++k)bin+=String.fromCharCode(out[k]);
+          res({b64:btoa(bin),url:cv.toDataURL()});
+        }catch(e){rej(e);}
+      };
+      img.onerror=()=>rej(new Error("img"));
+      img.src=rd.result;
     };
-    img.onerror=()=>{URL.revokeObjectURL(url);rej(new Error("img"));};
-    img.src=url;
+    rd.readAsDataURL(file);
   });
 }
 async function uploadMacroIcon(slot,b64){
@@ -1218,7 +1221,7 @@ function macPicker(i){
   const fill=()=>{
     body.innerHTML="";const f=macFind.trim().toLowerCase();
     MAC_GROUPS.forEach(g=>{
-      const idx=PRESET_ICONS.g.map((x,k)=>k).filter(k=>PRESET_ICONS.g[k]===g&&(!f||PRESET_ICONS.n[k].includes(f)||t("ig_"+g).toLowerCase().includes(f)));
+      const idx=PRESET_ICONS.g.map((x,k)=>k).filter(k=>PRESET_ICONS.g[k]===g&&(!f||PRESET_ICONS.n[k].toLowerCase().includes(f)||t("ig_"+g).toLowerCase().includes(f)));
       if(!idx.length)return;
       const h=document.createElement("div");h.className="ico-grp";h.textContent=t("ig_"+g);body.appendChild(h);
       const grid=document.createElement("div");grid.className="ico-grid";
@@ -1291,7 +1294,7 @@ function renderMacros(){
     const fi=document.createElement("input");fi.type="file";fi.accept="image/*";fi.style.display="none";
     fi.onchange=async()=>{
       const file=fi.files[0];if(!file)return;
-      try{const b64=await imageToRgb565B64(file);macArt[i]=URL.createObjectURL(file);await uploadMacroIcon(i,b64);}
+      try{const {b64,url}=await imageToRgb565B64(file);await uploadMacroIcon(i,b64);macArt[i]=url;renderMacros();}
       catch(e){toast(t("t_err"),"err");}
       fi.value="";
     };

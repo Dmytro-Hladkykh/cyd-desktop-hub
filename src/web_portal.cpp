@@ -1,7 +1,9 @@
 #include "web_portal.h"
 #include "crash_log.h"
 #include "storage.h"
+#include "ui.h"
 #include "web_page_gz.h"
+#include <lvgl.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <WiFiUdp.h>
@@ -484,24 +486,24 @@ private:
 // handleClient() call: after WEB_STALL_US without progress it shuts the client
 // socket down, which ends the file loop; if the call still has not returned
 // WEB_HANG_US later, it records "web_hang" and restarts the board.
-static const int64_t WEB_STALL_US = 10LL * 1000 * 1000;
-static const int64_t WEB_HANG_US = 20LL * 1000 * 1000;
+static const uint32_t WEB_STALL_MS = 10000UL;
+static const uint32_t WEB_HANG_MS = 20000UL;
 static esp_timer_handle_t s_webWdt = nullptr;
 static volatile bool s_webBusy = false;
 static volatile bool s_webShut = false;
-static volatile int64_t s_webDeadline = 0;
+static volatile uint32_t s_webDeadline = 0;
 
-static void webProgress() { s_webDeadline = esp_timer_get_time() + WEB_STALL_US; }
+static void webProgress() { s_webDeadline = millis() + WEB_STALL_MS; }
 
 static void webWdtTick(void *) {
     if (!s_webBusy) return;
-    int64_t now = esp_timer_get_time();
-    if (now < s_webDeadline) return;
+    uint32_t now = millis();
+    if ((int32_t)(now - s_webDeadline) < 0) return;
     if (!s_webShut) {
         // The loop task is stuck inside handleClient(), so the current client is
         // not changing under us.
         s_webShut = true;
-        s_webDeadline = now + WEB_HANG_US;
+        s_webDeadline = now + WEB_HANG_MS;
         int fd = server.client().fd();
         Serial.printf("[web] request stalled, closing client (fd %d)\n", fd);
         if (fd >= 0) shutdown(fd, SHUT_RDWR);
@@ -567,6 +569,7 @@ public:
 
     void raw(WebServer &, String, HTTPRaw &r) override {
         if (r.status == RAW_START) {
+            _sawRaw = true;
             _authed = tokenSlot() >= 0;
             _tooLarge = contentTooLarge(MEDIA_ART_B64_LEN);
             _total = 0;
@@ -580,15 +583,27 @@ public:
 
     bool handle(WebServer &, HTTPMethod method, String uri) override {
         if (!canHandle(method, uri)) return false;
-        if (!_authed) {
+        bool sawRaw = _sawRaw;
+        bool authed = sawRaw ? _authed : (tokenSlot() >= 0);
+        bool tooLarge = sawRaw ? _tooLarge : contentTooLarge(MEDIA_ART_B64_LEN);
+        size_t total = sawRaw ? _total : 0;
+        _sawRaw = false;
+        _authed = false;
+        _tooLarge = false;
+        _total = 0;
+        if (!authed) {
             sendErr(401, "unpaired");
             return true;
         }
-        if (_tooLarge) {
+        if (tooLarge) {
             sendErr(413, "too_large");
             return true;
         }
-        if (_total == 0) {
+        if (!sawRaw && server.clientContentLength() > 0) {
+            sendErr(400, "bad_body");
+            return true;
+        }
+        if (total == 0) {
             stateLock();
             g_state.mediaArtValid = false;
             g_state.dirtyMediaArt = true;
@@ -596,13 +611,13 @@ public:
             sendOk();
             return true;
         }
-        bool ok = _total == MEDIA_ART_B64_LEN && _dec.complete();
+        bool ok = total == MEDIA_ART_B64_LEN && _dec.complete();
         stateLock();
         g_state.mediaArtValid = ok;
         g_state.dirtyMediaArt = true;
         stateUnlock();
         if (!ok) {
-            sendErr(400, _total != MEDIA_ART_B64_LEN ? "bad_size" : "bad_b64");
+            sendErr(400, total != MEDIA_ART_B64_LEN ? "bad_size" : "bad_b64");
             return true;
         }
         sendOk();
@@ -611,6 +626,7 @@ public:
 
 private:
     B64Stream _dec;
+    bool _sawRaw = false;
     bool _authed = false;
     bool _tooLarge = false;
     size_t _total = 0;
@@ -628,6 +644,7 @@ public:
     void raw(WebServer &, String uri, HTTPRaw &r) override {
         if (r.status == RAW_START) {
             release();
+            _sawRaw = true;
             _slot = slotFromUri(uri);
             _originErr = sameOriginError(true);
             _tooLarge = contentTooLarge(MACRO_ICON_B64_LEN);
@@ -650,6 +667,14 @@ public:
 
     bool handle(WebServer &, HTTPMethod method, String uri) override {
         if (!canHandle(method, uri)) return false;
+        if (!_sawRaw) {
+            release();
+            _slot = slotFromUri(uri);
+            _originErr = sameOriginError(true);
+            _tooLarge = contentTooLarge(MACRO_ICON_B64_LEN);
+            _total = 0;
+            _oom = false;
+        }
         reply();
         release();
         return true;
@@ -672,6 +697,7 @@ private:
         if (_slot < 0) { sendErr(400, "bad_slot"); return; }
         if (_tooLarge) { sendErr(413, "too_large"); return; }
         if (_oom) { sendErr(500, "oom"); return; }  // before the empty check: _total stays 0
+        if (!_sawRaw && server.clientContentLength() > 0) { sendErr(400, "bad_body"); return; }
         if (_total == 0) {
             storageSaveMacroIcon((uint8_t)_slot, nullptr);
             stateLock();
@@ -681,7 +707,7 @@ private:
             sendOk();
             return;
         }
-        if (_total != MACRO_ICON_B64_LEN) { sendErr(400, "bad_size"); return; }
+        if (_total != MACRO_ICON_B64_LEN || !_buf) { sendErr(400, "bad_size"); return; }
         if (!_dec.complete()) { sendErr(400, "bad_b64"); return; }
         if (!storageSaveMacroIcon((uint8_t)_slot, _buf)) { sendErr(500, "flash"); return; }
         stateLock();
@@ -700,12 +726,19 @@ private:
     void release() {
         free(_buf);
         _buf = nullptr;
+        _sawRaw = false;
+        _originErr = nullptr;
+        _slot = -1;
+        _tooLarge = false;
+        _oom = false;
+        _total = 0;
     }
 
     B64Stream _dec;
     uint8_t *_buf = nullptr;
     const char *_originErr = nullptr;
     int _slot = -1;
+    bool _sawRaw = false;
     bool _tooLarge = false;
     bool _oom = false;
     size_t _total = 0;
@@ -724,6 +757,7 @@ public:
 
     void raw(WebServer &, String, HTTPRaw &r) override {
         if (r.status != RAW_START) return;
+        _sawRaw = true;
         s_jsonLen = 0;
         s_jsonShort = false;
         if (!contentTooLarge(_maxLen)) {
@@ -740,7 +774,16 @@ public:
 
     bool handle(WebServer &, HTTPMethod method, String uri) override {
         if (!canHandle(method, uri)) return false;
+        if (!_sawRaw) {
+            s_jsonLen = 0;
+            s_jsonShort = server.clientContentLength() > 0;
+            s_jsonBody[0] = '\0';
+        }
         _fn();
+        s_jsonLen = 0;
+        s_jsonShort = false;
+        s_jsonBody[0] = '\0';
+        _sawRaw = false;
         return true;
     }
 
@@ -748,6 +791,7 @@ private:
     const char *_uri;
     size_t _maxLen;
     void (*_fn)();
+    bool _sawRaw = false;
 };
 
 static void handleIndex() {
@@ -1062,7 +1106,6 @@ static void handleSettings() {
             }
         }
         if (doc["rotation"].is<int>()) s.rotation = (uint8_t)constrain(doc["rotation"].as<int>(), 0, ROTATION_COUNT - 1);
-        else if (doc["flip180"].is<bool>()) s.rotation = doc["flip180"].as<bool>() ? 2 : 0;
         if (doc["night_clock"].is<bool>()) s.nightClock = doc["night_clock"];
         if (locChanged) g_state.forceWeather = true;
         if (valChanged) {
@@ -1125,7 +1168,6 @@ static void handlePairStart() {
     char code[PAIR_CODE_LEN + 1];
     snprintf(code, sizeof(code), "%04u", (unsigned)(esp_random() % 10000));
     strlcpy(g_state.pairCode, code, sizeof(g_state.pairCode));
-    g_state.pairIssuedAt = now;
     g_state.pairUntil = now + PAIR_CODE_TTL_MS;
     if (g_state.pairUntil == 0) g_state.pairUntil = 1;
     g_state.pairCooldownUntil = now + PAIR_COOLDOWN_MS;
@@ -1230,8 +1272,15 @@ static void handleUnpair() {
         return;
     }
     JsonDocument req;
-    deserializeJson(req, (const char *)s_jsonBody, s_jsonLen);
+    if (deserializeJson(req, (const char *)s_jsonBody, s_jsonLen)) {
+        sendErr(400);
+        return;
+    }
     int slot = req["slot"] | -1;
+    if (slot >= MAX_PAIRED) {
+        sendErr(400, "bad_slot");
+        return;
+    }
     stateLock();
     for (int i = 0; i < MAX_PAIRED; ++i)
         if (slot < 0 || slot == i) memset(&g_state.settings.paired[i], 0, sizeof(PairedPc));
@@ -1311,26 +1360,31 @@ static bool s_otaAuthOk = false;
 static bool s_otaOk = false;
 static bool s_otaStarted = false;
 static size_t s_otaWritten = 0;
+static uint8_t s_otaUiPct = 255;
 static char s_otaErr[32] = "";
+
+static void pumpOtaUi(bool active, uint8_t pct) {
+    if (!active || s_otaUiPct == 255 || pct >= s_otaUiPct + 5 || pct == 100) {
+        s_otaUiPct = active ? pct : 255;
+        uiSetOtaProgress(active, pct);
+        lv_timer_handler();
+    }
+}
 
 static void handleOtaUpload() {
     HTTPUpload &up = server.upload();
     webProgress();  // every 1436-byte chunk, so a slow but moving upload is never cut
     if (up.status == UPLOAD_FILE_START) {
-        s_otaAuthOk = validHostHeader() && server.header("X-CYD-UI") == "1";
-        String origin = server.header("Origin");
-        if (s_otaAuthOk && origin.length() > 0) {
-            String normHost;
-            s_otaAuthOk = normalizedHost(normHost) &&
-                          (origin.equalsIgnoreCase("http://" + normHost) ||
-                           origin.equalsIgnoreCase("http://" + server.hostHeader()));
-        }
+        if (s_otaStarted) Update.abort();
+        const char *originErr = sameOriginError(true);
+        s_otaAuthOk = (originErr == nullptr);
         s_otaOk = false;
         s_otaStarted = false;
         s_otaWritten = 0;
+        s_otaUiPct = 255;
         s_otaErr[0] = '\0';
         if (!s_otaAuthOk) {
-            strlcpy(s_otaErr, "csrf", sizeof(s_otaErr));
+            strlcpy(s_otaErr, originErr, sizeof(s_otaErr));
             return;
         }
         if (!up.filename.endsWith(".bin")) {
@@ -1339,31 +1393,38 @@ static void handleOtaUpload() {
         }
         g_state.otaBusy = true;
         g_state.otaPct = 0;
+        pumpOtaUi(true, 0);
     } else if (up.status == UPLOAD_FILE_WRITE) {
         if (!s_otaAuthOk || s_otaErr[0]) return;
         if (!s_otaStarted) {
             if (up.currentSize < 1 || up.buf[0] != 0xE9) {
                 strlcpy(s_otaErr, "bad_magic", sizeof(s_otaErr));
                 g_state.otaBusy = false;
+                pumpOtaUi(false, 0);
                 return;
             }
             if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
                 strlcpy(s_otaErr, "ota_begin", sizeof(s_otaErr));
                 g_state.otaBusy = false;
+                pumpOtaUi(false, 0);
                 return;
             }
             s_otaStarted = true;
         }
         if (s_otaWritten + up.currentSize > OTA_MAX_SIZE) {
             Update.abort();
+            s_otaStarted = false;
             strlcpy(s_otaErr, "too_large", sizeof(s_otaErr));
             g_state.otaBusy = false;
+            pumpOtaUi(false, 0);
             return;
         }
         if (Update.write(up.buf, up.currentSize) != up.currentSize) {
             Update.abort();
+            s_otaStarted = false;
             strlcpy(s_otaErr, "ota_write", sizeof(s_otaErr));
             g_state.otaBusy = false;
+            pumpOtaUi(false, 0);
             return;
         }
         s_otaWritten += up.currentSize;
@@ -1371,15 +1432,20 @@ static void handleOtaUpload() {
         if (total > 0) {
             int pct = (int)((uint64_t)s_otaWritten * 100ULL / (uint64_t)total);
             g_state.otaPct = (uint8_t)constrain(pct, 0, 99);
+            pumpOtaUi(true, g_state.otaPct);
         }
     } else if (up.status == UPLOAD_FILE_END) {
         if (s_otaStarted && !s_otaErr[0]) {
             if (Update.end(true)) {
                 s_otaOk = true;
+                s_otaStarted = false;
                 g_state.otaPct = 100;
+                pumpOtaUi(true, 100);
             } else {
+                s_otaStarted = false;
                 strlcpy(s_otaErr, "ota_end", sizeof(s_otaErr));
                 g_state.otaBusy = false;
+                pumpOtaUi(false, 0);
             }
         }
     } else if (up.status == UPLOAD_FILE_ABORTED) {
@@ -1387,17 +1453,30 @@ static void handleOtaUpload() {
         s_otaStarted = false;
         s_otaOk = false;
         g_state.otaBusy = false;
+        pumpOtaUi(false, 0);
     }
 }
 
 static void handleOtaDone() {
-    if (!s_otaAuthOk) {
-        sendErr(403, s_otaErr[0] ? s_otaErr : "csrf");
+    bool authOk = s_otaAuthOk;
+    bool ok = s_otaOk;
+    char err[32];
+    strlcpy(err, s_otaErr, sizeof(err));
+    s_otaAuthOk = false;
+    s_otaOk = false;
+    s_otaStarted = false;
+    s_otaWritten = 0;
+    s_otaUiPct = 255;
+    s_otaErr[0] = '\0';
+
+    if (!authOk) {
+        sendErr(403, err[0] ? err : "csrf");
         return;
     }
-    if (!s_otaOk) {
+    if (!ok) {
         g_state.otaBusy = false;
-        sendErr(400, s_otaErr[0] ? s_otaErr : "ota_failed");
+        pumpOtaUi(false, 0);
+        sendErr(400, err[0] ? err : "ota_failed");
         return;
     }
     sendOk();
