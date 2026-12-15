@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -330,7 +331,16 @@ fn enable_windows_dark_titlebar(_hwnd: isize) {
     }
 }
 
+/// Wakes the UI from any thread; `true` also brings the window to front.
+type WakeUi = Arc<dyn Fn(bool) + Send + Sync>;
+
 struct ControlCenterApp {
+    hwnd: isize,
+    wake: WakeUi,
+    /// Mirrors `visible` for other threads.
+    shown: Arc<AtomicBool>,
+    /// A settle paint is on its way, see `settle_hidden`.
+    settling: bool,
     agent: Agent,
     agent_thread: Option<std::thread::JoinHandle<()>>,
     tray: Option<TrayController>,
@@ -398,13 +408,20 @@ impl ControlCenterApp {
 
         let tray_actions = Arc::new(Mutex::new(VecDeque::new()));
         let ctx_wake = cc.egui_ctx.clone();
-        let wake_ui: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |show_win| {
+        let shown = Arc::new(AtomicBool::new(start_visible));
+        let shown_wake = shown.clone();
+        let wake_ui: WakeUi = Arc::new(move |show_win| {
             if show_win {
+                shown_wake.store(true, Ordering::Relaxed);
                 ctx_wake.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx_wake.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx_wake.send_viewport_cmd(ViewportCommand::Focus);
             }
-            ctx_wake.request_repaint();
+            // A hidden window never gets the redraw eframe asks for, and eframe then busy-loops waiting for it.
+            // The WM_PAINT posted below is enough to run a frame.
+            if shown_wake.load(Ordering::Relaxed) {
+                ctx_wake.request_repaint();
+            }
             wake_win32_window(hwnd, show_win);
         });
 
@@ -419,6 +436,7 @@ impl ControlCenterApp {
             wake_s(true);
         });
 
+        let wake = wake_ui.clone();
         let tray = match TrayController::new(agent.clone(), autostart_on, tray_actions.clone(), wake_ui) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -433,6 +451,10 @@ impl ControlCenterApp {
         let (macro_icons, screen_icons) = load_icons(&cc.egui_ctx);
 
         let mut app = Self {
+            hwnd,
+            wake,
+            shown,
+            settling: false,
             agent,
             agent_thread,
             tray,
@@ -481,9 +503,24 @@ impl ControlCenterApp {
             last_preview: None,
         };
         if mode == ViewMode::Pairing {
-            app.start_scan(&cc.egui_ctx);
+            app.start_scan();
         }
         app
+    }
+
+    /// Puts eframe's event loop to sleep while the window is hidden. A repaint scheduled before hiding (or by
+    /// egui itself) still comes due, cannot be delivered, and leaves the loop polling at 100% of a core.
+    /// One more paint after that makes it wait for events again.
+    fn settle_hidden(&mut self) {
+        if std::mem::take(&mut self.settling) {
+            return;
+        }
+        self.settling = true;
+        let hwnd = self.hwnd;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            wake_win32_window(hwnd, false);
+        });
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -494,7 +531,7 @@ impl ControlCenterApp {
         self.save_toast = Some((msg.into(), true, Instant::now() + Duration::from_secs(4)));
     }
 
-    fn start_scan(&mut self, ctx: &egui::Context) {
+    fn start_scan(&mut self) {
         if self.scanning {
             return;
         }
@@ -503,15 +540,15 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.scan_rx = Some(rx);
-        let ctx_c = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let found = discover_boards();
             let _ = tx.send(found);
-            ctx_c.request_repaint();
+            wake(false);
         });
     }
 
-    fn start_show_code(&mut self, ctx: &egui::Context) {
+    fn start_show_code(&mut self) {
         if self.pair_busy {
             return;
         }
@@ -526,17 +563,17 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
-        let ctx_c = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host)
                 .and_then(|b| b.pair_start().map(|_| ()))
                 .map_err(|_| tr_fmt("d_unreach", &[("{ip}", &host)]));
             let _ = tx.send(PairOpMsg::CodeShown(res));
-            ctx_c.request_repaint();
+            wake(false);
         });
     }
 
-    fn start_pair(&mut self, ctx: &egui::Context) {
+    fn start_pair(&mut self) {
         if self.pair_busy {
             return;
         }
@@ -557,7 +594,7 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
-        let ctx_c = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host)
                 .and_then(|b| b.pair(&pin, &pc_hostname()))
@@ -572,7 +609,7 @@ impl ControlCenterApp {
                     _ => tr_fmt("d_unreach", &[("{ip}", &host)]),
                 });
             let _ = tx.send(PairOpMsg::Paired(res));
-            ctx_c.request_repaint();
+            wake(false);
         });
     }
 
@@ -649,7 +686,7 @@ impl ControlCenterApp {
                     self.visible = true;
                     self.mode = ViewMode::Pairing;
                     self.pair_ip = self.agent.snapshot().ip;
-                    self.start_scan(ctx);
+                    self.start_scan();
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
@@ -688,7 +725,7 @@ impl ControlCenterApp {
         }
     }
 
-    fn start_geocode(&mut self, ctx: &egui::Context, then_save: bool) {
+    fn start_geocode(&mut self, then_save: bool) {
         let city = self.draft.city.trim().to_string();
         if self.geo_rx.is_some() {
             return;
@@ -704,10 +741,10 @@ impl ControlCenterApp {
         let lang = if current_lang() == Lang::Uk { "uk" } else { "en" };
         let (tx, rx) = mpsc::channel();
         self.geo_rx = Some(rx);
-        let ctx_c = ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let _ = tx.send(FeedClient::new().geocode(&city, lang));
-            ctx_c.request_repaint();
+            wake(false);
         });
     }
 
@@ -742,9 +779,9 @@ impl ControlCenterApp {
     }
 
     /// Single save path for every board tab: an edited city is geocoded first so name and coordinates never diverge.
-    fn save_board(&mut self, ctx: &egui::Context) {
+    fn save_board(&mut self) {
         if self.city_dirty {
-            self.start_geocode(ctx, true);
+            self.start_geocode(true);
             if self.geo_err {
                 self.tab = Tab::Display;
             }
@@ -774,7 +811,7 @@ impl ControlCenterApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if primary_btn(ui, tr("save_btn")).clicked() {
-                        self.save_board(ui.ctx());
+                        self.save_board();
                     }
                     if confirm_btn(ui, "discard", tr("save_discard")) {
                         self.discard_draft(snap);
@@ -886,7 +923,7 @@ impl ControlCenterApp {
                 if btn(ui, tr("btn_switch")).clicked() {
                     self.pair_ip = snap.ip.clone();
                     self.mode = ViewMode::Pairing;
-                    self.start_scan(ctx);
+                    self.start_scan();
                 }
                 if !snap.ip.is_empty() && btn(ui, tr("btn_web")).clicked() {
                     open_board_panel(&snap.ip);
@@ -958,7 +995,7 @@ impl ControlCenterApp {
                 if primary_btn(ui, tr("btn_pair")).clicked() {
                     self.pair_ip = snap.ip.clone();
                     self.mode = ViewMode::Pairing;
-                    self.start_scan(ui.ctx());
+                    self.start_scan();
                 }
             });
         });
@@ -990,7 +1027,7 @@ impl ControlCenterApp {
                 }
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if find || (enter && !busy) {
-                    self.start_geocode(ui.ctx(), false);
+                    self.start_geocode(false);
                 }
             });
         });
@@ -1218,11 +1255,6 @@ impl ControlCenterApp {
                 ui.add(field(&mut self.henrik_key_input, 232.0).password(true).hint_text(RichText::new(hint).color(MUTED)));
             });
             row(ui, "", None, |ui| {
-                let link = egui::Link::new(RichText::new(tr("key_how")).color(ACCENT));
-                if ui.add(link).clicked() {
-                    self.key_guide = true;
-                }
-                ui.add_space(8.0);
                 if primary_btn(ui, tr("val_save")).clicked() {
                     let key = self.henrik_key_input.trim().to_string();
                     self.agent.save_riot_config(
@@ -1237,6 +1269,11 @@ impl ControlCenterApp {
                 if !cfg.henrik_key.is_empty() && confirm_btn(ui, "key_clear", tr("val_key_clear")) {
                     self.agent.clear_riot_key();
                     self.toast(tr("val_key_cleared"));
+                }
+                ui.add_space(8.0);
+                let link = egui::Link::new(RichText::new(tr("key_how")).color(ACCENT));
+                if ui.add(link).clicked() {
+                    self.key_guide = true;
                 }
             });
         });
@@ -1340,7 +1377,7 @@ impl ControlCenterApp {
         egui::Image::new((tex.id(), Vec2::splat(ICON))).tint(fg).paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON)));
     }
 
-    fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, snap: &AgentSnapshot) {
+    fn render_pairing(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
         ui.horizontal(|ui| {
             self.render_brand(ui, snap);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1368,7 +1405,7 @@ impl ControlCenterApp {
                 if self.scanning {
                     ui.spinner();
                 } else if btn(ui, tr("d_search")).clicked() {
-                    self.start_scan(ctx);
+                    self.start_scan();
                 }
                 ui.add(field(&mut self.pair_ip, 130.0).hint_text(RichText::new("192.168.1.50").color(MUTED)));
             });
@@ -1379,7 +1416,7 @@ impl ControlCenterApp {
                 ui.add(field(&mut self.pair_pin, 60.0).hint_text(RichText::new("0000").color(MUTED)).char_limit(PIN_LENGTH).font(egui::TextStyle::Monospace));
                 ui.add_enabled_ui(!self.pair_busy, |ui| {
                     if btn(ui, tr("d_show")).clicked() {
-                        self.start_show_code(ctx);
+                        self.start_show_code();
                     }
                 });
             });
@@ -1393,7 +1430,7 @@ impl ControlCenterApp {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_enabled_ui(!self.pair_busy, |ui| {
                 if primary_btn(ui, tr("d_connect")).clicked() {
-                    self.start_pair(ctx);
+                    self.start_pair();
                 }
             });
             if self.pair_busy {
@@ -1471,7 +1508,7 @@ impl eframe::App for ControlCenterApp {
                 let side = ((ui.available_width() - max_w) / 2.0).max(24.0);
                 let col = ui.available_rect_before_wrap().shrink2(Vec2::new(side, 20.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| match (self.mode, self.tab) {
-                    (ViewMode::Pairing, _) => self.render_pairing(ui, ctx, &snap),
+                    (ViewMode::Pairing, _) => self.render_pairing(ui, &snap),
                     (_, Tab::Overview) => self.render_overview(ui, &snap, ctx),
                     (_, Tab::Display) => self.render_display(ui, &snap),
                     (_, Tab::Macros) => self.render_macros(ui, &snap),
@@ -1503,6 +1540,11 @@ impl eframe::App for ControlCenterApp {
             if let Some(path) = dlg.pick_file() {
                 self.upload_icon(ctx, i, &path);
             }
+        }
+
+        self.shown.store(self.visible, Ordering::Relaxed);
+        if !self.visible {
+            self.settle_hidden();
         }
     }
 
