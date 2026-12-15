@@ -194,11 +194,9 @@ impl MediaWatcher {
             GlobalSystemMediaTransportControlsSessionPlaybackStatus as PbStatus,
         };
         use windows::Storage::Streams::DataReader;
-        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let should_uninit = hr.0 == 0 || hr.0 == 1;
-
+        // ComGuard declared BEFORE `mgr` so WinRT objects release before CoUninitialize().
+        let _com = crate::utils::ComGuard::init_mta();
         let mut mgr: Option<SmtcMgr> = None;
 
         while !self.stop.load(Ordering::Relaxed) {
@@ -321,6 +319,7 @@ impl MediaWatcher {
                         }
                     }
                     Err(_) => {
+                        mgr = None; // recover automatically if explorer/SMTC restarts
                         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         g.snap = None;
                         g.art_key = None;
@@ -334,10 +333,6 @@ impl MediaWatcher {
             if self.wait_or_wake(delay) && !self.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(250));
             }
-        }
-
-        if should_uninit {
-            unsafe { CoUninitialize() };
         }
     }
 }

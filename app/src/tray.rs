@@ -1,24 +1,23 @@
-//! System tray icon & menu (`tray-icon`). Updates HICON only when status changes.
+//! System tray icon & menu (`tray-icon`).
+//! Non-GUI actions execute directly on the menu thread so they never stall when the window is hidden.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::agent::Agent;
 use crate::autostart;
-use crate::config::APP_NAME;
-use crate::i18n::tr;
+use crate::config::{log_path, APP_NAME};
+use crate::i18n::{current_lang, tr, Lang};
 use crate::icon::render_rgba;
-use crate::utils::format_status;
+use crate::utils::{format_status, open_board_panel, open_folder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ShowDashboard,
     ShowPair,
-    OpenWebPanel,
-    ToggleAutostart,
-    OpenLogs,
     Quit,
 }
 
@@ -26,6 +25,8 @@ pub struct TrayController {
     tray: TrayIcon,
     last_status: String,
     last_ip: String,
+    last_lang: Lang,
+    last_auto: bool,
     item_status: MenuItem,
     item_open: MenuItem,
     item_panel: MenuItem,
@@ -37,16 +38,16 @@ pub struct TrayController {
 
 impl TrayController {
     pub fn new(
-        initial_status: &str,
-        initial_ip: &str,
+        agent: Agent,
         autostart_on: bool,
         actions: Arc<Mutex<VecDeque<TrayAction>>>,
         wake_ui: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Result<Self, String> {
+        let snap = agent.snapshot();
         let menu = Menu::new();
-        let item_status = MenuItem::new(format_status(initial_status, initial_ip), false, None);
+        let item_status = MenuItem::new(format_status(&snap.status, &snap.ip), false, None);
         let item_open = MenuItem::new(tr("m_dashboard"), true, None);
-        let item_panel = MenuItem::new(tr("m_open"), !initial_ip.is_empty(), None);
+        let item_panel = MenuItem::new(tr("m_open"), !snap.ip.is_empty(), None);
         let item_pair = MenuItem::new(tr("m_pair"), true, None);
         let item_autostart = CheckMenuItem::new(tr("m_autostart"), cfg!(windows), autostart_on, None);
         let item_logs = MenuItem::new(tr("m_logs"), true, None);
@@ -62,9 +63,9 @@ impl TrayController {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_quit);
 
-        let rgba = render_rgba(32, Some(initial_status));
+        let rgba = render_rgba(32, Some(&snap.status));
         let icon = Icon::from_rgba(rgba, 32, 32).map_err(|e| e.to_string())?;
-        let tooltip = format!("{APP_NAME} - {}", format_status(initial_status, initial_ip));
+        let tooltip = format!("{APP_NAME} - {}", format_status(&snap.status, &snap.ip));
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -73,7 +74,6 @@ impl TrayController {
             .build()
             .map_err(|e| e.to_string())?;
 
-        // Background listeners for menu & icon click events -> wake UI immediately even when hidden
         let id_open: MenuId = item_open.id().clone();
         let id_panel: MenuId = item_panel.id().clone();
         let id_pair: MenuId = item_pair.id().clone();
@@ -83,32 +83,35 @@ impl TrayController {
 
         let act_m = actions.clone();
         let wake_m = wake_ui.clone();
+        let agent_m = agent.clone();
         std::thread::Builder::new()
             .name("tray-menu".into())
             .spawn(move || {
                 let rx = MenuEvent::receiver();
                 while let Ok(ev) = rx.recv() {
-                    let action = if ev.id == id_open {
-                        Some((TrayAction::ShowDashboard, true))
-                    } else if ev.id == id_panel {
-                        Some((TrayAction::OpenWebPanel, false))
+                    if ev.id == id_open {
+                        act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowDashboard);
+                        wake_m(true);
                     } else if ev.id == id_pair {
-                        Some((TrayAction::ShowPair, true))
-                    } else if ev.id == id_auto {
-                        Some((TrayAction::ToggleAutostart, false))
-                    } else if ev.id == id_logs {
-                        Some((TrayAction::OpenLogs, false))
-                    } else if ev.id == id_quit {
-                        Some((TrayAction::Quit, false))
-                    } else {
-                        None
-                    };
-                    if let Some((a, show_win)) = action {
-                        act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(a);
-                        wake_m(show_win);
-                        if a == TrayAction::Quit {
-                            break;
+                        act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowPair);
+                        wake_m(true);
+                    } else if ev.id == id_panel {
+                        let ip = agent_m.snapshot().ip;
+                        if !ip.is_empty() {
+                            open_board_panel(&ip);
                         }
+                    } else if ev.id == id_auto {
+                        let cur = if cfg!(windows) { autostart::is_enabled() } else { agent_m.cfg.snapshot().autostart };
+                        agent_m.set_autostart(!cur);
+                    } else if ev.id == id_logs {
+                        if let Some(p) = log_path().parent() {
+                            open_folder(p);
+                        }
+                    } else if ev.id == id_quit {
+                        agent_m.stop();
+                        act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::Quit);
+                        wake_m(true);
+                        break;
                     }
                 }
             })
@@ -119,16 +122,14 @@ impl TrayController {
             .spawn(move || {
                 let rx = TrayIconEvent::receiver();
                 while let Ok(ev) = rx.recv() {
-                    let clicked = matches!(
+                    if matches!(
                         ev,
-                        TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }
-                            | TrayIconEvent::Click {
-                                button: MouseButton::Left,
-                                button_state: tray_icon::MouseButtonState::Up,
-                                ..
-                            }
-                    );
-                    if clicked {
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
                         actions.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowDashboard);
                         wake_ui(true);
                     }
@@ -138,8 +139,10 @@ impl TrayController {
 
         Ok(Self {
             tray,
-            last_status: initial_status.to_string(),
-            last_ip: initial_ip.to_string(),
+            last_status: snap.status,
+            last_ip: snap.ip,
+            last_lang: current_lang(),
+            last_auto: autostart_on,
             item_status,
             item_open,
             item_panel,
@@ -151,6 +154,7 @@ impl TrayController {
     }
 
     pub fn sync(&mut self, status: &str, ip: &str, autostart_on: bool) {
+        let lang = current_lang();
         if status != self.last_status {
             let rgba = render_rgba(32, Some(status));
             if let Ok(icon) = Icon::from_rgba(rgba, 32, 32) {
@@ -159,19 +163,24 @@ impl TrayController {
             self.last_status = status.to_string();
         }
         let st_text = format_status(status, ip);
-        if ip != self.last_ip || self.item_status.text() != st_text {
+        if ip != self.last_ip || lang != self.last_lang || self.item_status.text() != st_text {
             self.item_status.set_text(&st_text);
             let _ = self.tray.set_tooltip(Some(format!("{APP_NAME} - {st_text}")));
             self.item_panel.set_enabled(!ip.is_empty());
             self.last_ip = ip.to_string();
         }
-        self.item_open.set_text(tr("m_dashboard"));
-        self.item_panel.set_text(tr("m_open"));
-        self.item_pair.set_text(tr("m_pair"));
-        self.item_autostart.set_text(tr("m_autostart"));
-        self.item_autostart.set_checked(autostart_on);
-        self.item_logs.set_text(tr("m_logs"));
-        self.item_quit.set_text(tr("m_quit"));
-        let _ = autostart::is_enabled; // keep import used across cfg
+        if lang != self.last_lang {
+            self.item_open.set_text(tr("m_dashboard"));
+            self.item_panel.set_text(tr("m_open"));
+            self.item_pair.set_text(tr("m_pair"));
+            self.item_autostart.set_text(tr("m_autostart"));
+            self.item_logs.set_text(tr("m_logs"));
+            self.item_quit.set_text(tr("m_quit"));
+            self.last_lang = lang;
+        }
+        if autostart_on != self.last_auto {
+            self.item_autostart.set_checked(autostart_on);
+            self.last_auto = autostart_on;
+        }
     }
 }

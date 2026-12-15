@@ -65,6 +65,18 @@ pub struct ConfigData {
     pub discord_refresh: String,
     #[serde(default)]
     pub discord_expires: i64,
+    #[serde(default = "default_region")]
+    pub riot_region: String,
+    #[serde(default)]
+    pub riot_name: String,
+    #[serde(default)]
+    pub riot_tag: String,
+    #[serde(default)]
+    pub henrik_key: String,
+}
+
+fn default_region() -> String {
+    "eu".to_string()
 }
 
 fn default_true() -> bool {
@@ -85,6 +97,10 @@ impl Default for ConfigData {
             discord_token: String::new(),
             discord_refresh: String::new(),
             discord_expires: 0,
+            riot_region: "eu".to_string(),
+            riot_name: String::new(),
+            riot_tag: String::new(),
+            henrik_key: String::new(),
         }
     }
 }
@@ -96,6 +112,10 @@ impl ConfigData {
 
     pub fn discord_configured(&self) -> bool {
         !self.discord_id.is_empty() && !self.discord_secret.is_empty()
+    }
+
+    pub fn valorant_configured(&self) -> bool {
+        !self.riot_name.trim().is_empty() && !self.riot_tag.trim().is_empty() && !self.henrik_key.trim().is_empty()
     }
 
     /// Tolerant load: tolerates corrupted/null field values without crashing (e.g. `discord_expires: null`).
@@ -137,6 +157,20 @@ impl ConfigData {
         if let Some(n) = map.get("discord_expires").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))) {
             cfg.discord_expires = n;
         }
+        if let Some(s) = map.get("riot_region").and_then(|v| v.as_str()) {
+            if ["eu", "na", "ap", "kr", "latam", "br"].contains(&s) {
+                cfg.riot_region = s.to_string();
+            }
+        }
+        if let Some(s) = map.get("riot_name").and_then(|v| v.as_str()) {
+            cfg.riot_name = s.to_string();
+        }
+        if let Some(s) = map.get("riot_tag").and_then(|v| v.as_str()) {
+            cfg.riot_tag = s.to_string();
+        }
+        if let Some(s) = map.get("henrik_key").and_then(|v| v.as_str()) {
+            cfg.henrik_key = s.to_string();
+        }
         cfg
     }
 }
@@ -167,13 +201,11 @@ impl SharedConfig {
     }
 
     pub fn update_and_save<F: FnOnce(&mut ConfigData)>(&self, f: F) {
-        let snapshot = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            f(&mut g);
-            g.ip = normalize_host(&g.ip);
-            g.clone()
-        };
-        if let Err(e) = save_atomic(&self.path, &snapshot) {
+        // Hold mutex across atomic write so concurrent callers never reorder disk writes.
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g);
+        g.ip = normalize_host(&g.ip);
+        if let Err(e) = save_atomic(&self.path, &*g) {
             log::warn!("config save failed: {e}");
         }
     }

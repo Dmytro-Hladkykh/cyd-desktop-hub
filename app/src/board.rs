@@ -1,25 +1,20 @@
-//! ESP32 board HTTP client, LAN UDP discovery (`CYDHUB?`), and UDP button wake listener (`CYDHUB+`/`CYDHUB!`).
+//! ESP32 board discovery (`CYDHUB?` UDP + mDNS) and HTTP pairing client.
+//! All live telemetry, commands, settings, and binary art/icons travel over `ws.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::utils::{is_lan_ipv4, normalize_host, MAX_PC_NAME_LEN, USER_AGENT};
 
 pub const DISCOVERY_PORT: u16 = 47321;
 const DISCOVERY_PROBE: &[u8] = b"CYDHUB?";
-const WAKE_SUBSCRIBE: &[u8] = b"CYDHUB+";
-const WAKE_MSG: &[u8] = b"CYDHUB!";
 const MDNS_NAME: &str = "cyd-desktop-hub.local";
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredBoard {
-    pub id: String,
     pub name: String,
     pub ip: String,
     pub fw: String,
@@ -60,14 +55,9 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         let _ = sock.set_broadcast(true);
         let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+        let _ = sock.send_to(DISCOVERY_PROBE, SocketAddr::from(([255, 255, 255, 255], DISCOVERY_PORT)));
 
-        let mut targets: HashSet<SocketAddr> = HashSet::new();
-        targets.insert(SocketAddr::from(([255, 255, 255, 255], DISCOVERY_PORT)));
-        for target in targets {
-            let _ = sock.send_to(DISCOVERY_PROBE, target);
-        }
-
-        let end = Instant::now() + Duration::from_millis(1500);
+        let end = Instant::now() + Duration::from_millis(1200);
         let mut buf = [0u8; 1024];
         while Instant::now() < end {
             match sock.recv_from(&mut buf) {
@@ -83,7 +73,6 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
                         found.insert(
                             key,
                             DiscoveredBoard {
-                                id,
                                 name: info.get("name").and_then(|v| v.as_str()).unwrap_or("cyd-desktop-hub").to_string(),
                                 ip: src_ip,
                                 fw: info.get("fw").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -91,8 +80,15 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
                         );
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                    continue
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    continue;
                 }
                 Err(_) => break,
             }
@@ -108,7 +104,7 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
                     .timeout(Duration::from_secs(2))
                     .user_agent(USER_AGENT)
                     .build();
-                if let Ok(r) = agent.get(&format!("http://{ip}/api/state")).call() {
+                if let Ok(r) = agent.get(&format!("http://{ip}/api/state")).set("Connection", "close").call() {
                     if let Ok(val) = r.into_json::<Value>() {
                         let st = val.get("status");
                         let id = st.and_then(|s| s.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -117,7 +113,6 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
                         found.insert(
                             key,
                             DiscoveredBoard {
-                                id,
                                 name: "cyd-desktop-hub".into(),
                                 ip,
                                 fw,
@@ -202,95 +197,4 @@ impl BoardClient {
             }
         }
     }
-
-    pub fn agent_config(&self) -> Result<Value, BoardError> {
-        let mut req = self.http.get(&self.url("/api/agent-config")).set("Connection", "close");
-        if !self.token.is_empty() {
-            req = req.set("X-CYD-Token", &self.token);
-        }
-        Self::handle_resp(req.call())
-    }
-
-    pub fn post_pc(&self, payload: &Value) -> Result<Value, BoardError> {
-        let mut req = self
-            .http
-            .post(&self.url("/api/pc"))
-            .timeout(Duration::from_secs(3))
-            .set("Connection", "close")
-            .set("Content-Type", "application/json");
-        if !self.token.is_empty() {
-            req = req.set("X-CYD-Token", &self.token);
-        }
-        Self::handle_resp(req.send_string(&payload.to_string()))
-    }
-
-    pub fn post_media_art(&self, rgb565: &[u8]) -> Result<Value, BoardError> {
-        let body = if rgb565.is_empty() {
-            String::new()
-        } else {
-            base64::engine::general_purpose::STANDARD.encode(rgb565)
-        };
-        let mut req = self
-            .http
-            .post(&self.url("/api/media-art"))
-            .timeout(Duration::from_secs(4))
-            .set("Connection", "close")
-            .set("Content-Type", "text/plain");
-        if !self.token.is_empty() {
-            req = req.set("X-CYD-Token", &self.token);
-        }
-        Self::handle_resp(req.send_string(&body))
-    }
-}
-
-/// Subscribes to UDP button wake datagrams (`CYDHUB+` -> `CYDHUB!`).
-/// Fixes review issues: resolves `.local` hostnames to IPv4 and never calls recv_from when unpaired.
-pub fn spawn_wake_listener<F, W>(
-    get_host: F,
-    on_wake: W,
-    stop: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<()>
-where
-    F: Fn() -> Option<String> + Send + 'static,
-    W: Fn() + Send + 'static,
-{
-    std::thread::Builder::new()
-        .name("wake".into())
-        .spawn(move || {
-            let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
-            let _ = sock.set_read_timeout(Some(Duration::from_secs(1)));
-
-            let mut last_host = String::new();
-            let mut resolved_ip: Option<Ipv4Addr> = None;
-            let mut last_sent = Instant::now() - Duration::from_secs(30);
-            let mut buf = [0u8; 64];
-
-            while !stop.load(Ordering::Relaxed) {
-                let Some(host) = get_host() else {
-                    last_host.clear();
-                    resolved_ip = None;
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                };
-                if host != last_host || resolved_ip.is_none() {
-                    resolved_ip = resolve_ipv4(&host);
-                    last_host = host;
-                    last_sent = Instant::now() - Duration::from_secs(30);
-                }
-                let Some(ip4) = resolved_ip else {
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                };
-                if last_sent.elapsed() >= Duration::from_secs(10) {
-                    let _ = sock.send_to(WAKE_SUBSCRIBE, SocketAddr::from((ip4, DISCOVERY_PORT)));
-                    last_sent = Instant::now();
-                }
-                if let Ok((n, addr)) = sock.recv_from(&mut buf) {
-                    if &buf[..n] == WAKE_MSG && addr.ip() == IpAddr::V4(ip4) {
-                        on_wake();
-                    }
-                }
-            }
-        })
-        .expect("spawn wake thread")
 }

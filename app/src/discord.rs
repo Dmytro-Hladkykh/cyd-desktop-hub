@@ -332,6 +332,12 @@ impl DiscordLink {
                 self.wait_reset(Duration::from_secs(RECONNECT_SEC));
                 continue;
             }
+            let has_auth_req = self.state.lock().unwrap_or_else(|e| e.into_inner()).auth_requested;
+            if c.discord_token.is_empty() && c.discord_refresh.is_empty() && !has_auth_req {
+                self.set_status("need_auth", "");
+                self.wait_reset(Duration::from_secs(RECONNECT_SEC));
+                continue;
+            }
             match self.run_session(&http) {
                 Ok(()) => {}
                 Err(e) => {
@@ -562,7 +568,10 @@ impl DiscordLink {
                     self.dispatch(&data);
                 }
             } else {
-                std::thread::sleep(Duration::from_millis(50));
+                let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if g.cmds.is_empty() && !g.reset && !self.stop.load(Ordering::Relaxed) {
+                    let _ = self.wake.wait_timeout(g, Duration::from_millis(50));
+                }
             }
         }
         Ok(())

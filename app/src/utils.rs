@@ -26,7 +26,7 @@ pub fn normalize_host(raw: &str) -> String {
         return String::new();
     }
     if s.parse::<Ipv4Addr>().is_ok() {
-        return s.to_string();
+        return if is_lan_ipv4(s) { s.to_string() } else { String::new() };
     }
     if is_valid_local_host(s) {
         s.to_string()
@@ -216,6 +216,39 @@ fn open_shell_target(target: &str) -> bool {
     }
 }
 
+#[cfg(windows)]
+pub fn to_wide(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// RAII COM apartment guard — ensures COM objects declared after it drop BEFORE `CoUninitialize`.
+#[cfg(windows)]
+pub struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    pub fn init_mta() -> Self {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self { should_uninit: hr.0 == 0 || hr.0 == 1 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
 pub fn pc_hostname() -> String {
     let name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -236,6 +269,7 @@ mod tests {
         assert_eq!(normalize_host("user@192.168.0.1"), "");
         assert_eq!(normalize_host("192.168.0.1:8080"), "");
         assert_eq!(normalize_host("evil.com"), "");
+        assert_eq!(normalize_host("8.8.8.8"), "");
         assert_eq!(normalize_host("-bad.local"), "");
     }
 

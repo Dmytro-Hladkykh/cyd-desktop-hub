@@ -229,14 +229,14 @@ impl ThermalZoneFilter {
 
 pub struct HWiNFOSharedMem {
     #[cfg(windows)]
-    next_try: Instant,
+    next_try: Option<Instant>,
 }
 
 impl HWiNFOSharedMem {
     pub fn new() -> Self {
         Self {
             #[cfg(windows)]
-            next_try: Instant::now() - Duration::from_secs(60),
+            next_try: None,
         }
     }
 
@@ -244,7 +244,7 @@ impl HWiNFOSharedMem {
         #[cfg(windows)]
         {
             let now = Instant::now();
-            if now < self.next_try {
+            if self.next_try.map_or(false, |t| now < t) {
                 return SensorReading::default();
             }
             let wall = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).ok();
@@ -256,7 +256,7 @@ impl HWiNFOSharedMem {
                     }
                 }
             }
-            self.next_try = now + Duration::from_secs(HWINFO_RETRY_SEC);
+            self.next_try = Some(now + Duration::from_secs(HWINFO_RETRY_SEC));
         }
         SensorReading::default()
     }
@@ -388,7 +388,7 @@ mod win_native {
         f_query: Option<FnQuery>,
         f_close: Option<FnClose>,
         adapters: Vec<(u32, String)>,
-        next_enum: Instant,
+        next_enum: Option<Instant>,
     }
 
     unsafe impl Send for D3dGpuTemp {}
@@ -417,7 +417,7 @@ mod win_native {
                 f_query,
                 f_close,
                 adapters: Vec::new(),
-                next_enum: Instant::now() - Duration::from_secs(120),
+                next_enum: None,
             }
         }
 
@@ -443,6 +443,7 @@ mod win_native {
             if unsafe { fe(&mut e) } != 0 {
                 return;
             }
+            arr.truncate(e.num_adapters as usize);
             self.adapters = arr
                 .into_iter()
                 .map(|a| {
@@ -455,8 +456,8 @@ mod win_native {
         pub fn read(&mut self) -> HashMap<String, f64> {
             let Some(fq) = self.f_query else { return HashMap::new() };
             let now = Instant::now();
-            if self.adapters.is_empty() && now >= self.next_enum {
-                self.next_enum = now + Duration::from_secs(D3DKMT_REENUM_SEC);
+            if self.adapters.is_empty() && self.next_enum.map_or(true, |t| now >= t) {
+                self.next_enum = Some(now + Duration::from_secs(D3DKMT_REENUM_SEC));
                 self.enum_adapters();
             }
             let mut temps = HashMap::new();
@@ -476,8 +477,8 @@ mod win_native {
                     }
                 }
             }
-            if !self.adapters.is_empty() && !ok_any && now >= self.next_enum {
-                self.next_enum = now + Duration::from_secs(D3DKMT_REENUM_SEC);
+            if !self.adapters.is_empty() && !ok_any && self.next_enum.map_or(true, |t| now >= t) {
+                self.next_enum = Some(now + Duration::from_secs(D3DKMT_REENUM_SEC));
                 self.enum_adapters();
             }
             temps
@@ -491,6 +492,9 @@ mod win_native {
     impl Drop for D3dGpuTemp {
         fn drop(&mut self) {
             self.close_adapters();
+            if let Some(lib) = self._lib.take() {
+                let _ = unsafe { windows::Win32::Foundation::FreeLibrary(lib) };
+            }
         }
     }
 
@@ -541,7 +545,8 @@ mod win_native {
                 if rc != PDH_MORE_DATA || size == 0 {
                     return Vec::new();
                 }
-                let mut buf = vec![0u8; size as usize];
+                // Allocate u64-aligned storage so casting to PDH_FMT_COUNTERVALUE_ITEM_W (align 8) is never UB
+                let mut buf = vec![0u64; (size as usize).div_ceil(8)];
                 let ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
                 if PdhGetFormattedCounterArrayW(self.counter, self.flags, &mut size, &mut count, Some(ptr)) != 0 {
                     return Vec::new();

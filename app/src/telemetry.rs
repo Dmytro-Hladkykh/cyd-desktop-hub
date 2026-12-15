@@ -77,7 +77,6 @@ mod nvml_win {
     impl Nvml {
         pub fn try_init() -> Option<Self> {
             let candidates = [
-                "nvml.dll\0",
                 "C:\\Windows\\System32\\nvml.dll\0",
                 "C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll\0",
             ];
@@ -178,7 +177,7 @@ const LHM_GPU_TEMP_NAMES: &[&str] = &["gpu core", "gpu hot spot", "gpu temperatu
 const LHM_GPU_LOAD_NAMES: &[&str] = &["gpu core", "d3d 3d"];
 
 struct LhmSource {
-    next_try: Instant,
+    next_try: Option<Instant>,
     agent: ureq::Agent,
 }
 
@@ -189,20 +188,20 @@ impl LhmSource {
             .timeout_read(Duration::from_millis(500))
             .build();
         Self {
-            next_try: Instant::now() - Duration::from_secs(60),
+            next_try: None,
             agent,
         }
     }
 
     fn read(&mut self) -> SensorReading {
         let now = Instant::now();
-        if now < self.next_try {
+        if self.next_try.map_or(false, |t| now < t) {
             return SensorReading::default();
         }
         match self.agent.get(LHM_URL).call().and_then(|r| r.into_json::<serde_json::Value>().map_err(|e| e.into())) {
             Ok(root) => parse_lhm_tree(&root),
             Err(_) => {
-                self.next_try = now + Duration::from_secs(LHM_RETRY_SEC);
+                self.next_try = Some(now + Duration::from_secs(LHM_RETRY_SEC));
                 SensorReading::default()
             }
         }

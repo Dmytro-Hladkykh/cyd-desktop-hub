@@ -145,8 +145,8 @@ pub fn parse_hotkey(spec: &str) -> Vec<u16> {
     if vks.iter().any(|&v| is_ctrl(v)) && vks.iter().any(|&v| is_alt(v)) && vks.contains(&VK_DELETE) {
         return Vec::new();
     }
-    // Block Win+R (Run dialog) over unencrypted LAN HTTP
-    if vks.len() == 2 && vks.iter().any(|&v| is_win(v)) && vks.contains(&(b'R' as u16)) {
+    // Block Win+R (Run dialog) regardless of extra modifier variants (e.g. lwin+rwin+r)
+    if vks.iter().any(|&v| is_win(v)) && vks.contains(&(b'R' as u16)) {
         return Vec::new();
     }
     let has_sys_mod = vks.iter().any(|&v| is_sys_modifier(v));
@@ -167,32 +167,39 @@ pub fn send_vks(vks: &[u16]) -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+            MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, VIRTUAL_KEY,
         };
-        let mut events = Vec::with_capacity(vks.len() * 2);
+        let mut downs = Vec::with_capacity(vks.len());
+        let mut ups = Vec::with_capacity(vks.len());
         for &vk in vks {
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
             let flags = if is_extended_vk(vk) { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
-            events.push(INPUT {
+            downs.push(INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
                 },
             });
         }
         for &vk in vks.iter().rev() {
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
             let mut flags = KEYEVENTF_KEYUP;
             if is_extended_vk(vk) {
                 flags |= KEYEVENTF_EXTENDEDKEY;
             }
-            events.push(INPUT {
+            ups.push(INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
                 },
             });
         }
-        let sent = unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) };
-        return sent as usize == events.len();
+        let sz = std::mem::size_of::<INPUT>() as i32;
+        let s1 = unsafe { SendInput(&downs, sz) } as usize;
+        std::thread::sleep(Duration::from_millis(15));
+        let s2 = unsafe { SendInput(&ups, sz) } as usize;
+        return s1 == downs.len() && s2 == ups.len();
     }
     #[cfg(not(windows))]
     {
@@ -214,8 +221,8 @@ fn send_hotkey(vks: &[u16]) -> bool {
         }
         *guard = Some(now);
     }
-    // Windows ignores synthetic Win+L; call LockWorkStation directly (for both LWin+L and RWin+L).
-    if vks.len() == 2 && vks.iter().any(|&v| is_win(v)) && vks.contains(&(b'L' as u16)) {
+    // Windows ignores synthetic Win+L; call LockWorkStation directly (for any Win+L variant).
+    if vks.iter().any(|&v| is_win(v)) && vks.contains(&(b'L' as u16)) {
         #[cfg(windows)]
         {
             return unsafe { windows::Win32::System::Shutdown::LockWorkStation() }.is_ok();

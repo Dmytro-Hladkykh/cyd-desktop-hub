@@ -1,4 +1,9 @@
-//! Native dark egui Control Center (Dashboard + Step-by-step Pairing + collapsible optional Integrations).
+//! Native dark egui Control Center v2:
+//! - Status & Live Metrics + collapsible optional Integrations (Discord RPC, VALORANT Live)
+//! - Full Display settings (Location/Weather, Brightness/Night Clock, Rotation 0-270, Themes/Palette, Screens order)
+//! - Macro Pad (6 slots + custom 32x32 RGB565 icon upload over binary WS) & Tickers (4 slots)
+//! - VALORANT Stats config (Riot ID & HenrikDev key kept strictly on PC, pushed over WS)
+//! - Step-by-step Board Pairing
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver};
@@ -9,17 +14,17 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke,
 #[cfg(windows)]
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
-use crate::agent::{Agent, AgentSnapshot};
+use crate::agent::{Agent, AgentSnapshot, BoardSettings};
 use crate::autostart;
 use crate::board::{discover_boards, BoardClient, BoardError, DiscoveredBoard};
 use crate::config::{log_path, APP_NAME, APP_VERSION};
 use crate::i18n::{current_lang, tr, tr_fmt, Lang};
 use crate::icon::render_rgba;
+use crate::media::encode_album_art;
 use crate::single_instance;
 use crate::tray::{TrayAction, TrayController};
 use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, pc_hostname, PIN_LENGTH};
 
-// Palette aligned with the ESP32 Web Admin
 const BG: Color32 = Color32::from_rgb(0x0b, 0x0d, 0x12);
 const CARD: Color32 = Color32::from_rgb(0x12, 0x15, 0x1e);
 const ELEV: Color32 = Color32::from_rgb(0x19, 0x1d, 0x29);
@@ -35,14 +40,54 @@ const CPU_COL: Color32 = Color32::from_rgb(0x89, 0xdc, 0xeb);
 const GPU_COL: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
 const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
 
+const CITY_PRESETS: &[(&str, f64, f64, &str)] = &[
+    ("Kyiv", 50.4501, 30.5234, "EET-2EEST,M3.5.0/3,M10.5.0/4"),
+    ("Lviv", 49.8397, 24.0297, "EET-2EEST,M3.5.0/3,M10.5.0/4"),
+    ("Warsaw", 52.2297, 21.0122, "CET-1CEST,M3.5.0/2,M10.5.0/3"),
+    ("Berlin", 52.5200, 13.4050, "CET-1CEST,M3.5.0/2,M10.5.0/3"),
+    ("London", 51.5074, -0.1278, "GMT0BST,M3.5.0/1,M10.5.0/2"),
+    ("New York", 40.7128, -74.0060, "EST5EDT,M3.2.0,M11.1.0"),
+    ("Tokyo", 35.6762, 139.6503, "JST-9"),
+];
+
+const SCREEN_NAMES: &[&str] = &[
+    "Weather", "PC Monitor", "Valorant", "Live Match", "Media", "Macro Deck", "Tickers", "Bongo Cat",
+];
+
+const THEME_NAMES: &[&str] = &["Catppuccin", "OLED Dark", "Nord", "Gruvbox", "Custom"];
+const COLOR_LABELS: &[&str] = &["Bg", "Card", "Text", "Accent 1", "Accent 2"];
+const MACRO_COLOR_NAMES: &[&str] = &["Blue", "Pink", "Red", "Teal", "Amber", "Purple"];
+const ACTION_PRESETS: &[(&str, &str)] = &[
+    ("Mic Mute", "sys:mic_mute"),
+    ("Audio Mute", "media:mute"),
+    ("Play / Pause", "media:play_pause"),
+    ("Next Track", "media:next"),
+    ("Prev Track", "media:prev"),
+    ("Discord Mute", "discord:mute"),
+    ("Discord Deafen", "discord:deafen"),
+    ("Screenshot", "hotkey:win+shift+s"),
+    ("Save Clip", "hotkey:alt+f10"),
+    ("Lock PC", "hotkey:win+l"),
+];
+const TICKER_PRESETS: &[&str] = &[
+    "BTC", "ETH", "SOL", "TON", "BNB", "XRP", "DOGE", "LTC", "USD/UAH", "EUR/UAH", "EUR/USD", "USD/PLN",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
     Dashboard,
     Pairing,
 }
 
-enum PairBgMsg {
-    Scanned(Vec<DiscoveredBoard>),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Status,
+    Display,
+    Deck,
+    Valorant,
+}
+
+enum PairOpMsg {
     CodeShown(Result<(), String>),
     Paired(Result<(String, String, String), String>),
 }
@@ -51,19 +96,14 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
     let icon_rgba = render_rgba(64, None);
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        .with_inner_size([476.0, 540.0])
-        .with_min_inner_size([420.0, 440.0])
+        .with_inner_size([520.0, 620.0])
+        .with_min_inner_size([460.0, 500.0])
         .with_visible(start_visible)
         .with_icon(egui::IconData { rgba: icon_rgba, width: 64, height: 64 });
 
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-
     eframe::run_native(
         APP_NAME,
-        options,
+        eframe::NativeOptions { viewport, ..Default::default() },
         Box::new(move |cc| {
             setup_fonts_and_style(&cc.egui_ctx);
             enable_windows_dark_titlebar(cc);
@@ -73,7 +113,6 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
 }
 
 fn setup_fonts_and_style(ctx: &egui::Context) {
-    // Load Windows Segoe UI for native ClearType + full Ukrainian Cyrillic (Є, І, Ї, Ґ) at zero binary size cost
     #[cfg(windows)]
     {
         if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
@@ -139,16 +178,33 @@ struct ControlCenterApp {
     tray_actions: Arc<Mutex<VecDeque<TrayAction>>>,
     logo_tex: egui::TextureHandle,
 
+    visible: bool,
     mode: ViewMode,
+    tab: Tab,
     autostart_on: bool,
     integrations_open: bool,
-    dc_id: String,
-    dc_secret: String,
-    dc_feedback: String,
     quitting: bool,
 
-    // Pairing state
+    // Draft board settings synced over WebSocket
+    draft: BoardSettings,
+    draft_rev: u64,
+    draft_dirty: bool,
+    lat_str: String,
+    lon_str: String,
+    icon_paths: [String; 6],
+    save_toast: Option<(String, Instant)>,
+
+    // PC-only VALORANT & Discord credentials
+    riot_region: String,
+    riot_name: String,
+    riot_tag: String,
+    henrik_key_input: String,
+    dc_id: String,
+    dc_secret: String,
+
+    // Pairing state (separate channels so scan & connect never lock each other out)
     scanning: bool,
+    scan_rx: Option<Receiver<Vec<DiscoveredBoard>>>,
     boards: Vec<DiscoveredBoard>,
     pair_ip: String,
     pair_pin: String,
@@ -156,14 +212,13 @@ struct ControlCenterApp {
     pair_msg: String,
     pair_err: bool,
     pair_busy: bool,
-    pair_rx: Option<Receiver<PairBgMsg>>,
-    last_tray_sync: Instant,
+    pair_rx: Option<Receiver<PairOpMsg>>,
+    last_preview: Option<Instant>,
 }
 
 impl ControlCenterApp {
-    fn new(cc: &eframe::CreationContext<'_>, agent: Agent, _start_visible: bool) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, agent: Agent, start_visible: bool) -> Self {
         let cfg = agent.cfg.snapshot();
-        let snap = agent.snapshot();
         let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { cfg.autostart };
 
         let logo_rgba = render_rgba(48, None);
@@ -181,7 +236,10 @@ impl ControlCenterApp {
             ctx_wake.request_repaint();
         });
 
-        // Allow a second launch to bring this window to the front
+        // Wire agent status/settings changes directly to UI wakeup (tray sync + live refresh)
+        let ctx_agent = cc.egui_ctx.clone();
+        agent.add_on_change(Arc::new(move || ctx_agent.request_repaint()));
+
         let act_s = tray_actions.clone();
         let wake_s = wake_ui.clone();
         single_instance::spawn_show_listener(move || {
@@ -189,7 +247,7 @@ impl ControlCenterApp {
             wake_s(true);
         });
 
-        let tray = match TrayController::new(&snap.status, &snap.ip, autostart_on, tray_actions.clone(), wake_ui) {
+        let tray = match TrayController::new(agent.clone(), autostart_on, tray_actions.clone(), wake_ui) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::warn!("tray init failed: {e}");
@@ -199,6 +257,9 @@ impl ControlCenterApp {
 
         let agent_thread = Some(agent.start());
         let mode = if cfg.paired() { ViewMode::Dashboard } else { ViewMode::Pairing };
+        let draft = BoardSettings::default();
+        let lat_str = format!("{:.4}", draft.lat);
+        let lon_str = format!("{:.4}", draft.lon);
 
         let mut app = Self {
             agent,
@@ -206,15 +267,27 @@ impl ControlCenterApp {
             tray,
             tray_actions,
             logo_tex,
+            visible: start_visible,
             mode,
+            tab: Tab::Status,
             autostart_on,
-            // Integrations collapsed by default (Discord RPC & VALORANT Live are optional)
             integrations_open: false,
+            quitting: false,
+            draft,
+            draft_rev: 0,
+            draft_dirty: false,
+            lat_str,
+            lon_str,
+            icon_paths: Default::default(),
+            save_toast: None,
+            riot_region: cfg.riot_region,
+            riot_name: cfg.riot_name,
+            riot_tag: cfg.riot_tag,
+            henrik_key_input: String::new(),
             dc_id: cfg.discord_id,
             dc_secret: cfg.discord_secret,
-            dc_feedback: String::new(),
-            quitting: false,
             scanning: false,
+            scan_rx: None,
             boards: Vec::new(),
             pair_ip: cfg.ip,
             pair_pin: String::new(),
@@ -223,27 +296,39 @@ impl ControlCenterApp {
             pair_err: false,
             pair_busy: false,
             pair_rx: None,
-            last_tray_sync: Instant::now() - Duration::from_secs(5),
+            last_preview: None,
         };
         if mode == ViewMode::Pairing {
-            app.start_scan();
+            app.start_scan(&cc.egui_ctx);
         }
         app
     }
 
-    fn start_scan(&mut self) {
+    fn toast(&mut self, msg: impl Into<String>) {
+        self.save_toast = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    fn start_scan(&mut self, ctx: &egui::Context) {
+        if self.scanning {
+            return;
+        }
         self.scanning = true;
         self.pair_msg = tr("d_searching").into();
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
-        self.pair_rx = Some(rx);
+        self.scan_rx = Some(rx);
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let found = discover_boards();
-            let _ = tx.send(PairBgMsg::Scanned(found));
+            let _ = tx.send(found);
+            ctx_c.request_repaint();
         });
     }
 
-    fn start_show_code(&mut self) {
+    fn start_show_code(&mut self, ctx: &egui::Context) {
+        if self.pair_busy {
+            return;
+        }
         let host = normalize_host(&self.pair_ip);
         if host.is_empty() {
             self.pair_msg = tr_fmt("d_unreach", &[("{ip}", self.pair_ip.trim())]);
@@ -255,139 +340,132 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host, String::new())
                 .and_then(|b| b.pair_start().map(|_| ()))
-                .map_err(|_| host);
-            let _ = tx.send(PairBgMsg::CodeShown(res));
+                .map_err(|_| tr_fmt("d_unreach", &[("{ip}", &host)]));
+            let _ = tx.send(PairOpMsg::CodeShown(res));
+            ctx_c.request_repaint();
         });
     }
 
-    fn start_pair(&mut self) {
+    fn start_pair(&mut self, ctx: &egui::Context) {
+        if self.pair_busy {
+            return;
+        }
         let host = normalize_host(&self.pair_ip);
-        let pin: String = self.pair_pin.chars().filter(|c| c.is_ascii_digit()).collect();
+        let pin = self.pair_pin.trim().to_string();
         if host.is_empty() {
             self.pair_msg = tr_fmt("d_unreach", &[("{ip}", self.pair_ip.trim())]);
             self.pair_err = true;
             return;
         }
-        if pin.len() != PIN_LENGTH {
-            self.pair_msg = tr("d_nocode").into();
+        if pin.len() != PIN_LENGTH || !pin.chars().all(|c| c.is_ascii_digit()) {
+            self.pair_msg = tr("d_enter_code").into();
             self.pair_err = true;
             return;
         }
+        self.pair_ip = host.clone();
         self.pair_busy = true;
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host, String::new())
-                .and_then(|mut b| {
-                    let data = b.pair(&pin, &pc_hostname())?;
-                    let bid = data.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    Ok((b.ip, b.token, bid))
+                .and_then(|mut b| b.pair(&pin, &pc_hostname()))
+                .map(|data| {
+                    let tok = data.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    (host.clone(), tok, id)
                 })
                 .map_err(|e| match e {
-                    BoardError::PairRejected(_) => "wrong".to_string(),
-                    _ => format!("unreach:{host}"),
+                    BoardError::PairRejected(r) if r == "no_code" => tr("d_expired").into(),
+                    BoardError::PairRejected(_) => tr("d_wrong").into(),
+                    _ => tr_fmt("d_unreach", &[("{ip}", &host)]),
                 });
-            let _ = tx.send(PairBgMsg::Paired(res));
+            let _ = tx.send(PairOpMsg::Paired(res));
+            ctx_c.request_repaint();
         });
     }
 
-    fn poll_pair_bg(&mut self) {
-        let msg = self.pair_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        let Some(msg) = msg else { return };
-        self.pair_rx = None;
-        match msg {
-            PairBgMsg::Scanned(found) => {
+    fn poll_bg(&mut self) {
+        if let Some(ref rx) = self.scan_rx {
+            if let Ok(found) = rx.try_recv() {
                 self.scanning = false;
-                if found.is_empty() {
+                self.scan_rx = None;
+                self.boards = found;
+                if self.boards.is_empty() {
                     self.pair_msg = tr("d_none").into();
                     self.pair_err = false;
                 } else {
-                    self.pair_msg = tr_fmt("d_found", &[("{n}", &found.len().to_string())]);
-                    self.pair_err = false;
-                    if self.pair_ip.is_empty() {
-                        self.pair_ip = found[0].ip.clone();
+                    if self.pair_ip.trim().is_empty() {
+                        self.pair_ip = self.boards[0].ip.clone();
                     }
+                    self.pair_msg = tr("d_pick").into();
+                    self.pair_err = false;
                 }
-                self.boards = found;
             }
-            PairBgMsg::CodeShown(Ok(())) => {
+        }
+        if let Some(ref rx) = self.pair_rx {
+            if let Ok(msg) = rx.try_recv() {
                 self.pair_busy = false;
-                self.pair_msg = tr("d_code_shown").into();
-                self.pair_err = false;
-            }
-            PairBgMsg::CodeShown(Err(ip)) => {
-                self.pair_busy = false;
-                self.pair_msg = tr_fmt("d_unreach", &[("{ip}", &ip)]);
-                self.pair_err = true;
-            }
-            PairBgMsg::Paired(Ok((ip, token, bid))) => {
-                self.pair_busy = false;
-                self.pair_pin.clear();
-                self.pair_msg = tr("d_done").into();
-                self.pair_err = false;
-                self.agent.set_autostart(self.pair_autostart);
-                self.autostart_on = if cfg!(windows) { autostart::is_enabled() } else { self.pair_autostart };
-                self.agent.set_board(ip, token, bid);
-                self.mode = ViewMode::Dashboard;
-            }
-            PairBgMsg::Paired(Err(reason)) => {
-                self.pair_busy = false;
-                self.pair_err = true;
-                if reason == "wrong" {
-                    self.pair_msg = tr("d_wrong").into();
-                } else {
-                    let ip = reason.strip_prefix("unreach:").unwrap_or(&self.pair_ip);
-                    self.pair_msg = tr_fmt("d_unreach", &[("{ip}", ip)]);
+                self.pair_rx = None;
+                match msg {
+                    PairOpMsg::CodeShown(Ok(())) => {
+                        self.pair_msg = tr("d_code_sent").into();
+                        self.pair_err = false;
+                    }
+                    PairOpMsg::CodeShown(Err(e)) => {
+                        self.pair_msg = e;
+                        self.pair_err = true;
+                    }
+                    PairOpMsg::Paired(Ok((ip, token, id))) => {
+                        if cfg!(windows) {
+                            self.agent.set_autostart(self.pair_autostart);
+                            self.autostart_on = self.agent.cfg.snapshot().autostart;
+                        }
+                        self.agent.set_board(ip, token, id);
+                        self.pair_pin.clear();
+                        self.pair_msg.clear();
+                        self.mode = ViewMode::Dashboard;
+                        self.tab = Tab::Status;
+                    }
+                    PairOpMsg::Paired(Err(e)) => {
+                        self.pair_msg = e;
+                        self.pair_err = true;
+                    }
                 }
             }
         }
     }
 
-    fn drain_tray_actions(&mut self, ctx: &egui::Context, snap: &AgentSnapshot) {
-        let actions: Vec<TrayAction> = self
-            .tray_actions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-            .collect();
-        for a in actions {
-            match a {
+    fn drain_tray_actions(&mut self, ctx: &egui::Context) {
+        let pending: Vec<TrayAction> = {
+            let mut q = self.tray_actions.lock().unwrap_or_else(|e| e.into_inner());
+            q.drain(..).collect()
+        };
+        for act in pending {
+            match act {
                 TrayAction::ShowDashboard => {
+                    self.visible = true;
                     self.mode = if self.agent.cfg.snapshot().paired() {
                         ViewMode::Dashboard
                     } else {
                         ViewMode::Pairing
                     };
-                    if cfg!(windows) {
-                        self.autostart_on = autostart::is_enabled();
-                    }
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
                 TrayAction::ShowPair => {
+                    self.visible = true;
                     self.mode = ViewMode::Pairing;
-                    self.start_scan();
+                    self.pair_ip = self.agent.snapshot().ip;
+                    self.start_scan(ctx);
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                TrayAction::OpenWebPanel => {
-                    open_board_panel(&snap.ip);
-                }
-                TrayAction::ToggleAutostart => {
-                    let next = !self.autostart_on;
-                    self.agent.set_autostart(next);
-                    self.autostart_on = if cfg!(windows) { autostart::is_enabled() } else { next };
-                }
-                TrayAction::OpenLogs => {
-                    if let Some(dir) = log_path().parent() {
-                        open_folder(dir);
-                    }
                 }
                 TrayAction::Quit => {
                     self.quitting = true;
@@ -398,449 +476,690 @@ impl ControlCenterApp {
         }
     }
 
-    fn card_frame() -> Frame {
-        Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(12))
+    fn sync_draft_from_board(&mut self, snap: &AgentSnapshot) {
+        if let Some(ref bs) = snap.settings {
+            if snap.settings_rev != self.draft_rev && !self.draft_dirty {
+                self.draft = bs.clone();
+                self.draft_rev = snap.settings_rev;
+                self.lat_str = format!("{:.4}", self.draft.lat);
+                self.lon_str = format!("{:.4}", self.draft.lon);
+            }
+        }
+    }
+
+    fn send_preview_throttled(&mut self) {
+        let now = Instant::now();
+        if self.last_preview.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(140)) {
+            self.last_preview = Some(now);
+            self.agent.push_settings(self.draft.clone(), true);
+        }
+    }
+
+    fn commit_board_settings(&mut self) {
+        if let Ok(lat) = self.lat_str.trim().parse::<f64>() {
+            if (-90.0..=90.0).contains(&lat) {
+                self.draft.lat = lat;
+            }
+        }
+        if let Ok(lon) = self.lon_str.trim().parse::<f64>() {
+            if (-180.0..=180.0).contains(&lon) {
+                self.draft.lon = lon;
+            }
+        }
+        self.draft_dirty = false;
+        self.agent.push_settings(self.draft.clone(), false);
+        self.toast("Saved & pushed to display");
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
         ui.horizontal(|ui| {
-            ui.image((self.logo_tex.id(), Vec2::splat(34.0)));
-            ui.add_space(4.0);
+            ui.image((self.logo_tex.id(), Vec2::splat(30.0)));
             ui.vertical(|ui| {
-                ui.label(RichText::new(APP_NAME).size(16.0).strong().color(TEXT));
-                ui.label(RichText::new(format!("v{APP_VERSION}")).size(11.0).color(MUTED));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // EN / UA switcher
-                let cur = current_lang();
-                let next_label = if cur == Lang::Uk { "UA" } else { "EN" };
-                if ui
-                    .add(egui::Button::new(RichText::new(next_label).size(11.5).color(SUB)).corner_radius(8.0))
-                    .clicked()
-                {
-                    let next = if cur == Lang::Uk { "en" } else { "uk" };
-                    self.agent.set_lang_choice(next);
-                }
-                ui.add_space(4.0);
-                // Status pill
-                let (badge_key, col) = match snap.status.as_str() {
-                    "connected" => ("badge_connected", GREEN),
-                    "searching" => ("badge_searching", AMBER),
-                    "offline" => ("badge_offline", RED),
-                    _ => ("badge_unpaired", MUTED),
+                ui.label(RichText::new(APP_NAME).size(15.0).strong().color(TEXT));
+                let fw_info = if snap.fw.is_empty() {
+                    format!("v{APP_VERSION}")
+                } else {
+                    format!("v{APP_VERSION} · Board v{}", snap.fw)
                 };
-                Frame::new()
-                    .fill(col.linear_multiply(0.16))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(9, 4))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(format!("● {}", tr(badge_key))).size(11.5).color(col).strong());
-                    });
+                ui.label(RichText::new(fw_info).size(11.0).color(MUTED));
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let lang = current_lang();
+                if seg_btn(ui, "UA", lang == Lang::Uk).clicked() && lang != Lang::Uk {
+                    self.agent.set_lang_choice("uk");
+                }
+                if seg_btn(ui, "EN", lang == Lang::En).clicked() && lang != Lang::En {
+                    self.agent.set_lang_choice("en");
+                }
             });
         });
-    }
 
-    fn render_metric_tile(ui: &mut egui::Ui, title: &str, pct: f32, val_text: &str, sub_text: &str, col: Color32) {
-        Frame::new()
-            .fill(ELEV)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(9))
-            .inner_margin(Margin::same(9))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(12.0).strong().color(col));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(val_text).size(12.5).monospace().strong().color(TEXT));
-                    });
-                });
-                ui.add_space(4.0);
-                let frac = (pct / 100.0).clamp(0.0, 1.0);
-                let bar = egui::ProgressBar::new(frac).desired_height(6.0).fill(col);
-                ui.add(bar);
-                ui.add_space(3.0);
-                ui.label(RichText::new(sub_text).size(11.0).monospace().color(SUB));
-            });
-    }
-
-    fn render_dashboard(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
-        // 1. Display Card
-        Self::card_frame().show(ui, |ui| {
-            ui.label(RichText::new(tr("sec_device")).size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
+        if self.mode == ViewMode::Dashboard {
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
+                if tab_btn(ui, "Status", self.tab == Tab::Status).clicked() { self.tab = Tab::Status; }
+                if tab_btn(ui, "Display", self.tab == Tab::Display).clicked() { self.tab = Tab::Display; }
+                if tab_btn(ui, "Deck & Tickers", self.tab == Tab::Deck).clicked() { self.tab = Tab::Deck; }
+                if tab_btn(ui, "Valorant", self.tab == Tab::Valorant).clicked() { self.tab = Tab::Valorant; }
+            });
+        }
+    }
+
+    fn render_status_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot, ctx: &egui::Context) {
+        let dot_col = match snap.status.as_str() {
+            "connected" => GREEN,
+            "searching" => AMBER,
+            "offline" => RED,
+            _ => MUTED,
+        };
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                draw_dot(ui, dot_col);
                 ui.vertical(|ui| {
-                    let ip_disp = if snap.ip.is_empty() { "—" } else { &snap.ip };
-                    ui.label(RichText::new(ip_disp).size(15.0).monospace().strong().color(TEXT));
-                    ui.label(RichText::new(format_status(&snap.status, &snap.ip)).size(11.5).color(SUB));
+                    ui.label(RichText::new(format_status(&snap.status, &snap.ip)).size(13.5).strong().color(TEXT));
+                    let sub = if snap.status == "connected" { "WebSocket live (<10 ms)" } else { "Waiting for board" };
+                    ui.label(RichText::new(sub).size(11.0).color(SUB));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new(RichText::new(tr("btn_switch")).size(12.0)).corner_radius(8.0))
-                        .clicked()
-                    {
+                    if ghost_btn(ui, tr("w_switch")).clicked() {
+                        self.pair_ip = snap.ip.clone();
                         self.mode = ViewMode::Pairing;
-                        self.start_scan();
+                        self.start_scan(ctx);
                     }
-                    let has_ip = !snap.ip.is_empty();
-                    if ui
-                        .add_enabled(
-                            has_ip,
-                            egui::Button::new(RichText::new(tr("btn_panel")).size(12.0).color(BG))
-                                .fill(ACCENT)
-                                .corner_radius(8.0),
-                        )
-                        .clicked()
-                    {
+                    if !snap.ip.is_empty() && ghost_btn(ui, "Web / OTA").clicked() {
                         open_board_panel(&snap.ip);
                     }
                 });
             });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ghost_btn(ui, "Refresh Feeds").clicked() {
+                    self.agent.refresh_all_feeds();
+                    self.toast("Refreshing Weather, Tickers & Valorant...");
+                }
+                if ghost_btn(ui, "Calibrate Touch").clicked() {
+                    self.agent.trigger_touch_cal();
+                    self.toast("Touch calibration started on display");
+                }
+            });
         });
 
         ui.add_space(8.0);
 
-        // 2. Live Telemetry Card
-        Self::card_frame().show(ui, |ui| {
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new(tr("w_pc_metrics")).size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            let t = &snap.telemetry;
+            let cpu_t = if t.cpu_t > 0.0 {
+                format!("{}{:.0}°C", if t.cpu_t_approx == Some(true) { "~" } else { "" }, t.cpu_t)
+            } else {
+                "--°C".into()
+            };
+            metric_row(ui, "CPU", t.cpu, &format!("{:.0}%  {cpu_t}", t.cpu), CPU_COL);
+            let gpu_pct = if t.gpu >= 0.0 { t.gpu } else { 0.0 };
+            let gpu_txt = if t.gpu >= 0.0 {
+                let gt = if t.gpu_t > 0.0 { format!("{:.0}°C", t.gpu_t) } else { "--°C".into() };
+                format!("{:.0}%  {gt}", t.gpu)
+            } else {
+                "N/A".into()
+            };
+            metric_row(ui, "GPU", gpu_pct, &gpu_txt, GPU_COL);
+            metric_row(ui, "RAM", t.ram, &format!("{:.0}%  {} GB", t.ram, t.ram_gb), RAM_COL);
+
+            ui.add_space(4.0);
+            let net_txt = format!("↓ {}   ↑ {}", fmt_rate(t.net_down), fmt_rate(t.net_up));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("sec_telemetry")).size(10.5).strong().color(MUTED));
+                ui.label(RichText::new("NET").size(11.0).strong().color(SUB));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let net_str = format!("↓{:.0}  ↑{:.0} KB/s", snap.telemetry.net_down, snap.telemetry.net_up);
-                    ui.label(RichText::new(net_str).size(11.0).monospace().color(SUB));
+                    ui.label(RichText::new(net_txt).size(11.5).monospace().color(SUB));
                 });
             });
-            ui.add_space(6.0);
-            let t = &snap.telemetry;
-            ui.columns(3, |cols| {
-                let cpu_t = if t.cpu_t > 0.0 {
-                    format!("{}{:.0}°C", if t.cpu_t_approx == Some(true) { "~" } else { "" }, t.cpu_t)
-                } else {
-                    "—".into()
-                };
-                Self::render_metric_tile(&mut cols[0], "CPU", t.cpu as f32, &format!("{:.0}%", t.cpu), &cpu_t, CPU_COL);
-
-                let gpu_pct = if t.gpu >= 0.0 { t.gpu as f32 } else { 0.0 };
-                let gpu_v = if t.gpu >= 0.0 { format!("{:.0}%", t.gpu) } else { "—".into() };
-                let gpu_t = if t.gpu_t > 0.0 { format!("{:.0}°C", t.gpu_t) } else { "—".into() };
-                Self::render_metric_tile(&mut cols[1], "GPU", gpu_pct, &gpu_v, &gpu_t, GPU_COL);
-
-                let ram_s = if t.ram_gb.is_empty() { "—".into() } else { format!("{} GB", t.ram_gb) };
-                Self::render_metric_tile(&mut cols[2], "RAM", t.ram as f32, &format!("{:.0}%", t.ram), &ram_s, RAM_COL);
-            });
-            ui.add_space(6.0);
-            let src_key = match snap.cpu_temp_source.as_str() {
-                "lhm" => "cpu_src_lhm",
-                "hwinfo" => "cpu_src_hwinfo",
-                "acpi" => "cpu_src_acpi",
-                _ => "cpu_src_none",
-            };
-            ui.label(RichText::new(tr(src_key)).size(11.0).color(MUTED));
         });
 
         ui.add_space(8.0);
 
-        // 3. Optional Integrations (Collapsible — hidden by default so unused Discord RPC / VALORANT Live stay out of the way)
-        Self::card_frame().show(ui, |ui| {
-            let mut summary_parts = Vec::new();
-            if snap.discord.status == "ok" {
-                summary_parts.push("Discord");
-            } else if self.agent.cfg.snapshot().discord_configured() {
-                summary_parts.push("Discord (…)");
+        card_frame().show(ui, |ui| {
+            if cfg!(windows) {
+                let mut auto = self.autostart_on;
+                if ui.checkbox(&mut auto, RichText::new(tr("m_autostart")).color(TEXT)).changed() {
+                    self.agent.set_autostart(auto);
+                    self.autostart_on = self.agent.cfg.snapshot().autostart;
+                }
             }
-            if snap.live_enabled {
-                summary_parts.push("VALORANT Live");
-            }
-            let summary = if summary_parts.is_empty() {
-                tr("int_summary_off").to_string()
-            } else {
-                summary_parts.join(" · ")
-            };
-
-            let arrow = if self.integrations_open { "▾" } else { "▸" };
+            ui.add_space(4.0);
+            let arrow = if self.integrations_open { "v" } else { ">" };
+            let has_active = snap.live_enabled || snap.discord.status == "ok";
             ui.horizontal(|ui| {
-                let btn = egui::Button::new(
-                    RichText::new(format!("{arrow}  {}", tr("sec_integrations")))
-                        .size(11.0)
-                        .strong()
-                        .color(TEXT),
-                )
-                .frame(false);
+                let btn = egui::Button::new(RichText::new(format!("{arrow}  {}", tr("w_integrations"))).size(12.5).strong().color(TEXT))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE);
                 if ui.add(btn).clicked() {
                     self.integrations_open = !self.integrations_open;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let col = if summary_parts.is_empty() { MUTED } else { GREEN };
-                    ui.label(RichText::new(summary).size(11.0).color(col));
+                    ui.label(
+                        RichText::new(if has_active { tr("w_int_active") } else { tr("w_int_optional") })
+                            .size(11.0)
+                            .color(if has_active { GREEN } else { MUTED }),
+                    );
                 });
             });
 
             if self.integrations_open {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                // ---- Discord RPC (optional) ----
-                ui.label(RichText::new(tr("sec_discord")).size(12.0).strong().color(TEXT));
-                let dc_line = match snap.discord.status.as_str() {
-                    "ok" => {
-                        let m = if snap.discord.mute.unwrap_or(false) { tr("dc_on") } else { tr("dc_live") };
-                        let d = if snap.discord.deaf.unwrap_or(false) { tr("dc_on") } else { tr("dc_live") };
-                        tr_fmt("dc_ok", &[("{mute}", m), ("{deaf}", d)])
-                    }
-                    "no_discord" => tr("dc_no_discord").into(),
-                    "need_auth" => tr("dc_need_auth").into(),
-                    "authorizing" => tr("dc_authorizing").into(),
-                    "error" => tr_fmt("dc_error", &[("{err}", &snap.discord.error)]),
-                    _ => tr("dc_off").into(),
-                };
-                let dc_col = match snap.discord.status.as_str() {
-                    "ok" => GREEN,
-                    "error" => RED,
-                    "need_auth" | "authorizing" => AMBER,
-                    _ => SUB,
-                };
-                ui.label(RichText::new(dc_line).size(11.5).color(dc_col));
                 ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.dc_id)
-                            .desired_width(185.0)
-                            .hint_text(tr("dc_id")),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.dc_secret)
-                            .password(true)
-                            .desired_width(185.0)
-                            .hint_text(tr("dc_secret")),
-                    );
-                });
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    let valid = !self.dc_id.trim().is_empty()
-                        && self.dc_id.trim().bytes().all(|b| b.is_ascii_digit())
-                        && !self.dc_secret.trim().is_empty();
-                    if ui
-                        .add_enabled(
-                            valid,
-                            egui::Button::new(RichText::new(tr("dc_connect")).size(11.5).color(BG))
-                                .fill(ACCENT)
-                                .corner_radius(7.0),
-                        )
-                        .clicked()
-                    {
-                        self.dc_feedback.clear();
-                        self.agent.discord.request_auth(self.dc_id.trim().into(), self.dc_secret.trim().into());
-                    }
-                    let dc_configured = self.agent.cfg.snapshot().discord_configured();
-                    if dc_configured
-                        && ui
-                            .add(
-                                egui::Button::new(RichText::new(tr("dc_disconnect")).size(11.5).color(RED))
-                                    .corner_radius(7.0),
-                            )
-                            .clicked()
-                    {
-                        self.dc_id.clear();
-                        self.dc_secret.clear();
-                        self.dc_feedback.clear();
-                        self.agent.discord.disconnect();
-                    }
-                });
-                ui.add_space(3.0);
-                ui.label(RichText::new(tr("dc_help")).size(10.5).color(MUTED));
-
-                ui.add_space(10.0);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
-                // ---- VALORANT Live Match (OFF by default) ----
-                ui.label(RichText::new(tr("sec_valorant")).size(12.0).strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("VALORANT LIVE").size(10.5).strong().color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format_game(&snap.game_kind, snap.game_score)).size(11.5).color(SUB));
+                    });
+                });
                 let mut live_on = snap.live_enabled;
-                if ui.checkbox(&mut live_on, RichText::new(tr("m_live")).size(12.0).color(TEXT)).changed() {
+                if ui.checkbox(&mut live_on, RichText::new(tr("m_live")).color(TEXT)).changed() {
                     self.agent.set_live_enabled(live_on);
                 }
-                if live_on {
-                    ui.label(
-                        RichText::new(format_game(&snap.game_kind, snap.game_score))
-                            .size(11.5)
-                            .color(SUB),
-                    );
-                    if !snap.board_live_enabled && snap.status == "connected" {
-                        ui.label(RichText::new(tr("live_disabled_board")).size(11.0).color(AMBER));
-                    }
+                if live_on && !snap.board_live_enabled {
+                    ui.label(RichText::new(tr("w_live_off")).size(11.0).color(AMBER));
                 }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                let (dc_txt, dc_col) = match snap.discord.status.as_str() {
+                    "ok" => (tr("dc_ok").to_string(), GREEN),
+                    "need_auth" => (tr("dc_need_auth").to_string(), AMBER),
+                    "authorizing" => (tr("dc_authorizing").to_string(), AMBER),
+                    "no_discord" => (tr("dc_no_discord").to_string(), SUB),
+                    "error" => (format!("{}: {}", tr("dc_err"), snap.discord.error), RED),
+                    _ => (tr("dc_off").to_string(), MUTED),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("DISCORD RPC").size(10.5).strong().color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(dc_txt).size(11.5).color(dc_col));
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("dc_id")).size(11.5).color(SUB));
+                    ui.add(egui::TextEdit::singleline(&mut self.dc_id).desired_width(140.0));
+                    ui.label(RichText::new(tr("dc_secret")).size(11.5).color(SUB));
+                    ui.add(egui::TextEdit::singleline(&mut self.dc_secret).password(true).desired_width(140.0));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if accent_btn(ui, tr("dc_connect")).clicked() {
+                        let id = self.dc_id.trim().to_string();
+                        let sec = self.dc_secret.trim().to_string();
+                        if id.chars().all(|c| c.is_ascii_digit()) && id.len() >= 15 && !sec.is_empty() {
+                            self.agent.discord.request_auth(id, sec);
+                        } else {
+                            self.toast("Invalid Discord Client ID / Secret");
+                        }
+                    }
+                    if self.agent.cfg.snapshot().discord_configured() && ghost_btn(ui, tr("dc_disconnect")).clicked() {
+                        self.agent.discord.disconnect();
+                        self.dc_id.clear();
+                        self.dc_secret.clear();
+                    }
+                });
             }
         });
     }
 
-    fn render_pairing(&mut self, ui: &mut egui::Ui) {
-        Self::card_frame().show(ui, |ui| {
+    fn render_display_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        if snap.settings.is_none() {
+            card_frame().show(ui, |ui| {
+                ui.label(RichText::new("Connect to display over Wi-Fi to load & edit board settings.").color(SUB));
+            });
+            return;
+        }
+
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("LOCATION & TIME").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for &(name, lat, lon, tz) in CITY_PRESETS {
+                    if seg_btn(ui, name, self.draft.city == name).clicked() {
+                        self.draft.city = name.into();
+                        self.draft.lat = lat;
+                        self.draft.lon = lon;
+                        self.draft.tz = tz.into();
+                        self.lat_str = format!("{lat:.4}");
+                        self.lon_str = format!("{lon:.4}");
+                        self.draft_dirty = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_pair_title")).size(14.5).strong().color(TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.agent.cfg.snapshot().paired()
-                        && ui.add(egui::Button::new(tr("btn_back")).corner_radius(7.0)).clicked()
-                    {
-                        self.mode = ViewMode::Dashboard;
+                ui.label(RichText::new("City").size(11.5).color(SUB));
+                if ui.add(egui::TextEdit::singleline(&mut self.draft.city).desired_width(120.0)).changed() {
+                    self.draft_dirty = true;
+                }
+                ui.label(RichText::new("Lat").size(11.5).color(SUB));
+                if ui.add(egui::TextEdit::singleline(&mut self.lat_str).desired_width(70.0)).changed() {
+                    self.draft_dirty = true;
+                }
+                ui.label(RichText::new("Lon").size(11.5).color(SUB));
+                if ui.add(egui::TextEdit::singleline(&mut self.lon_str).desired_width(70.0)).changed() {
+                    self.draft_dirty = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("POSIX TZ").size(11.5).color(SUB));
+                if ui.add(egui::TextEdit::singleline(&mut self.draft.tz).desired_width(260.0)).changed() {
+                    self.draft_dirty = true;
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("BRIGHTNESS, ROTATION & THEME").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            let mut br = self.draft.brightness as i32;
+            if ui.add(egui::Slider::new(&mut br, 10..=100).text("Brightness %")).changed() {
+                self.draft.brightness = br as u8;
+                self.draft_dirty = true;
+                self.send_preview_throttled();
+            }
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut self.draft.autodim, "Auto-dim (LDR)").changed() { self.draft_dirty = true; }
+                if ui.checkbox(&mut self.draft.night_clock, "Night Clock").changed() { self.draft_dirty = true; }
+                ui.label(RichText::new("Board Lang:").size(11.5).color(SUB));
+                if seg_btn(ui, "EN", self.draft.lang != "uk").clicked() { self.draft.lang = "en".into(); self.draft_dirty = true; }
+                if seg_btn(ui, "UA", self.draft.lang == "uk").clicked() { self.draft.lang = "uk".into(); self.draft_dirty = true; }
+            });
+            if self.draft.night_clock || self.draft.autodim {
+                let mut nbr = self.draft.night_brightness as i32;
+                if ui.add(egui::Slider::new(&mut nbr, 1..=50).text("Night %")).changed() {
+                    self.draft.night_brightness = nbr as u8;
+                    self.draft_dirty = true;
+                    self.send_preview_throttled();
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Rotation:").size(11.5).color(SUB));
+                for (r, lbl) in [(0u8, "0°"), (1, "90°"), (2, "180°"), (3, "270°")] {
+                    if seg_btn(ui, lbl, self.draft.rotation == r).clicked() {
+                        self.draft.rotation = r;
+                        self.draft_dirty = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Theme:").size(11.5).color(SUB));
+                for (i, &name) in THEME_NAMES.iter().enumerate() {
+                    if seg_btn(ui, name, self.draft.theme == i as u8).clicked() {
+                        self.draft.theme = i as u8;
+                        self.draft_dirty = true;
+                    }
+                }
+            });
+            if self.draft.theme == 4 && self.draft.custom_colors.len() == 5 {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..5 {
+                        ui.label(RichText::new(COLOR_LABELS[i]).size(11.0).color(SUB));
+                        if ui.add(egui::TextEdit::singleline(&mut self.draft.custom_colors[i]).desired_width(64.0)).changed() {
+                            self.draft_dirty = true;
+                        }
                     }
                 });
+            }
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("SCREENS & ORDER").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            let mut swap: Option<(usize, usize)> = None;
+            let len = self.draft.screens.len();
+            let on_count = self.draft.screens.iter().filter(|s| s.on).count();
+            for i in 0..len {
+                let id = self.draft.screens[i].id as usize;
+                let name = SCREEN_NAMES.get(id).copied().unwrap_or("Screen");
+                ui.horizontal(|ui| {
+                    let mut on = self.draft.screens[i].on;
+                    let can_toggle = !on || on_count > 1;
+                    if ui.add_enabled(can_toggle, egui::Checkbox::new(&mut on, name)).changed() {
+                        self.draft.screens[i].on = on;
+                        self.draft_dirty = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(i + 1 < len, egui::Button::new("v").min_size(Vec2::new(22.0, 20.0))).clicked() {
+                            swap = Some((i, i + 1));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("^").min_size(Vec2::new(22.0, 20.0))).clicked() {
+                            swap = Some((i, i - 1));
+                        }
+                    });
+                });
+            }
+            if let Some((a, b)) = swap {
+                self.draft.screens.swap(a, b);
+                self.draft_dirty = true;
+            }
+        });
+
+        ui.add_space(8.0);
+        if accent_btn(ui, "Apply & Save to Display").clicked() {
+            self.commit_board_settings();
+        }
+    }
+
+    fn render_deck_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        if snap.settings.is_none() {
+            card_frame().show(ui, |ui| {
+                ui.label(RichText::new("Connect to display to configure Macro Pad & Tickers.").color(SUB));
             });
-            ui.label(RichText::new(tr("d_intro")).size(11.5).color(SUB));
+            return;
+        }
+
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("CURRENCY & CRYPTO TICKERS (4 SLOTS)").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for i in 0..self.draft.tickers.len().min(4) {
+                    if ui.add(egui::TextEdit::singleline(&mut self.draft.tickers[i]).desired_width(96.0)).changed() {
+                        self.draft.tickers[i] = self.draft.tickers[i].to_ascii_uppercase();
+                        self.draft_dirty = true;
+                    }
+                }
+            });
+            ui.label(RichText::new(format!("Examples: {}", TICKER_PRESETS.join(", "))).size(10.5).color(MUTED));
+        });
+
+        ui.add_space(8.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("MACRO PAD (6 BUTTONS)").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            for i in 0..self.draft.macros.len().min(6) {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("#{}", i + 1)).strong().color(ACCENT));
+                        if ui.add(egui::TextEdit::singleline(&mut self.draft.macros[i].action).desired_width(155.0)).changed() {
+                            self.draft_dirty = true;
+                        }
+                        egui::ComboBox::from_id_salt(("preset", i))
+                            .width(86.0)
+                            .selected_text("Preset")
+                            .show_ui(ui, |ui| {
+                                for &(lbl, act) in ACTION_PRESETS {
+                                    if ui.selectable_label(self.draft.macros[i].action == act, lbl).clicked() {
+                                        self.draft.macros[i].action = act.into();
+                                        self.draft_dirty = true;
+                                    }
+                                }
+                            });
+                        let mut ico = self.draft.macros[i].icon as i32;
+                        if ui.add(egui::DragValue::new(&mut ico).range(0..=48).prefix("ico:")).changed() {
+                            self.draft.macros[i].icon = ico as u8;
+                            self.draft_dirty = true;
+                        }
+                        let col_name = MACRO_COLOR_NAMES.get(self.draft.macros[i].color as usize).copied().unwrap_or("Blue");
+                        egui::ComboBox::from_id_salt(("col", i))
+                            .width(56.0)
+                            .selected_text(col_name)
+                            .show_ui(ui, |ui| {
+                                for (ci, &cn) in MACRO_COLOR_NAMES.iter().enumerate() {
+                                    if ui.selectable_label(self.draft.macros[i].color == ci as u8, cn).clicked() {
+                                        self.draft.macros[i].color = ci as u8;
+                                        self.draft_dirty = true;
+                                    }
+                                }
+                            });
+                        if ui.checkbox(&mut self.draft.macros[i].toggle, "Tgl").changed() {
+                            self.draft_dirty = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.icon_paths[i]).hint_text("Custom PNG/JPG path...").desired_width(240.0));
+                        if ghost_btn(ui, "Upload 32px").clicked() {
+                            let p = self.icon_paths[i].trim().trim_matches('"');
+                            if let Ok(raw) = std::fs::read(p) {
+                                let rgb565 = encode_album_art(&raw, 32);
+                                if rgb565.len() == 32 * 32 * 2 {
+                                    self.agent.push_macro_icon(i as u8, Some(&rgb565));
+                                    self.toast(format!("Uploaded custom icon #{}", i + 1));
+                                } else {
+                                    self.toast("Could not decode image");
+                                }
+                            } else {
+                                self.toast("File not found");
+                            }
+                        }
+                        if self.draft.macros[i].has_icon && ghost_btn(ui, "Clear").clicked() {
+                            self.agent.push_macro_icon(i as u8, None);
+                            self.toast(format!("Cleared custom icon #{}", i + 1));
+                        }
+                    });
+                    ui.separator();
+                });
+            }
+        });
+
+        ui.add_space(8.0);
+        if accent_btn(ui, "Apply & Save to Display").clicked() {
+            self.commit_board_settings();
+        }
+    }
+
+    fn render_valorant_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        let cfg = self.agent.cfg.snapshot();
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new("VALORANT ACCOUNT (FETCHED ON PC OVER TLS)").size(10.5).strong().color(MUTED));
+            ui.add_space(4.0);
+            ui.label(RichText::new("API key stays strictly on this PC and is never sent to the board over LAN.").size(11.0).color(SUB));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Region").size(11.5).color(SUB));
+                for reg in ["eu", "na", "ap", "kr", "latam", "br"] {
+                    if seg_btn(ui, &reg.to_ascii_uppercase(), self.riot_region == reg).clicked() {
+                        self.riot_region = reg.into();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Riot ID").size(11.5).color(SUB));
+                ui.add(egui::TextEdit::singleline(&mut self.riot_name).hint_text("Name").desired_width(170.0));
+                ui.label(RichText::new("#").color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.riot_tag).hint_text("TAG").desired_width(90.0));
+            });
+            ui.add_space(4.0);
+            let key_hint = if cfg.henrik_key.is_empty() {
+                "HDEV-xxxxxxxx-..."
+            } else {
+                "Saved (leave blank to keep)"
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("HenrikDev Key").size(11.5).color(SUB));
+                ui.add(egui::TextEdit::singleline(&mut self.henrik_key_input).password(true).hint_text(key_hint).desired_width(220.0));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if accent_btn(ui, "Save & Refresh Stats").clicked() {
+                    let key = self.henrik_key_input.trim().to_string();
+                    self.agent.save_riot_config(
+                        self.riot_region.clone(),
+                        self.riot_name.trim().to_string(),
+                        self.riot_tag.trim().trim_start_matches('#').to_string(),
+                        key,
+                    );
+                    self.henrik_key_input.clear();
+                    self.toast("Valorant credentials saved & refreshing...");
+                }
+                if !cfg.henrik_key.is_empty() && ghost_btn(ui, "Clear Key").clicked() {
+                    self.agent.clear_riot_key();
+                    self.toast("HenrikDev key cleared");
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        if snap.settings.is_some() {
+            card_frame().show(ui, |ui| {
+                ui.label(RichText::new("BOARD VALORANT BEHAVIOR").size(10.5).strong().color(MUTED));
+                ui.add_space(4.0);
+                if ui.checkbox(&mut self.draft.autoswitch, "Auto-switch screen when VALORANT opens").changed() {
+                    self.draft_dirty = true;
+                }
+                if ui.checkbox(&mut self.draft.enemy_stats, "Show enemy ranks & K/D on Live screen").changed() {
+                    self.draft_dirty = true;
+                }
+                ui.add_space(4.0);
+                if accent_btn(ui, "Save Board Options").clicked() {
+                    self.commit_board_settings();
+                }
+            });
+        }
+    }
+
+    fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_cancel = self.agent.cfg.snapshot().paired();
+        card_frame().show(ui, |ui| {
+            ui.label(RichText::new(tr("d_title")).size(15.0).strong().color(TEXT));
+            ui.add_space(2.0);
+            ui.label(RichText::new(tr("d_sub")).size(12.0).color(SUB));
             ui.add_space(8.0);
 
-            // Step 1
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_step1")).size(12.0).strong().color(TEXT));
+                ui.label(RichText::new(tr("d_step1")).size(11.0).strong().color(ACCENT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!self.scanning, egui::Button::new(tr("d_search")).corner_radius(7.0))
-                        .clicked()
-                    {
-                        self.start_scan();
+                    if ui.add_enabled(!self.scanning, egui::Button::new(tr("d_scan"))).clicked() {
+                        self.start_scan(ctx);
                     }
                 });
             });
             ui.add_space(4.0);
+
             for b in self.boards.clone() {
                 let selected = self.pair_ip == b.ip;
-                let border = if selected { ACCENT } else { BORDER };
-                Frame::new()
-                    .fill(ELEV)
-                    .stroke(Stroke::new(1.0, border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let label = format!("{}  ({})", b.name, b.ip);
-                            if ui.selectable_label(selected, RichText::new(label).size(12.0).color(TEXT)).clicked() {
-                                self.pair_ip = b.ip.clone();
-                            }
-                            if !b.fw.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("v{}", b.fw)).size(11.0).monospace().color(MUTED));
-                                });
-                            }
-                        });
-                    });
-                ui.add_space(3.0);
+                let lbl = format!("{}  —  {}  (v{})", b.name, b.ip, b.fw);
+                if ui.selectable_label(selected, RichText::new(lbl).color(TEXT)).clicked() {
+                    self.pair_ip = b.ip;
+                }
             }
+
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_manual")).size(11.5).color(SUB));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.pair_ip)
-                        .desired_width(180.0)
-                        .hint_text("192.168.0.105"),
-                );
+                ui.label(RichText::new(tr("d_or_ip")).size(11.5).color(SUB));
+                ui.add(egui::TextEdit::singleline(&mut self.pair_ip).hint_text("192.168.1.50").desired_width(170.0));
             });
 
             ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            // Step 2
-            ui.label(RichText::new(tr("d_step2")).size(12.0).strong().color(TEXT));
-            ui.add_space(5.0);
+            ui.label(RichText::new(tr("d_step2")).size(11.0).strong().color(ACCENT));
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.pair_busy, egui::Button::new(tr("d_show")).corner_radius(8.0))
-                    .clicked()
-                {
-                    self.start_show_code();
+                if ui.add_enabled(!self.pair_busy, egui::Button::new(tr("d_show"))).clicked() {
+                    self.start_show_code(ctx);
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.pair_pin)
-                        .desired_width(90.0)
+                        .hint_text("0000")
                         .char_limit(PIN_LENGTH)
-                        .hint_text("0000"),
+                        .desired_width(70.0),
                 );
-                if ui
-                    .add_enabled(
-                        !self.pair_busy,
-                        egui::Button::new(RichText::new(tr("d_connect")).color(BG).strong())
-                            .fill(ACCENT)
-                            .corner_radius(8.0),
-                    )
-                    .clicked()
-                {
-                    self.start_pair();
+            });
+
+            if cfg!(windows) {
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.pair_autostart, RichText::new(tr("d_autostart")).color(SUB));
+            }
+
+            if !self.pair_msg.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&self.pair_msg).size(11.5).color(if self.pair_err { RED } else { SUB }));
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.pair_busy, egui::Button::new(RichText::new(tr("d_connect")).color(BG)).fill(ACCENT)).clicked() {
+                    self.start_pair(ctx);
+                }
+                if can_cancel && ghost_btn(ui, tr("d_cancel")).clicked() {
+                    self.mode = ViewMode::Dashboard;
                 }
             });
-            ui.add_space(6.0);
-            if cfg!(windows) {
-                ui.checkbox(&mut self.pair_autostart, RichText::new(tr("d_autostart")).size(11.5).color(SUB));
-            }
-            if !self.pair_msg.is_empty() {
-                ui.add_space(4.0);
-                let c = if self.pair_err { RED } else { GREEN };
-                ui.label(RichText::new(&self.pair_msg).size(11.5).color(c));
-            }
         });
     }
 }
 
 impl eframe::App for ControlCenterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Intercept window X button -> minimize to tray unless Quitting from tray menu
+        self.drain_tray_actions(ctx);
+        self.poll_bg();
+
+        // Hide to tray on X button unless quitting
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.visible = false;
         }
 
-        self.poll_pair_bg();
         let snap = self.agent.snapshot();
-        self.drain_tray_actions(ctx, &snap);
-
-        if self.last_tray_sync.elapsed() >= Duration::from_secs(1) {
-            if let Some(ref mut tray) = self.tray {
-                tray.sync(&snap.status, &snap.ip, self.autostart_on);
-            }
-            self.last_tray_sync = Instant::now();
+        self.sync_draft_from_board(&snap);
+        self.autostart_on = self.agent.cfg.snapshot().autostart;
+        if let Some(ref mut tray) = self.tray {
+            tray.sync(&snap.status, &snap.ip, self.autostart_on);
         }
 
-        // Fixed footer bar (never clipped regardless of expanded sections)
-        egui::TopBottomPanel::bottom("footer")
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 10)))
+        // Only repaint periodically while visible — 0% GPU/CPU when hidden in tray!
+        if self.visible {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(BG).inner_margin(Margin::same(14)))
             .show(ctx, |ui| {
+                self.render_header(ui, &snap);
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                    match self.mode {
+                        ViewMode::Dashboard => match self.tab {
+                            Tab::Status => self.render_status_tab(ui, &snap, ctx),
+                            Tab::Display => self.render_display_tab(ui, &snap),
+                            Tab::Deck => self.render_deck_tab(ui, &snap),
+                            Tab::Valorant => self.render_valorant_tab(ui, &snap),
+                        },
+                        ViewMode::Pairing => self.render_pairing(ui, ctx),
+                    }
+                });
+
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if cfg!(windows) {
-                        if ui
-                            .checkbox(&mut self.autostart_on, RichText::new(tr("m_autostart")).size(12.0).color(SUB))
-                            .changed()
-                        {
-                            self.agent.set_autostart(self.autostart_on);
-                            self.autostart_on = autostart::is_enabled();
+                    if let Some((ref msg, until)) = self.save_toast {
+                        if Instant::now() < until {
+                            ui.label(RichText::new(msg).size(11.5).color(GREEN));
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(tr("btn_hide")).corner_radius(8.0)).clicked() {
+                        if ghost_btn(ui, tr("w_hide")).clicked() {
+                            self.visible = false;
                             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                         }
-                        if ui.add(egui::Button::new(tr("btn_logs")).corner_radius(8.0)).clicked() {
-                            if let Some(dir) = log_path().parent() {
-                                open_folder(dir);
+                        if ghost_btn(ui, tr("w_logs")).clicked() {
+                            if let Some(p) = log_path().parent() {
+                                open_folder(p);
                             }
                         }
                     });
                 });
             });
-
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 12)))
-            .show(ctx, |ui| {
-                self.render_header(ui, &snap);
-                ui.add_space(10.0);
-                egui::ScrollArea::vertical().show(ui, |ui| match self.mode {
-                    ViewMode::Dashboard => self.render_dashboard(ui, &snap),
-                    ViewMode::Pairing => self.render_pairing(ui),
-                });
-            });
-
-        // Smooth 1s refresh while visible (low CPU in tray)
-        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -848,5 +1167,83 @@ impl eframe::App for ControlCenterApp {
         if let Some(h) = self.agent_thread.take() {
             let _ = h.join();
         }
+    }
+}
+
+fn card_frame() -> Frame {
+    Frame::NONE
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+}
+
+fn seg_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let fill = if active { ACCENT } else { ELEV };
+    let fg = if active { BG } else { SUB };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.0).strong().color(fg))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, if active { ACCENT } else { BORDER }))
+            .corner_radius(CornerRadius::same(7)),
+    )
+}
+
+fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let fill = if active { ACCENT.linear_multiply(0.2) } else { ELEV };
+    let fg = if active { ACCENT } else { SUB };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.0).strong().color(fg))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, if active { ACCENT } else { BORDER }))
+            .corner_radius(CornerRadius::same(8)),
+    )
+}
+
+fn accent_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.0).strong().color(BG))
+            .fill(ACCENT)
+            .corner_radius(CornerRadius::same(8)),
+    )
+}
+
+fn ghost_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).color(TEXT))
+            .fill(ELEV)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(8)),
+    )
+}
+
+fn draw_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
+fn metric_row(ui: &mut egui::Ui, label: &str, pct: f64, right: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.5).strong().color(SUB));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(right).size(11.5).monospace().color(TEXT));
+        });
+    });
+    let frac = (pct / 100.0).clamp(0.0, 1.0) as f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, ELEV);
+    let mut fill = rect;
+    fill.set_right(rect.left() + rect.width() * frac);
+    ui.painter().rect_filled(fill, 3.0, color);
+    ui.add_space(4.0);
+}
+
+fn fmt_rate(kbs: f64) -> String {
+    if kbs < 0.0 {
+        "--".into()
+    } else if kbs >= 1024.0 {
+        format!("{:.1} MB/s", kbs / 1024.0)
+    } else {
+        format!("{:.0} KB/s", kbs)
     }
 }

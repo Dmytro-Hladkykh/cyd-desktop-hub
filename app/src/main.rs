@@ -6,6 +6,7 @@ mod autostart;
 mod board;
 mod config;
 mod discord;
+mod feeds;
 mod i18n;
 mod icon;
 mod macros;
@@ -17,8 +18,8 @@ mod ui;
 mod utils;
 mod valorant;
 mod winsensors;
+mod ws;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::agent::Agent;
@@ -46,7 +47,6 @@ fn main() {
         return;
     }
 
-    init_windows_runtime();
     init_logging(verbose);
 
     let cfg = SharedConfig::load();
@@ -66,7 +66,7 @@ fn main() {
     log::info!("{APP_NAME} {APP_VERSION} starting (paired={})", snap.paired());
     disable_power_throttling();
 
-    let agent = Agent::new(cfg, Arc::new(|| {}));
+    let agent = Agent::new(cfg);
 
     if headless {
         let h = agent.start();
@@ -82,9 +82,11 @@ fn main() {
 
 fn run_sensor_smoke() {
     let mut t = telemetry::Telemetry::new();
-    println!("sensors: {}", t.sensor_summary());
     for i in 0..3 {
         let s = t.sample();
+        if i == 0 {
+            println!("sensors: {}", t.sensor_summary());
+        }
         println!(
             "tick {i}: cpu={:.1}% ({:.1}C src={}) gpu={:.1}% ({:.1}C) ram={:.1}% ({})",
             s.cpu, s.cpu_t, t.cpu_temp_source, s.gpu, s.gpu_t, s.ram, s.ram_gb
@@ -93,15 +95,7 @@ fn run_sensor_smoke() {
     }
 }
 
-fn init_windows_runtime() {
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::UI::HiDpi::{SetProcessDpiAwareness, PROCESS_SYSTEM_DPI_AWARE};
-        let _ = SetProcessDpiAwareness(PROCESS_SYSTEM_DPI_AWARE);
-    }
-}
-
-/// Opt out of Windows 11 EcoQoS efficiency throttling so tray-only background polling stays under the board's 5s timeout.
+/// Opt out of Windows 11 EcoQoS efficiency throttling so tray-only background WS stays responsive.
 fn disable_power_throttling() {
     #[cfg(windows)]
     unsafe {
@@ -131,12 +125,11 @@ fn disable_power_throttling() {
 fn show_already_running() {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
 
-        let text: Vec<u16> = std::ffi::OsStr::new(tr("already")).encode_wide().chain(std::iter::once(0)).collect();
-        let title: Vec<u16> = std::ffi::OsStr::new(APP_NAME).encode_wide().chain(std::iter::once(0)).collect();
+        let text = crate::utils::to_wide(tr("already"));
+        let title = crate::utils::to_wide(APP_NAME);
         unsafe {
             MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_ICONINFORMATION);
         }

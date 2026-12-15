@@ -1,50 +1,255 @@
-//! Main background coordinator bridging Windows sensors/media/audio/Discord/VALORANT to the CYD display.
+//! v2 WebSocket coordinator bridging Windows sensors/media/audio/Discord/VALORANT/feeds to the CYD display.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::audio;
 use crate::autostart;
-use crate::board::{discover_boards, spawn_wake_listener, BoardClient, BoardError};
 use crate::config::SharedConfig;
 use crate::discord::{DiscordLink, DiscordSnapshot};
+use crate::feeds::FeedClient;
 use crate::i18n::set_lang;
 use crate::macros::{execute_action, execute_media_cmd};
 use crate::media::MediaWatcher;
 use crate::telemetry::{PcTelemetry, Telemetry};
 use crate::utils::normalize_host;
 use crate::valorant::{GameWatcher, LiveMatch};
+use crate::ws::{WsClient, WsError, WsFrame};
 
-const SCR_PC: u8 = 1 << 1;
-const SCR_VALORANT: u8 = 1 << 2;
-const SCR_LIVE: u8 = 1 << 3;
-const SCR_MEDIA: u8 = 1 << 4;
-const SCR_DECK: u8 = 1 << 5;
-const SCR_MASCOT: u8 = 1 << 7;
-// shortcut: 8-bit screen mask matching ESP32 firmware; widen to u16 if adding a 9th screen
-const SCR_MASK_DEFAULT: u8 = 0xF7;
+pub const SCR_WEATHER: u8 = 0;
+pub const SCR_PC: u8 = 1;
+pub const SCR_VALORANT: u8 = 2;
+pub const SCR_LIVE: u8 = 3;
+pub const SCR_MEDIA: u8 = 4;
+pub const SCR_DECK: u8 = 5;
+pub const SCR_TICKER: u8 = 6;
+pub const SCR_MASCOT: u8 = 7;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(1500);
-const FAST_SYNC_INTERVAL: Duration = Duration::from_millis(350);
-const CONFIG_EVERY: Duration = Duration::from_secs(120);
-const OFFLINE_THRESHOLD: u32 = 3;
-const RETRY_BACKOFF: Duration = Duration::from_secs(3);
-const ART_STALE_GAP: Duration = Duration::from_secs(4);
+const BIT_PC: u8 = 1 << SCR_PC;
+const BIT_WEATHER: u8 = 1 << SCR_WEATHER;
+const BIT_VALORANT: u8 = 1 << SCR_VALORANT;
+const BIT_LIVE: u8 = 1 << SCR_LIVE;
+const BIT_MEDIA: u8 = 1 << SCR_MEDIA;
+const BIT_DECK: u8 = 1 << SCR_DECK;
+const BIT_TICKER: u8 = 1 << SCR_TICKER;
+const BIT_MASCOT: u8 = 1 << SCR_MASCOT;
+
+const TELEMETRY_INTERVAL: Duration = Duration::from_millis(1500);
+const FAST_SYNC_INTERVAL: Duration = Duration::from_millis(300);
+const WS_POLL_SLICE: Duration = Duration::from_millis(40);
+const WEATHER_EVERY: Duration = Duration::from_secs(20 * 60);
+const TICKERS_EVERY: Duration = Duration::from_secs(5 * 60);
+const VAL_EVERY: Duration = Duration::from_secs(3 * 60);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScreenEntry {
+    pub id: u8,
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MacroEntry {
+    pub action: String,
+    pub icon: u8,
+    pub color: u8,
+    pub toggle: bool,
+    #[serde(default)]
+    pub has_icon: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BoardSettings {
+    pub city: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub tz: String,
+    pub brightness: u8,
+    pub autodim: bool,
+    pub autoswitch: bool,
+    pub lang: String,
+    pub enemy_stats: bool,
+    pub rotation: u8,
+    pub night_clock: bool,
+    pub night_brightness: u8,
+    pub theme: u8,
+    pub custom_colors: Vec<String>,
+    pub screens: Vec<ScreenEntry>,
+    pub tickers: Vec<String>,
+    pub macros: Vec<MacroEntry>,
+}
+
+impl Default for BoardSettings {
+    fn default() -> Self {
+        Self {
+            city: "Kyiv".into(),
+            lat: 50.4501,
+            lon: 30.5234,
+            tz: "EET-2EEST,M3.5.0/3,M10.5.0/4".into(),
+            brightness: 80,
+            autodim: false,
+            autoswitch: true,
+            lang: "en".into(),
+            enemy_stats: false,
+            rotation: 0,
+            night_clock: false,
+            night_brightness: 8,
+            theme: 0,
+            custom_colors: vec![
+                "#11111b".into(),
+                "#1e1e2e".into(),
+                "#cdd6f4".into(),
+                "#89b4fa".into(),
+                "#f38ba8".into(),
+            ],
+            screens: (0..8u8).map(|id| ScreenEntry { id, on: id != SCR_LIVE }).collect(),
+            tickers: vec!["BTC".into(), "ETH".into(), "USD/UAH".into(), "EUR/UAH".into()],
+            macros: vec![
+                MacroEntry { action: "sys:mic_mute".into(), icon: 0, color: 2, toggle: true, has_icon: false },
+                MacroEntry { action: "hotkey:win+shift+s".into(), icon: 1, color: 0, toggle: false, has_icon: false },
+                MacroEntry { action: "hotkey:alt+f10".into(), icon: 2, color: 1, toggle: false, has_icon: false },
+                MacroEntry { action: "media:play_pause".into(), icon: 4, color: 3, toggle: true, has_icon: false },
+                MacroEntry { action: "media:mute".into(), icon: 6, color: 4, toggle: true, has_icon: false },
+                MacroEntry { action: "hotkey:win+l".into(), icon: 3, color: 5, toggle: false, has_icon: false },
+            ],
+        }
+    }
+}
+
+impl BoardSettings {
+    pub fn screen_mask(&self) -> u8 {
+        let mut mask = 0u8;
+        for s in &self.screens {
+            if s.on && s.id < 8 {
+                mask |= 1u8 << s.id;
+            }
+        }
+        if mask == 0 { 1 } else { mask }
+    }
+
+    pub fn from_json(v: &Value) -> Self {
+        let mut d = Self::default();
+        if let Some(s) = v.get("city").and_then(|x| x.as_str()) { d.city = s.to_string(); }
+        if let Some(n) = v.get("lat").and_then(|x| x.as_f64()) { d.lat = n; }
+        if let Some(n) = v.get("lon").and_then(|x| x.as_f64()) { d.lon = n; }
+        if let Some(s) = v.get("tz").and_then(|x| x.as_str()) { d.tz = s.to_string(); }
+        if let Some(n) = v.get("brightness").and_then(|x| x.as_u64()) { d.brightness = n.clamp(10, 100) as u8; }
+        if let Some(b) = v.get("autodim").and_then(|x| x.as_bool()) { d.autodim = b; }
+        if let Some(b) = v.get("autoswitch").and_then(|x| x.as_bool()) { d.autoswitch = b; }
+        if let Some(s) = v.get("lang").and_then(|x| x.as_str()) { d.lang = if s == "uk" { "uk".into() } else { "en".into() }; }
+        if let Some(b) = v.get("enemy_stats").and_then(|x| x.as_bool()) { d.enemy_stats = b; }
+        if let Some(n) = v.get("rotation").and_then(|x| x.as_u64()) { d.rotation = (n as u8) & 3; }
+        if let Some(b) = v.get("night_clock").and_then(|x| x.as_bool()) { d.night_clock = b; }
+        if let Some(n) = v.get("night_brightness").and_then(|x| x.as_u64()) { d.night_brightness = n.clamp(1, 50) as u8; }
+        if let Some(n) = v.get("theme").and_then(|x| x.as_u64()) { d.theme = n.min(4) as u8; }
+        if let Some(arr) = v.get("custom_colors").and_then(|x| x.as_array()) {
+            if arr.len() == 5 {
+                d.custom_colors = arr.iter().map(|x| x.as_str().unwrap_or("#1e1e2e").to_string()).collect();
+            }
+        }
+        if let Some(arr) = v.get("screens").and_then(|x| x.as_array()) {
+            if arr.len() == 8 {
+                d.screens = arr
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| ScreenEntry {
+                        id: x.get("id").and_then(|v| v.as_u64()).unwrap_or(i as u64) as u8,
+                        on: x.get("on").and_then(|v| v.as_bool()).unwrap_or(true),
+                    })
+                    .collect();
+            }
+        }
+        if let Some(arr) = v.get("tickers").and_then(|x| x.as_array()) {
+            if arr.len() == 4 {
+                d.tickers = arr.iter().map(|x| x.as_str().unwrap_or("BTC").to_string()).collect();
+            }
+        }
+        if let Some(arr) = v.get("macros").and_then(|x| x.as_array()) {
+            if arr.len() == 6 {
+                d.macros = arr
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| MacroEntry {
+                        action: x.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        icon: x.get("icon").and_then(|v| v.as_u64()).unwrap_or(0) as u8,
+                        color: x.get("color").and_then(|v| v.as_u64()).unwrap_or((i % 6) as u64) as u8,
+                        toggle: x.get("toggle").and_then(|v| v.as_bool()).unwrap_or(false),
+                        has_icon: x.get("has_icon").and_then(|v| v.as_bool()).unwrap_or(false),
+                    })
+                    .collect();
+            }
+        }
+        d
+    }
+
+    pub fn to_ws_payload(&self, preview: bool) -> Value {
+        if preview {
+            return json!({
+                "t": "settings",
+                "preview": true,
+                "brightness": self.brightness,
+                "night_brightness": self.night_brightness,
+                "theme": self.theme,
+                "custom_colors": self.custom_colors,
+            });
+        }
+        json!({
+            "t": "settings",
+            "city": self.city,
+            "lat": self.lat,
+            "lon": self.lon,
+            "tz": self.tz,
+            "brightness": self.brightness,
+            "autodim": self.autodim,
+            "autoswitch": self.autoswitch,
+            "lang": self.lang,
+            "enemy_stats": self.enemy_stats,
+            "rotation": self.rotation,
+            "night_clock": self.night_clock,
+            "night_brightness": self.night_brightness,
+            "theme": self.theme,
+            "custom_colors": self.custom_colors,
+            "screens": self.screens,
+            "tickers": self.tickers,
+            "macros": self.macros.iter().map(|m| json!({
+                "action": m.action,
+                "icon": m.icon,
+                "color": m.color,
+                "toggle": m.toggle,
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AgentSnapshot {
     pub status: String, // unpaired | searching | connected | offline
     pub ip: String,
+    pub fw: String,
     pub telemetry: PcTelemetry,
-    pub cpu_temp_source: String,
     pub game_kind: String,
     pub game_score: Option<(i32, i32)>,
     pub live_enabled: bool,
     pub board_live_enabled: bool,
     pub discord: DiscordSnapshot,
+    pub settings: Option<BoardSettings>,
+    pub settings_rev: u64,
+}
+
+enum OutMsg {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+struct FeedTrigger {
+    connected: bool,
+    force_weather: bool,
+    force_tickers: bool,
+    force_val: bool,
 }
 
 struct AgentInner {
@@ -52,42 +257,52 @@ struct AgentInner {
     board_gen: u64,
     board_ip: String,
     board_token: String,
-    board_lang: String,
-    macros: Vec<String>,
-    screen_mask: u8,
+    board_fw: String,
+    settings: Option<BoardSettings>,
+    settings_rev: u64,
     telemetry: PcTelemetry,
-    cpu_temp_source: String,
     game_running: bool,
-    reconfigured: bool,
+    outbox: VecDeque<OutMsg>,
+    on_change: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone)]
 pub struct Agent {
     pub cfg: SharedConfig,
     inner: Arc<Mutex<AgentInner>>,
-    wake: Arc<(Mutex<bool>, Condvar)>,
+    feed_sig: Arc<(Mutex<FeedTrigger>, Condvar)>,
     stop: Arc<AtomicBool>,
     pub discord: DiscordLink,
     pub live: LiveMatch,
     media: MediaWatcher,
-    on_change: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Agent {
-    pub fn new(cfg: SharedConfig, on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(cfg: SharedConfig) -> Self {
         let snap = cfg.snapshot();
         let initial_status = if snap.paired() { "searching" } else { "unpaired" }.to_string();
-        let wake = Arc::new((Mutex::new(false), Condvar::new()));
+        let inner = Arc::new(Mutex::new(AgentInner {
+            status: initial_status,
+            board_gen: 1,
+            board_ip: snap.ip,
+            board_token: snap.token,
+            board_fw: String::new(),
+            settings: None,
+            settings_rev: 0,
+            telemetry: PcTelemetry::default(),
+            game_running: false,
+            outbox: VecDeque::new(),
+            on_change: Vec::new(),
+        }));
 
-        let wake_dc = wake.clone();
-        let on_ch_dc = on_change.clone();
+        let inner_dc = inner.clone();
         let discord = DiscordLink::new(
             cfg.clone(),
             Arc::new(move || {
-                let (l, cv) = &*wake_dc;
-                *l.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                cv.notify_all();
-                on_ch_dc();
+                let cbs = inner_dc.lock().unwrap_or_else(|e| e.into_inner()).on_change.clone();
+                for cb in cbs {
+                    cb();
+                }
             }),
         );
 
@@ -96,32 +311,32 @@ impl Agent {
 
         Self {
             cfg,
-            inner: Arc::new(Mutex::new(AgentInner {
-                status: initial_status,
-                board_gen: 1,
-                board_ip: snap.ip,
-                board_token: snap.token,
-                board_lang: String::new(),
-                macros: Vec::new(),
-                screen_mask: SCR_MASK_DEFAULT,
-                telemetry: PcTelemetry::default(),
-                cpu_temp_source: "none".into(),
-                game_running: false,
-                reconfigured: false,
-            })),
-            wake,
+            inner,
+            feed_sig: Arc::new((
+                Mutex::new(FeedTrigger {
+                    connected: false,
+                    force_weather: false,
+                    force_tickers: false,
+                    force_val: false,
+                }),
+                Condvar::new(),
+            )),
             stop: Arc::new(AtomicBool::new(false)),
             discord,
             live,
             media,
-            on_change,
         }
     }
 
-    pub fn nudge(&self) {
-        let (l, cv) = &*self.wake;
-        *l.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_all();
+    pub fn add_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).on_change.push(cb);
+    }
+
+    fn fire_change(&self) {
+        let cbs = self.inner.lock().unwrap_or_else(|e| e.into_inner()).on_change.clone();
+        for cb in cbs {
+            cb();
+        }
     }
 
     pub fn snapshot(&self) -> AgentSnapshot {
@@ -141,20 +356,22 @@ impl Agent {
         AgentSnapshot {
             status: g.status.clone(),
             ip: g.board_ip.clone(),
+            fw: g.board_fw.clone(),
             telemetry: g.telemetry.clone(),
-            cpu_temp_source: g.cpu_temp_source.clone(),
             game_kind,
             game_score,
             live_enabled: self.live.is_enabled(),
             board_live_enabled: self.live.is_board_enabled(),
             discord: self.discord.snapshot(),
+            settings: g.settings.clone(),
+            settings_rev: g.settings_rev,
         }
     }
 
     pub fn set_live_enabled(&self, enabled: bool) {
         self.live.set_enabled(enabled);
         self.cfg.update_and_save(|c| c.live = enabled);
-        (self.on_change)();
+        self.fire_change();
     }
 
     pub fn set_autostart(&self, enabled: bool) {
@@ -163,13 +380,116 @@ impl Agent {
         }
         let actual = autostart::is_enabled();
         self.cfg.update_and_save(|c| c.autostart = actual);
-        (self.on_change)();
+        self.fire_change();
     }
 
     pub fn set_lang_choice(&self, lang: &str) {
         set_lang(lang);
         self.cfg.update_and_save(|c| c.lang = lang.to_string());
-        (self.on_change)();
+        self.fire_change();
+    }
+
+    pub fn save_riot_config(&self, region: String, name: String, tag: String, key: String) {
+        self.cfg.update_and_save(|c| {
+            c.riot_region = region;
+            c.riot_name = name;
+            c.riot_tag = tag;
+            if !key.is_empty() {
+                c.henrik_key = key;
+            }
+        });
+        self.sync_live_config();
+        self.trigger_feeds(false, false, true);
+        self.fire_change();
+    }
+
+    pub fn clear_riot_key(&self) {
+        self.cfg.update_and_save(|c| c.henrik_key.clear());
+        self.sync_live_config();
+        self.trigger_feeds(false, false, true);
+        self.fire_change();
+    }
+
+    pub fn push_settings(&self, s: BoardSettings, preview: bool) {
+        let payload = s.to_ws_payload(preview).to_string();
+        let (loc_ch, tk_ch) = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let (lc, tc) = if let Some(ref prev) = g.settings {
+                (
+                    !preview && ((prev.lat - s.lat).abs() > 1e-5 || (prev.lon - s.lon).abs() > 1e-5),
+                    !preview && prev.tickers != s.tickers,
+                )
+            } else {
+                (!preview, !preview)
+            };
+            if !preview {
+                g.settings = Some(s);
+                g.settings_rev += 1;
+            }
+            g.outbox.push_back(OutMsg::Text(payload));
+            (lc, tc)
+        };
+        if !preview {
+            self.sync_media_watcher();
+            self.sync_live_config();
+            if loc_ch || tk_ch {
+                self.trigger_feeds(loc_ch, tk_ch, false);
+            }
+            self.fire_change();
+        }
+    }
+
+    pub fn push_macro_icon(&self, slot: u8, rgb565: Option<&[u8]>) {
+        if slot >= 6 {
+            return;
+        }
+        let mut frame = Vec::with_capacity(2 + rgb565.map_or(0, |b| b.len()));
+        frame.push(0x02);
+        frame.push(slot);
+        if let Some(bytes) = rgb565 {
+            frame.extend_from_slice(bytes);
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut s) = g.settings {
+            if let Some(m) = s.macros.get_mut(slot as usize) {
+                m.has_icon = rgb565.is_some();
+                g.settings_rev += 1;
+            }
+        }
+        g.outbox.push_back(OutMsg::Binary(frame));
+    }
+
+    pub fn trigger_touch_cal(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outbox
+            .push_back(OutMsg::Text(r#"{"t":"cal"}"#.into()));
+    }
+
+    pub fn refresh_all_feeds(&self) {
+        self.trigger_feeds(true, true, true);
+    }
+
+    fn trigger_feeds(&self, weather: bool, tickers: bool, val: bool) {
+        let (l, cv) = &*self.feed_sig;
+        let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
+        g.force_weather |= weather;
+        g.force_tickers |= tickers;
+        g.force_val |= val;
+        cv.notify_all();
+    }
+
+    fn set_feeds_connected(&self, on: bool) {
+        let (l, cv) = &*self.feed_sig;
+        let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
+        g.connected = on;
+        if on {
+            g.force_weather = true;
+            g.force_tickers = true;
+            g.force_val = true;
+        }
+        cv.notify_all();
     }
 
     pub fn set_board(&self, ip: String, token: String, board_id: String) {
@@ -184,13 +504,12 @@ impl Agent {
             g.board_gen += 1;
             g.board_ip = norm_ip;
             g.board_token = token;
-            g.reconfigured = true;
+            g.settings = None;
+            g.outbox.clear();
             g.status = "searching".into();
         }
         self.live.set_game_running(false);
-        self.live.configure(String::new(), String::new(), false, false);
-        self.nudge();
-        (self.on_change)();
+        self.fire_change();
     }
 
     pub fn stop(&self) {
@@ -198,7 +517,8 @@ impl Agent {
         self.live.stop();
         self.media.stop();
         self.discord.stop();
-        self.nudge();
+        let (_, cv) = &*self.feed_sig;
+        cv.notify_all();
     }
 
     fn set_status(&self, st: &str) {
@@ -213,7 +533,7 @@ impl Agent {
             }
         };
         if changed {
-            (self.on_change)();
+            self.fire_change();
         }
     }
 
@@ -221,11 +541,25 @@ impl Agent {
         let need = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let paired = !g.board_ip.is_empty() && !g.board_token.is_empty();
-            paired
-                && ((g.screen_mask & (SCR_MEDIA | SCR_MASCOT)) != 0
-                    || ((g.screen_mask & SCR_DECK) != 0 && g.macros.iter().any(|m| m == "media:play_pause")))
+            let (mask, has_play) = match g.settings {
+                Some(ref s) => (s.screen_mask(), s.macros.iter().any(|m| m.action == "media:play_pause")),
+                None => (0xF7, true),
+            };
+            paired && ((mask & (BIT_MEDIA | BIT_MASCOT)) != 0 || ((mask & BIT_DECK) != 0 && has_play))
         };
         self.media.set_enabled(need);
+    }
+
+    fn sync_live_config(&self) {
+        let c = self.cfg.snapshot();
+        let (enemy, live_en) = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match g.settings {
+                Some(ref s) => (s.enemy_stats, (s.screen_mask() & BIT_LIVE) != 0),
+                None => (false, false),
+            }
+        };
+        self.live.configure(c.henrik_key, c.riot_region, enemy, live_en);
     }
 
     pub fn start(&self) -> std::thread::JoinHandle<()> {
@@ -236,333 +570,375 @@ impl Agent {
             .expect("spawn agent thread")
     }
 
-    fn wait_for_wake(&self, dur: Duration) {
-        let (l, cv) = &*self.wake;
-        let w = l.lock().unwrap_or_else(|e| e.into_inner());
-        if *w || self.stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let _ = cv.wait_timeout(w, dur);
+    fn spawn_feeds_thread(&self) -> std::thread::JoinHandle<()> {
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("feeds".into())
+            .spawn(move || me.feeds_loop())
+            .expect("spawn feeds thread")
     }
 
-    fn clear_wake(&self) {
-        let (l, _) = &*self.wake;
-        *l.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    fn feeds_loop(&self) {
+        let feeds = FeedClient::new();
+        let mut last_wx: Option<Instant> = None;
+        let mut last_tk: Option<Instant> = None;
+        let mut last_val: Option<Instant> = None;
+
+        while !self.stop.load(Ordering::Relaxed) {
+            let (connected, fw, ft, fv) = {
+                let (l, cv) = &*self.feed_sig;
+                let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
+                if !g.connected && !self.stop.load(Ordering::Relaxed) {
+                    let _ = cv.wait_timeout(g, Duration::from_secs(2));
+                    continue;
+                }
+                let res = (g.connected, g.force_weather, g.force_tickers, g.force_val);
+                g.force_weather = false;
+                g.force_tickers = false;
+                g.force_val = false;
+                res
+            };
+            if !connected || self.stop.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            let settings = self.inner.lock().unwrap_or_else(|e| e.into_inner()).settings.clone();
+            let Some(s) = settings else {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            };
+            let mask = s.screen_mask();
+            let now = Instant::now();
+
+            if (mask & BIT_WEATHER != 0 || s.night_clock) && (fw || last_wx.map_or(true, |t| now.duration_since(t) >= WEATHER_EVERY)) {
+                let msg = feeds.fetch_weather(s.lat, s.lon).to_string();
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
+                last_wx = Some(Instant::now());
+            }
+
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            if (mask & BIT_TICKER != 0) && (ft || last_tk.map_or(true, |t| Instant::now().duration_since(t) >= TICKERS_EVERY)) {
+                let msg = feeds.fetch_tickers(&s.tickers).to_string();
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
+                last_tk = Some(Instant::now());
+            }
+
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            if (mask & BIT_VALORANT != 0) && (fv || last_val.map_or(true, |t| Instant::now().duration_since(t) >= VAL_EVERY)) {
+                let c = self.cfg.snapshot();
+                if c.valorant_configured() {
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .outbox
+                        .push_back(OutMsg::Text(r#"{"t":"val","busy":true}"#.into()));
+                }
+                let msg = feeds.fetch_valorant(&c.riot_region, &c.riot_name, &c.riot_tag, &c.henrik_key).to_string();
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
+                last_val = Some(Instant::now());
+            }
+
+            let (l, cv) = &*self.feed_sig;
+            let g = l.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.force_weather && !g.force_tickers && !g.force_val && !self.stop.load(Ordering::Relaxed) {
+                let _ = cv.wait_timeout(g, Duration::from_secs(5));
+            }
+        }
+    }
+
+    fn handle_ws_text(&self, txt: &str, gen: u64, fast_sync: &mut bool) {
+        let Ok(doc) = serde_json::from_str::<Value>(txt) else { return };
+        let kind = doc.get("t").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "settings" => {
+                let fw = doc.get("fw").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let id = doc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if let Some(sv) = doc.get("settings") {
+                    let parsed = BoardSettings::from_json(sv);
+                    {
+                        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.board_gen != gen {
+                            return;
+                        }
+                        if !fw.is_empty() { g.board_fw = fw; }
+                        g.settings = Some(parsed.clone());
+                        g.settings_rev += 1;
+                    }
+                    if !id.is_empty() {
+                        self.cfg.update_and_save(|c| {
+                            if c.id.is_empty() { c.id = id; }
+                        });
+                    }
+                    self.sync_media_watcher();
+                    self.sync_live_config();
+                    self.set_feeds_connected(true);
+                    self.fire_change();
+                }
+            }
+            "cmd" => {
+                let cmd = doc.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+                if cmd == "refresh:val" {
+                    self.trigger_feeds(false, false, true);
+                } else if cmd == "refresh:all" {
+                    self.trigger_feeds(true, true, true);
+                } else if let Some(idx_s) = cmd.strip_prefix("macro:") {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        let act = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .settings
+                            .as_ref()
+                            .and_then(|s| s.macros.get(idx))
+                            .map(|m| m.action.clone())
+                            .unwrap_or_default();
+                        if !act.is_empty() && execute_action(&act, &self.discord) {
+                            *fast_sync = true;
+                            if act.starts_with("media:") {
+                                self.media.nudge();
+                            }
+                        }
+                    }
+                } else if execute_media_cmd(cmd) {
+                    *fast_sync = true;
+                    self.media.nudge();
+                }
+            }
+            _ => {}
+        }
     }
 
     fn run_loop(&self) {
         let live_h = self.live.start();
         let media_h = self.media.start();
         let discord_h = self.discord.start();
-
-        let inner_w = self.inner.clone();
-        let me_w = self.clone();
-        let wake_h = spawn_wake_listener(
-            move || {
-                let g = inner_w.lock().unwrap_or_else(|e| e.into_inner());
-                if !g.board_ip.is_empty() && !g.board_token.is_empty() {
-                    Some(g.board_ip.clone())
-                } else {
-                    None
-                }
-            },
-            move || me_w.nudge(),
-            self.stop.clone(),
-        );
+        let feeds_h = self.spawn_feeds_thread();
 
         let mut telemetry = Telemetry::new();
         let mut game = GameWatcher::new();
-        let mut client: Option<BoardClient> = None;
-        let mut cur_gen = 0u64;
-        let mut config_at = Instant::now() - CONFIG_EVERY;
-        let mut last_ok_at: Option<Instant> = None;
-        let mut sent_art: Option<(Option<(String, String)>, bool)> = None;
         let mut fails = 0u32;
-        let mut down_since = Instant::now();
 
         while !self.stop.load(Ordering::Relaxed) {
-            let started = Instant::now();
             let (gen, ip, token) = {
-                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                g.reconfigured = false;
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 (g.board_gen, g.board_ip.clone(), g.board_token.clone())
             };
 
             if ip.is_empty() || token.is_empty() {
-                client = None;
+                self.set_feeds_connected(false);
                 self.live.set_game_running(false);
-                self.live.configure(String::new(), String::new(), false, false);
                 self.media.set_enabled(false);
                 self.set_status("unpaired");
-                self.clear_wake();
-                self.wait_for_wake(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(400));
                 continue;
             }
 
-            if gen != cur_gen || client.is_none() {
-                match BoardClient::new(&ip, token.clone()) {
-                    Ok(c) => {
-                        client = Some(c);
-                        cur_gen = gen;
-                        config_at = Instant::now() - CONFIG_EVERY;
-                        last_ok_at = None;
-                        sent_art = None;
-                        fails = 0;
-                    }
-                    Err(e) => {
-                        log::warn!("invalid board host: {e}");
-                        self.set_status("unpaired");
-                        std::thread::sleep(Duration::from_secs(1));
-                        continue;
-                    }
-                }
-            }
-
-            let board = client.as_mut().unwrap();
-
-            // Clear wake right before polling so any UDP nudge arriving during HTTP POST isn't dropped
-            self.clear_wake();
-
-            let poll_res: Result<bool, BoardError> = (|| {
-                if config_at.elapsed() >= CONFIG_EVERY {
-                    let conf = board.agent_config()?;
-                    if self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen {
-                        return Ok(false);
-                    }
-                    let hkey = conf.get("henrik_key").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let reg = conf.get("region").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let enemy = conf.get("enemy_stats").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let live_en = conf.get("live_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-                    self.live.configure(hkey, reg, enemy, live_en);
-
-                    let mut lang_changed = false;
-                    {
-                        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(arr) = conf.get("macros").and_then(|v| v.as_array()) {
-                            g.macros = arr
-                                .iter()
-                                .map(|v| v.as_str().unwrap_or("").to_string())
-                                .collect();
-                        }
-                        if let Some(m) = conf.get("screen_mask").and_then(|v| v.as_u64()) {
-                            g.screen_mask = (m & 0xFF) as u8;
-                        }
-                        if let Some(l) = conf.get("lang").and_then(|v| v.as_str()) {
-                            if !l.is_empty() && l != g.board_lang {
-                                g.board_lang = l.to_string();
-                                set_lang(l);
-                                lang_changed = true;
-                            }
-                        }
-                    }
-                    self.sync_media_watcher();
-                    let cfg_id = conf.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let cfg_lang = conf.get("lang").and_then(|v| v.as_str()).unwrap_or("");
-                    if !cfg_id.is_empty() || lang_changed {
-                        self.cfg.update_and_save(|c| {
-                            if c.id.is_empty() && !cfg_id.is_empty() {
-                                c.id = cfg_id.to_string();
-                            }
-                            if lang_changed && !cfg_lang.is_empty() {
-                                c.lang = cfg_lang.to_string();
-                            }
-                        });
-                        if lang_changed {
-                            (self.on_change)();
-                        }
-                    }
-                    config_at = Instant::now();
-                }
-
-                let (mask, macros) = {
-                    let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    (g.screen_mask, g.macros.clone())
-                };
-                let need_tel = (mask & (SCR_PC | SCR_MASCOT)) != 0;
-                let need_game = (mask & (SCR_VALORANT | SCR_LIVE)) != 0;
-                let need_art = (mask & SCR_MEDIA) != 0;
-                let need_audio = (mask & SCR_DECK) != 0
-                    && macros.iter().any(|a| a == "media:mute" || a == "sys:mic_mute");
-                let need_discord = (mask & SCR_DECK) != 0
-                    && macros.iter().any(|a| a.starts_with("discord:"));
-
-                let tel = if need_tel { telemetry.sample() } else { PcTelemetry::default() };
-                let game_running = if need_game {
-                    let r = game.is_running();
-                    self.live.set_game_running(r);
-                    r
-                } else {
-                    game.running = false;
-                    self.live.set_game_running(false);
-                    false
-                };
-
-                let mut payload = serde_json::to_value(&tel).unwrap_or_else(|_| json!({"cpu":0.0,"ram":0.0}));
-                payload["game"] = json!(if game_running { "valorant" } else { "" });
-                if let Some(lv) = self.live.latest() {
-                    if let Ok(v) = serde_json::to_value(&lv) {
-                        payload["live"] = v;
-                    }
-                }
-                if let Some(md) = self.media.latest() {
-                    if let Ok(v) = serde_json::to_value(&md) {
-                        payload["media"] = v;
-                    }
-                }
-                if need_audio {
-                    let ms = audio::get_mute_states();
-                    if let Some(a) = ms.audio_muted {
-                        payload["audio_muted"] = json!(a);
-                    }
-                    if let Some(m) = ms.mic_muted {
-                        payload["mic_muted"] = json!(m);
-                    }
-                }
-                if need_discord {
-                    if let Some((dm, dd)) = self.discord.wire_state() {
-                        payload["discord_mute"] = json!(dm);
-                        payload["discord_deaf"] = json!(dd);
-                    }
-                }
-
-                let resp = board.post_pc(&payload)?;
-                // Verify board wasn't switched mid-request
-                if self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen {
-                    return Ok(false);
-                }
-
-                let now = Instant::now();
-                if last_ok_at.map_or(false, |t| now.duration_since(t) > ART_STALE_GAP) {
-                    sent_art = None;
-                }
-                last_ok_at = Some(now);
-
-                let mut ran_cmd = false;
-                if let Some(cmd) = resp.get("cmd").and_then(|v| v.as_str()) {
-                    if let Some(idx_s) = cmd.strip_prefix("macro:") {
-                        if let Ok(idx) = idx_s.parse::<usize>() {
-                            if let Some(act) = macros.get(idx) {
-                                if !act.is_empty() && execute_action(act, &self.discord) {
-                                    ran_cmd = true;
-                                    if act.starts_with("media:") {
-                                        self.media.nudge();
-                                    }
-                                }
-                            }
-                        }
-                    } else if execute_media_cmd(cmd) {
-                        ran_cmd = true;
-                        self.media.nudge();
-                    }
-                }
-                if resp.get("sync").and_then(|v| v.as_bool()) == Some(true) {
-                    config_at = Instant::now() - CONFIG_EVERY;
-                }
-
-                if need_art {
-                    let (art_key, art_bytes) = self.media.art_snapshot();
-                    let sig = (art_key.clone(), !art_bytes.is_empty());
-                    if sent_art.as_ref() != Some(&sig) {
-                        if art_bytes.is_empty() && art_key.is_none() && sent_art.is_none() {
-                            sent_art = Some(sig);
-                        } else {
-                            match board.post_media_art(&art_bytes) {
-                                Ok(_) => sent_art = Some(sig),
-                                Err(BoardError::Unauthorized) => return Err(BoardError::Unauthorized),
-                                Err(e) => log::debug!("media art upload skipped: {e}"),
-                            }
-                        }
-                    }
-                }
-
-                {
-                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.board_gen == gen {
-                        g.telemetry = tel;
-                        g.cpu_temp_source = telemetry.cpu_temp_source.to_string();
-                        g.game_running = game_running;
-                    }
-                }
-                Ok(ran_cmd)
-            })();
-
-            match poll_res {
-                Ok(fast_sync) => {
-                    if fails > 0 {
-                        log::info!("board reachable again after {fails} failed attempts ({:.0}s)", down_since.elapsed().as_secs_f64());
-                    }
+            match WsClient::connect(&ip, &token, Duration::from_secs(3)) {
+                Ok(mut ws) => {
                     fails = 0;
                     self.set_status("connected");
-                    let delay = if fast_sync {
-                        FAST_SYNC_INTERVAL
-                    } else {
-                        POLL_INTERVAL.saturating_sub(started.elapsed()).max(Duration::from_millis(50))
-                    };
-                    self.wait_for_wake(delay);
-                }
-                Err(BoardError::Unauthorized) => {
-                    log::warn!("board rejected the token: unpaired");
-                    let mut was_cur = false;
-                    {
-                        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if g.board_gen == gen {
-                            g.board_token.clear();
-                            g.board_gen += 1;
-                            was_cur = true;
+                    let mut next_tel = Instant::now();
+                    let mut last_ping = Instant::now();
+                    let mut sent_art: Option<(Option<(String, String)>, bool)> = None;
+                    let mut fast_sync = false;
+
+                    while !self.stop.load(Ordering::Relaxed) {
+                        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen {
+                            break;
                         }
-                    }
-                    if was_cur {
-                        self.cfg.update_and_save(|c| c.token.clear());
-                        self.live.set_game_running(false);
-                        self.set_status("unpaired");
-                    }
-                    client = None;
-                }
-                Err(e) => {
-                    if self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen {
-                        continue;
-                    }
-                    fails += 1;
-                    if fails == 1 {
-                        down_since = Instant::now();
-                        log::info!("board not reachable: {e}");
-                    }
-                    sent_art = None;
-                    if fails >= OFFLINE_THRESHOLD {
-                        self.set_status("offline");
-                        // Only reset fails if the board actually moved to a NEW IP
-                        let saved_id = self.cfg.snapshot().id;
-                        for info in discover_boards() {
-                            if (saved_id.is_empty() || info.id == saved_id) && info.ip != board.ip {
-                                log::info!("board moved {} -> {}", board.ip, info.ip);
-                                board.ip = info.ip.clone();
-                                self.cfg.update_and_save(|c| c.ip = info.ip.clone());
-                                {
-                                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                                    if g.board_gen == gen {
-                                        g.board_ip = info.ip;
+
+                        // 1. Drain outbound UI/Feed messages immediately
+                        let mut io_err = false;
+                        loop {
+                            let msg = self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.pop_front();
+                            let Some(m) = msg else { break };
+                            let res = match m {
+                                OutMsg::Text(s) => ws.send_text(&s),
+                                OutMsg::Binary(b) => ws.send_binary(&b),
+                            };
+                            if let Err(e) = res {
+                                log::info!("ws send failed: {e}");
+                                io_err = true;
+                                break;
+                            }
+                        }
+                        if io_err {
+                            break;
+                        }
+
+                        // 2. Poll incoming WS frames (instant <10 ms button response!)
+                        match ws.poll_frame(WS_POLL_SLICE) {
+                            Ok(Some(WsFrame::Text(txt))) => {
+                                self.handle_ws_text(&txt, gen, &mut fast_sync);
+                                if fast_sync {
+                                    next_tel = Instant::now() + FAST_SYNC_INTERVAL;
+                                }
+                            }
+                            Ok(Some(_)) | Ok(None) => {}
+                            Err(WsError::Unauthorized) => {
+                                self.clear_token_if_gen(gen);
+                                break;
+                            }
+                            Err(e) => {
+                                log::info!("ws closed: {e}");
+                                break;
+                            }
+                        }
+
+                        // 3. Push PC telemetry + binary album art on schedule
+                        let now = Instant::now();
+                        if now >= next_tel {
+                            fast_sync = false;
+                            next_tel = now + TELEMETRY_INTERVAL;
+                            let (mask, macros) = {
+                                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                match g.settings {
+                                    Some(ref s) => (s.screen_mask(), s.macros.clone()),
+                                    None => (0xF7, Vec::new()),
+                                }
+                            };
+                            let need_tel = (mask & (BIT_PC | BIT_MASCOT)) != 0;
+                            let need_game = (mask & (BIT_VALORANT | BIT_LIVE)) != 0;
+                            let need_art = (mask & BIT_MEDIA) != 0;
+                            let need_audio = (mask & BIT_DECK) != 0
+                                && macros.iter().any(|m| m.action == "media:mute" || m.action == "sys:mic_mute");
+                            let need_discord = (mask & BIT_DECK) != 0
+                                && macros.iter().any(|m| m.action.starts_with("discord:"));
+
+                            let tel = if need_tel { telemetry.sample() } else { PcTelemetry::default() };
+                            let game_running = if need_game {
+                                let r = game.is_running();
+                                self.live.set_game_running(r);
+                                r
+                            } else {
+                                game.running = false;
+                                self.live.set_game_running(false);
+                                false
+                            };
+
+                            let mut payload = serde_json::to_value(&tel).unwrap_or_else(|_| json!({"cpu":0.0,"ram":0.0}));
+                            payload["t"] = json!("pc");
+                            payload["game"] = json!(if game_running { "valorant" } else { "" });
+                            if let Some(lv) = self.live.latest() {
+                                if let Ok(v) = serde_json::to_value(&lv) { payload["live"] = v; }
+                            }
+                            if let Some(md) = self.media.latest() {
+                                if let Ok(v) = serde_json::to_value(&md) { payload["media"] = v; }
+                            }
+                            if need_audio {
+                                let ms = audio::get_mute_states();
+                                if let Some(a) = ms.audio_muted { payload["audio_muted"] = json!(a); }
+                                if let Some(m) = ms.mic_muted { payload["mic_muted"] = json!(m); }
+                            }
+                            if need_discord {
+                                if let Some((dm, dd)) = self.discord.wire_state() {
+                                    payload["discord_mute"] = json!(dm);
+                                    payload["discord_deaf"] = json!(dd);
+                                }
+                            }
+
+                            if let Err(e) = ws.send_text(&payload.to_string()) {
+                                log::info!("ws pc push failed: {e}");
+                                break;
+                            }
+
+                            if need_art {
+                                let (art_key, art_bytes) = self.media.art_snapshot();
+                                let sig = (art_key.clone(), !art_bytes.is_empty());
+                                if sent_art.as_ref() != Some(&sig) {
+                                    if art_bytes.is_empty() && art_key.is_none() && sent_art.is_none() {
+                                        sent_art = Some(sig);
+                                    } else {
+                                        let mut bin = Vec::with_capacity(1 + art_bytes.len());
+                                        bin.push(0x01);
+                                        bin.extend_from_slice(&art_bytes);
+                                        if ws.send_binary(&bin).is_ok() {
+                                            sent_art = Some(sig);
+                                        }
                                     }
                                 }
-                                config_at = Instant::now() - CONFIG_EVERY;
-                                fails = 0;
-                                (self.on_change)();
+                            }
+
+                            {
+                                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                if g.board_gen == gen {
+                                    g.telemetry = tel;
+                                    g.game_running = game_running;
+                                }
+                            }
+                        }
+
+                        if last_ping.elapsed() >= Duration::from_secs(15) {
+                            last_ping = Instant::now();
+                            if ws.send_ping().is_err() {
                                 break;
                             }
                         }
                     }
-                    let backoff = if fails == 1 { Duration::from_secs(1) } else { RETRY_BACKOFF };
-                    self.wait_for_wake(backoff);
+
+                    ws.close();
+                    self.set_feeds_connected(false);
                 }
+                Err(WsError::Unauthorized) => {
+                    self.clear_token_if_gen(gen);
+                    continue;
+                }
+                Err(e) => {
+                    fails += 1;
+                    if fails == 1 {
+                        log::info!("board ws unreachable: {e}");
+                    }
+                    if fails >= 2 {
+                        self.set_status("offline");
+                    }
+                }
+            }
+
+            // Interruptible reconnect sleep (1.5 s first retry, 4 s afterwards; no LAN auto-roaming)
+            let wait_ms = if fails <= 1 { 1500 } else { 4000 };
+            for _ in 0..(wait_ms / 100) {
+                if self.stop.load(Ordering::Relaxed)
+                    || self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
 
-        // Cleanly stop & join all child threads
         self.live.stop();
         self.media.stop();
         self.discord.stop();
+        let (_, cv) = &*self.feed_sig;
+        cv.notify_all();
         let _ = live_h.join();
         let _ = media_h.join();
         let _ = discord_h.join();
-        let _ = wake_h.join();
+        let _ = feeds_h.join();
+    }
+
+    fn clear_token_if_gen(&self, gen: u64) {
+        log::warn!("board rejected the token: unpaired");
+        let mut was_cur = false;
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.board_gen == gen {
+                g.board_token.clear();
+                g.board_gen += 1;
+                g.settings = None;
+                was_cur = true;
+            }
+        }
+        if was_cur {
+            self.cfg.update_and_save(|c| c.token.clear());
+            self.live.set_game_running(false);
+            self.set_status("unpaired");
+        }
     }
 }

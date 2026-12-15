@@ -245,7 +245,7 @@ fn build_local_riot_agent() -> ureq::Agent {
 
 pub struct GameWatcher {
     sys: System,
-    next_check: Instant,
+    next_check: Option<Instant>,
     pub running: bool,
 }
 
@@ -253,15 +253,15 @@ impl GameWatcher {
     pub fn new() -> Self {
         Self {
             sys: System::new(),
-            next_check: Instant::now() - Duration::from_secs(10),
+            next_check: None,
             running: false,
         }
     }
 
     pub fn is_running(&mut self) -> bool {
         let now = Instant::now();
-        if now >= self.next_check {
-            self.next_check = now + Duration::from_secs(4);
+        if self.next_check.map_or(true, |t| now >= t) {
+            self.next_check = Some(now + Duration::from_secs(4));
             self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
             let found = self.sys.processes().values().any(|p| {
                 let n = p.name().to_string_lossy().to_ascii_lowercase();
@@ -440,7 +440,6 @@ impl RiotClient {
             tail = combined[combined.ceil_char_boundary_compat(keep)..].to_string();
         }
         if self.version.is_none() {
-            // shortcut: hardcoded client platform & fallback version if valorant-api.com is unreachable
             let fetched = self
                 .remote_http
                 .get("https://valorant-api.com/v1/version")
@@ -448,7 +447,8 @@ impl RiotClient {
                 .ok()
                 .and_then(|r| r.into_json::<Value>().ok())
                 .and_then(|v| v.get("data")?.get("riotClientVersion")?.as_str().map(String::from));
-            self.version = Some(fetched.or(ci_ver).unwrap_or_else(|| "release-00.00-shipping-0-0".into()));
+            // Only cache a real version so transient failures don't poison the session permanently.
+            self.version = fetched.or(ci_ver);
         }
         Ok(())
     }
@@ -456,17 +456,15 @@ impl RiotClient {
     fn remote_get(&mut self, host: &str, path: &str) -> Result<Value, (u16, String)> {
         let access = self.access.as_deref().unwrap_or("");
         let ent = self.entitlement.as_deref().unwrap_or("");
-        let ver = self.version.as_deref().unwrap_or("");
-        let platform = base64::engine::general_purpose::STANDARD.encode(
-            r#"{"platformType":"PC","platformOS":"Windows","platformOSVersion":"10.0.19042.1.256.64bit","platformChipset":"Unknown"}"#,
-        );
+        let ver = self.version.as_deref().unwrap_or("release-00.00-shipping-0-0");
+        const PLATFORM_B64: &str = "eyJwbGF0Zm9ybVR5cGUiOiJQQyIsInBsYXRmb3JtT1MiOiJXaW5kb3dzIiwicGxhdGZvcm1PU1ZlcnNpb24iOiIxMC4wLjE5MDQyLjEuMjU2LjY0Yml0IiwicGxhdGZvcm1DaGlwc2V0IjoiVW5rbm93biJ9";
         let url = format!("https://{host}{path}");
         let req = self
             .remote_http
             .get(&url)
             .set("Authorization", &format!("Bearer {access}"))
             .set("X-Riot-Entitlements-JWT", ent)
-            .set("X-Riot-ClientPlatform", &platform)
+            .set("X-Riot-ClientPlatform", PLATFORM_B64)
             .set("X-Riot-ClientVersion", ver);
         match req.call() {
             Ok(r) => r.into_json::<Value>().map_err(|e| (0, e.to_string())),
@@ -647,6 +645,7 @@ struct LiveShared {
 #[derive(Clone)]
 pub struct LiveMatch {
     shared: Arc<Mutex<LiveShared>>,
+    wake: Arc<std::sync::Condvar>,
     stop: Arc<AtomicBool>,
 }
 
@@ -664,7 +663,15 @@ impl LiveMatch {
                 reset_stored: false,
                 latest: None,
             })),
+            wake: Arc::new(std::sync::Condvar::new()),
             stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn wait_interruptible(&self, dur: Duration) {
+        let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.stop.load(Ordering::Relaxed) {
+            let _ = self.wake.wait_timeout(g, dur);
         }
     }
 
@@ -715,6 +722,7 @@ impl LiveMatch {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.notify_all();
     }
 
     pub fn start(&self) -> std::thread::JoinHandle<()> {
@@ -734,7 +742,7 @@ impl LiveMatch {
         let mut kd: HashMap<String, Option<f64>> = HashMap::new();
         let mut stored_tried: HashSet<String> = HashSet::new();
         let mut match_kd: HashMap<String, HashMap<String, (i32, i32)>> = HashMap::new();
-        let mut henrik_pause_until = Instant::now() - Duration::from_secs(1);
+        let mut henrik_pause_until: Option<Instant> = None;
         let mut warned = false;
         let mut was_active = false;
 
@@ -762,7 +770,7 @@ impl LiveMatch {
                 stored_tried.clear();
                 match_kd.clear();
                 self.shared.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
-                std::thread::sleep(Duration::from_secs(1));
+                self.wait_interruptible(Duration::from_secs(1));
                 continue;
             }
             was_active = true;
@@ -774,7 +782,7 @@ impl LiveMatch {
             }
             if reset_stored {
                 stored_tried.clear();
-                henrik_pause_until = Instant::now() - Duration::from_secs(1);
+                henrik_pause_until = None;
             }
 
             let res = poll_live_once(
@@ -806,11 +814,11 @@ impl LiveMatch {
                     }
                     self.shared.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
                     if code == 429 {
-                        std::thread::sleep(Duration::from_secs(10));
+                        self.wait_interruptible(Duration::from_secs(10));
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(3));
+            self.wait_interruptible(Duration::from_secs(3));
         }
     }
 }
@@ -828,7 +836,7 @@ fn poll_live_once(
     kd: &mut HashMap<String, Option<f64>>,
     stored_tried: &mut HashSet<String>,
     match_kd: &mut HashMap<String, HashMap<String, (i32, i32)>>,
-    henrik_pause_until: &mut Instant,
+    henrik_pause_until: &mut Option<Instant>,
 ) -> Result<Option<LivePayload>, (u16, String)> {
     riot.ensure_tokens().map_err(|e| (0, e))?;
     let pres = riot.my_presence().map_err(|e| (0, e))?;
@@ -916,7 +924,7 @@ fn poll_live_once(
     // Fill K/D: HenrikDev stored-matches first, Riot history fallback (skip when riot_budget < 3)
     let mut riot_budget: i32 = 8;
     let mut stored_budget: i32 = 4;
-    let mut can_stored = !henrik_key.is_empty() && Instant::now() >= *henrik_pause_until;
+    let mut can_stored = !henrik_key.is_empty() && henrik_pause_until.map_or(true, |t| Instant::now() >= t);
 
     for s in &stat_subjects {
         if kd.contains_key(s) {
@@ -932,7 +940,7 @@ fn poll_live_once(
                     continue;
                 }
             }
-            if Instant::now() < *henrik_pause_until {
+            if henrik_pause_until.map_or(false, |t| Instant::now() < t) {
                 can_stored = false;
             }
         }
@@ -1043,7 +1051,7 @@ fn fetch_kd_stored(
     henrik_key: &str,
     henrik_region: &str,
     cur_match_id: Option<&str>,
-    pause_until: &mut Instant,
+    pause_until: &mut Option<Instant>,
 ) -> Option<(i32, i32, i32)> {
     let reg = riot
         .region
@@ -1062,12 +1070,12 @@ fn fetch_kd_stored(
         let body: Value = match resp {
             Ok(r) => r.into_json().ok()?,
             Err(ureq::Error::Status(429, _)) => {
-                *pause_until = Instant::now() + Duration::from_secs(60);
+                *pause_until = Some(Instant::now() + Duration::from_secs(60));
                 return None;
             }
             Err(ureq::Error::Status(401 | 403, _)) => {
                 log::warn!("HenrikDev rejected the API key");
-                *pause_until = Instant::now() + Duration::from_secs(600);
+                *pause_until = Some(Instant::now() + Duration::from_secs(600));
                 return None;
             }
             Err(_) => return None,
