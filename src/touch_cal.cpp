@@ -26,7 +26,7 @@ static const uint32_t DONE_DELAY_MS = 1200;
 
 static ThemePalette s_th;
 
-static XPT2046_Touchscreen *s_ts;
+static TouchRawFn s_readRaw = nullptr;
 static StoredCal s_cal;
 static bool s_valid = false;
 
@@ -61,8 +61,8 @@ static void applyCal(const float k[6], int rx, int ry, int &x, int &y) {
     y = (int)lroundf(k[3] * rx + k[4] * ry + k[5]);
 }
 
-void touchCalInit(XPT2046_Touchscreen *ts) {
-    s_ts = ts;
+void touchCalInit(TouchRawFn readRaw) {
+    s_readRaw = readRaw;
     Preferences p;
     if (p.begin(NVS_NAMESPACE, true)) {
         if (p.getBytesLength("tcal") == sizeof(s_cal)) p.getBytes("tcal", &s_cal, sizeof(s_cal));
@@ -239,9 +239,9 @@ void touchCalTick() {
         finish(false);
         return;
     }
-    bool down = s_ts->touched();
-    TS_Point p = down ? s_ts->getPoint() : TS_Point(0, 0, 0);
-    if (down && p.z >= MIN_PRESSURE_Z) {
+    int rx = 0, ry = 0, rz = 0;
+    if (s_readRaw) s_readRaw(rx, ry, rz);
+    if (rz >= MIN_PRESSURE_Z) {
         if (!s_pressed) {
             s_pressed = true;
             s_samples = 0;
@@ -249,8 +249,8 @@ void touchCalTick() {
             setTargetColor(s_th.green);
         } else if (s_samples < MAX_SAMPLES) {
             // Skip the noisy first settling sample on initial contact
-            s_sumX += p.x;
-            s_sumY += p.y;
+            s_sumX += rx;
+            s_sumY += ry;
             ++s_samples;
         }
     } else if (s_pressed) {

@@ -1,28 +1,25 @@
 #include "network.h"
+#include "web_portal.h"
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <ArduinoJson.h>
 #include <time.h>
 
-static const char *const HENRIK_HOST = "https://api.henrikdev.xyz";
 static const char *const OPEN_METEO_HOST = "https://api.open-meteo.com";
 static const char *const COINGECKO_HOST = "https://api.coingecko.com";
 static const char *const BINANCE_HOST = "https://api.binance.com";
 static const char *const FX_HOST = "https://open.er-api.com";
 static const char *const FX_FALLBACK_HOST = "https://cdn.jsdelivr.net";
-static const uint32_t CLOCK_READY_FALLBACK_MS = 30000UL;
-static const uint32_t NET_LOOP_POLL_MS = 300UL;
+static const uint32_t NET_LOOP_POLL_MS = 500UL;
 static const uint32_t WIFI_WAIT_MS = 1000UL;
 static const int ERR_LOW_HEAP = -100;
 static volatile bool s_netReady = false;
 
-// Single-instance netTask scratch storage kept off the task stack so mbedTLS
-// handshakes and ArduinoJson recursion keep ~1.4 KB of extra stack headroom.
+// Single-instance netTask scratch kept off the task stack for mbedTLS headroom.
 static UserSettings s_netSettings;
 static union {
     WeatherData weather;
-    ValorantData val;
     TickerData tickers;
 } s_netScratch;
 
@@ -32,7 +29,8 @@ void networkSetReady(bool ready) {
 
 class BufferedTlsStream : public Stream {
 public:
-    BufferedTlsStream(WiFiClient &c, uint32_t timeoutMs) : _c(c), _timeout(timeoutMs) {}
+    BufferedTlsStream(WiFiClient &c, uint32_t totalTimeoutMs)
+        : _c(c), _deadline(millis() + totalTimeoutMs) {}
     int available() override { return (int)(_len - _pos) + _c.available(); }
     int read() override {
         if (_pos >= _len && !fill()) return -1;
@@ -47,7 +45,6 @@ public:
 
 private:
     bool fill() {
-        uint32_t t0 = millis();
         for (;;) {
             int n = _c.available();
             if (n > 0) {
@@ -55,12 +52,15 @@ private:
                 int r = _c.read(_buf, n);
                 if (r > 0) { _len = r; _pos = 0; return true; }
             }
-            if ((!_c.connected() && _c.available() == 0) || millis() - t0 > _timeout) { _len = _pos = 0; return false; }
+            if ((!_c.connected() && _c.available() == 0) || (int32_t)(millis() - _deadline) >= 0) {
+                _len = _pos = 0;
+                return false;
+            }
             vTaskDelay(pdMS_TO_TICKS(2));
         }
     }
     WiFiClient &_c;
-    uint32_t _timeout;
+    uint32_t _deadline;
     uint8_t _buf[256];
     size_t _len = 0, _pos = 0;
 };
@@ -82,25 +82,12 @@ static String urlEncode(const char *s) {
     return out;
 }
 
-static const char *httpErrText(int code) {
-    switch (code) {
-        case 401: case 403: return "API key rejected";
-        case 404:           return "Player not found";
-        case 408:           return "API timeout";
-        case 429:           return "Rate limited";
-        default:            return nullptr;
-    }
-}
-
-static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
-                        const JsonDocument &filter, bool &jsonOk) {
+static int httpsGetJson(const String &url, JsonDocument &doc, const JsonDocument &filter, bool &jsonOk) {
     jsonOk = false;
-    if (WiFi.status() != WL_CONNECTED) return -1;
-    // A short dip (web request, redraw, Wi-Fi bookkeeping) is common right after
-    // boot: wait it out instead of skipping until the next retry interval.
+    if (WiFi.status() != WL_CONNECTED || g_state.otaBusy) return -1;
     for (uint32_t t0 = millis(); millis() - t0 < NET_HEAP_WAIT_MS;) {
         if (ESP.getFreeHeap() >= NET_MIN_HEAP && ESP.getMaxAllocHeap() >= NET_MIN_BLOCK) break;
-        if (g_state.otaBusy) return -1;
+        if (g_state.otaBusy || webWsConnected()) return -1;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     if (ESP.getFreeHeap() < NET_MIN_HEAP || ESP.getMaxAllocHeap() < NET_MIN_BLOCK) {
@@ -109,7 +96,7 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
         return ERR_LOW_HEAP;
     }
     WiFiClientSecure client;
-    // shortcut: TLS certs unverified (MITM can read HenrikDev apiKey/spoof feeds), upgrade to setCACertBundle when flash budget allows
+    // shortcut: fallback offline Weather/Tickers skip TLS cert verification (no API keys sent); upgrade to setCACertBundle if flash budget allows
     client.setInsecure();
     client.setHandshakeTimeout(10);
     HTTPClient http;
@@ -119,7 +106,6 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
     http.setConnectTimeout(NET_CONNECT_TIMEOUT_MS);
     http.setUserAgent("CYD-Desktop-Hub/" FW_VERSION);
     if (!http.begin(client, url)) return -1;
-    if (auth && *auth) http.addHeader("Authorization", auth);
     http.addHeader("Accept-Encoding", "identity");
     http.addHeader("Accept", "application/json");
 
@@ -127,7 +113,7 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
     if (code == HTTP_CODE_OK) {
         BufferedTlsStream bs(client, NET_HTTP_TIMEOUT_MS);
         DeserializationError err = deserializeJson(
-            doc, bs, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(32));
+            doc, bs, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(24));
         jsonOk = !err;
         if (err) Serial.printf("[net] JSON error: %s\n", err.c_str());
     } else if (code < 0) {
@@ -138,7 +124,7 @@ static int httpsGetJson(const String &url, const char *auth, JsonDocument &doc,
     }
     http.end();
     client.stop();
-    vTaskDelay(pdMS_TO_TICKS(250));
+    vTaskDelay(pdMS_TO_TICKS(200));
     return code;
 }
 
@@ -150,19 +136,6 @@ void networkApplyTime(const char *tz) {
 
 bool timeIsValid() {
     return time(nullptr) > TIME_VALID_EPOCH;
-}
-
-static time_t localDayStart(time_t now) {
-    struct tm lt;
-    stateLock();
-    localtime_r(&now, &lt);
-    lt.tm_hour = 0;
-    lt.tm_min = 0;
-    lt.tm_sec = 0;
-    lt.tm_isdst = -1;
-    time_t res = mktime(&lt);
-    stateUnlock();
-    return res;
 }
 
 static int weekdayFromIso(const char *iso) {
@@ -200,7 +173,7 @@ static bool fetchWeather(const UserSettings &s) {
 
     JsonDocument doc;
     bool ok = false;
-    int code = httpsGetJson(url, nullptr, doc, filter, ok);
+    int code = httpsGetJson(url, doc, filter, ok);
 
     WeatherData &w = s_netScratch.weather;
     stateLock();
@@ -209,7 +182,6 @@ static bool fetchWeather(const UserSettings &s) {
 
     if (code != 200 || !ok || doc["current"].isNull()) {
         snprintf(w.error, sizeof(w.error), "Weather error %d", code);
-        Serial.printf("[net] weather failed: %d\n", code);
         stateLock();
         strlcpy(g_state.weather.error, w.error, sizeof(w.error));
         g_state.dirtyWeather = true;
@@ -240,224 +212,8 @@ static bool fetchWeather(const UserSettings &s) {
     g_state.weather = w;
     g_state.dirtyWeather = true;
     stateUnlock();
-    Serial.printf("[net] weather ok: %.1fC code %d\n", w.temp, w.code);
+    Serial.printf("[net] offline weather ok: %.1fC code %d\n", w.temp, w.code);
     return true;
-}
-
-static bool fetchValMmr(const UserSettings &s, const String &region, const String &name, const String &tag,
-                        ValorantData &v) {
-    JsonDocument filter;
-    JsonObject cd = filter["data"]["current_data"].to<JsonObject>();
-    cd["currenttier"] = true;
-    cd["currenttierpatched"] = true;
-    cd["ranking_in_tier"] = true;
-    cd["mmr_change_to_last_game"] = true;
-
-    JsonDocument doc;
-    bool ok = false;
-    String url = String(HENRIK_HOST) + "/valorant/v2/mmr/" + region + "/" + name + "/" + tag;
-    int code = httpsGetJson(url, s.apiKey, doc, filter, ok);
-    if (code == 200 && ok && !doc["data"]["current_data"].isNull()) {
-        JsonObject c = doc["data"]["current_data"];
-        strlcpy(v.rank, c["currenttierpatched"] | "Unrated", sizeof(v.rank));
-        for (char *p = v.rank; *p; ++p) *p = (char)toupper((unsigned char)*p);
-        v.tier = c["currenttier"] | 0;
-        v.rr = c["ranking_in_tier"] | 0;
-        v.lastChange = c["mmr_change_to_last_game"] | 0;
-        v.valid = true;
-        v.error[0] = '\0';
-        return true;
-    }
-    const char *t = httpErrText(code);
-    if (t) strlcpy(v.error, t, sizeof(v.error));
-    else snprintf(v.error, sizeof(v.error), "MMR error %d", code);
-    Serial.printf("[net] mmr failed: %d\n", code);
-    return false;
-}
-
-static time_t isoToEpoch(const char *iso) {
-    int y, mo, d, hh, mm, ss;
-    if (!iso || sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) != 6) return 0;
-    if (y < 2000 || mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
-    long yr = y - (mo <= 2 ? 1 : 0);
-    long era = (yr >= 0 ? yr : yr - 399) / 400;
-    unsigned yoe = (unsigned)(yr - era * 400);
-    unsigned doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    long days = era * 146097L + (long)doe - 719468L;
-    return (time_t)(days * 86400L + hh * 3600L + mm * 60L + ss);
-}
-
-static int fetchValMatches(const UserSettings &s, const String &region, const String &name, const String &tag,
-                           ValorantData &v) {
-    JsonDocument filter;
-    JsonObject m = filter["data"][0].to<JsonObject>();
-    m["meta"]["started_at"] = true;
-    m["teams"]["red"] = true;
-    m["teams"]["blue"] = true;
-    JsonObject st = m["stats"].to<JsonObject>();
-    st["team"] = true;
-    st["kills"] = true;
-    st["deaths"] = true;
-    st["shots"]["head"] = true;
-    st["shots"]["body"] = true;
-    st["shots"]["leg"] = true;
-    st["headshots"] = true;
-    st["bodyshots"] = true;
-    st["legshots"] = true;
-
-    JsonDocument doc;
-    bool ok = false;
-    String url = String(HENRIK_HOST) + "/valorant/v1/stored-matches/" + region + "/" + name + "/" + tag +
-                 "?mode=competitive&size=" + String(VAL_RECENT_MATCHES);
-    uint32_t t0 = millis();
-    int code = httpsGetJson(url, s.apiKey, doc, filter, ok);
-    Serial.printf("[net] matches: %d ok=%d in %lums, heap %u\n",
-                  code, ok ? 1 : 0, (unsigned long)(millis() - t0), ESP.getFreeHeap());
-
-    if (code != 200 || !ok) {
-        if (!v.error[0]) {
-            const char *t = httpErrText(code);
-            if (t) strlcpy(v.error, t, sizeof(v.error));
-            else if (code == 200) strlcpy(v.error, "Matches parse error", sizeof(v.error));
-            else snprintf(v.error, sizeof(v.error), "Matches error %d", code);
-        }
-        return code == 200 ? -2 : code;
-    }
-
-    long kills = 0, deaths = 0, hs = 0, shots = 0;
-    int wins = 0, games = 0, sw = 0, sl = 0;
-    int8_t results[VAL_RECENT_MATCHES];
-    int nres = 0;
-    time_t dayStart = timeIsValid() ? localDayStart(time(nullptr)) : 0;
-
-    for (JsonObject match : doc["data"].as<JsonArray>()) {
-        JsonObject st2 = match["stats"];
-        if (st2.isNull()) continue;
-
-        const char *team = st2["team"] | "";
-        int redScore = match["teams"]["red"] | -1;
-        int blueScore = match["teams"]["blue"] | -1;
-        int8_t res = 2;
-        if (redScore >= 0 && blueScore >= 0) {
-            if (redScore == blueScore) res = 2;
-            else if (strcasecmp(team, "red") == 0) res = (redScore > blueScore) ? 1 : 0;
-            else if (strcasecmp(team, "blue") == 0) res = (blueScore > redScore) ? 1 : 0;
-        }
-
-        kills  += st2["kills"] | 0;
-        deaths += st2["deaths"] | 0;
-        long h = st2["shots"]["head"].is<long>() ? (long)st2["shots"]["head"] : (long)(st2["headshots"] | 0);
-        long b = st2["shots"]["body"].is<long>() ? (long)st2["shots"]["body"] : (long)(st2["bodyshots"] | 0);
-        long l = st2["shots"]["leg"].is<long>()  ? (long)st2["shots"]["leg"]  : (long)(st2["legshots"] | 0);
-        hs    += h;
-        shots += h + b + l;
-        games++;
-        if (res == 1) wins++;
-        if (nres < VAL_RECENT_MATCHES) results[nres++] = res;
-
-        time_t start = isoToEpoch(match["meta"]["started_at"] | "");
-        if (dayStart > 0 && start >= dayStart) {
-            if (res == 1) sw++;
-            else if (res == 0) sl++;
-        }
-    }
-
-    v.hasMatches = games > 0;
-    v.kd = deaths > 0 ? (float)kills / deaths : (float)kills;
-    v.hsPct = shots > 0 ? 100.0f * hs / shots : 0.0f;
-    v.winrate = games > 0 ? (int)lroundf(100.0f * wins / games) : 0;
-    v.sessW = sw;
-    v.sessL = sl;
-    v.sessValid = dayStart > 0;
-    for (int i = 0; i < 5; ++i) {
-        int src = 4 - i;
-        v.last5[i] = (src < nres) ? results[src] : -1;
-    }
-    return 200;
-}
-
-static void fetchValHistory(const UserSettings &s, const String &region, const String &name, const String &tag,
-                            ValorantData &v) {
-    JsonDocument filter;
-    filter["data"][0]["mmr_change_to_last_game"] = true;
-    filter["data"][0]["date_raw"] = true;
-    filter["data"][0]["elo"] = true;
-    filter["data"][0]["season_id"] = true;
-
-    JsonDocument doc;
-    bool ok = false;
-    String url = String(HENRIK_HOST) + "/valorant/v1/mmr-history/" + region + "/" + name + "/" + tag;
-    int code = httpsGetJson(url, s.apiKey, doc, filter, ok);
-    if (code != 200 || !ok) {
-        v.sessRRValid = false;
-        return;
-    }
-
-    time_t dayStart = timeIsValid() ? localDayStart(time(nullptr)) : 0;
-    int sum = 0, rn = 0, actSum = 0, histW = 0, histL = 0;
-    int16_t revElo[RR_HIST_LEN];
-    const char *actSeason = nullptr;
-    for (JsonObject e : doc["data"].as<JsonArray>()) {
-        int chg = e["mmr_change_to_last_game"] | 0;
-        long ts = e["date_raw"] | 0L;
-        if (dayStart > 0 && ts >= dayStart) {
-            sum += chg;
-            if (chg > 0) histW++;
-            else if (chg < 0) histL++;
-        }
-
-        const char *sid = e["season_id"] | "";
-        if (!actSeason && sid[0]) actSeason = sid;
-        bool sameAct = !actSeason || !sid[0] || strcmp(sid, actSeason) == 0;
-        int elo = e["elo"] | 0;
-        if (sameAct && elo > 0 && rn < RR_HIST_LEN) {
-            revElo[rn++] = (int16_t)constrain(elo, 0, 30000);
-            actSum += chg;
-        }
-    }
-    v.rrHistN = (uint8_t)rn;
-    for (int i = 0; i < rn; ++i) v.rrHist[i] = revElo[rn - 1 - i];
-    v.actDelta = (int16_t)constrain(actSum, -9999, 9999);
-    // If the user played > VAL_RECENT_MATCHES games today, mmr-history sees more of them.
-    if (dayStart > 0 && (histW + histL) > (v.sessW + v.sessL)) {
-        v.sessW = histW;
-        v.sessL = histL;
-        v.sessValid = true;
-    }
-    v.sessRR = sum;
-    v.sessRRValid = dayStart > 0;
-}
-
-static bool fetchValorant(const UserSettings &s) {
-    ValorantData &v = s_netScratch.val;
-    uint32_t gen;
-    stateLock();
-    v = g_state.val;
-    gen = g_state.valGen;
-    g_state.valorantBusy = true;
-    g_state.dirtyValorant = true;
-    stateUnlock();
-
-    String name = urlEncode(s.riotName);
-    String tag  = urlEncode(s.riotTag);
-    String region = s.region;
-
-    if (fetchValMmr(s, region, name, tag, v) && !g_state.otaBusy && WiFi.status() == WL_CONNECTED) {
-        int mCode = fetchValMatches(s, region, name, tag, v);
-        // Skip the 3rd TLS request if we just got rate-limited, ran low on heap, or lost link.
-        if (!g_state.otaBusy && WiFi.status() == WL_CONNECTED && mCode != 429 && mCode != ERR_LOW_HEAP) {
-            fetchValHistory(s, region, name, tag, v);
-        }
-    }
-
-    v.updatedMs = millis();
-    stateLock();
-    if (g_state.valGen == gen) g_state.val = v;
-    g_state.valorantBusy = false;
-    g_state.dirtyValorant = true;
-    stateUnlock();
-    return v.valid && !v.error[0];
 }
 
 struct CryptoMap { const char *sym; const char *cgId; };
@@ -500,11 +256,8 @@ static bool fetchFiatRates(const String &url, const char *rootKey, bool lower, T
     }
     JsonDocument doc;
     bool ok = false;
-    int code = httpsGetJson(url, nullptr, doc, filter, ok);
-    if (code != 200 || !ok || doc[rootKey].isNull()) {
-        Serial.printf("[net] fx %s failed: %d\n", rootKey, code);
-        return false;
-    }
+    int code = httpsGetJson(url, doc, filter, ok);
+    if (code != 200 || !ok || doc[rootKey].isNull()) return false;
     JsonObject rates = doc[rootKey];
     bool fiatOk = false;
     for (int i = 0; i < TICKER_COUNT; ++i) {
@@ -550,12 +303,11 @@ static bool fetchTickers(const UserSettings &s) {
             f0["current_price"] = true;
             f0["price_change_percentage_24h"] = true;
             f0["sparkline_in_7d"]["price"] = true;
-
             JsonDocument doc;
             bool ok = false;
             String url = String(COINGECKO_HOST) + "/api/v3/coins/markets?vs_currency=usd&ids=" + cgIds +
                          "&sparkline=true&price_change_percentage=24h";
-            int code = httpsGetJson(url, nullptr, doc, filter, ok);
+            int code = httpsGetJson(url, doc, filter, ok);
             if (code == 200 && ok && doc.is<JsonArray>()) {
                 for (JsonObject obj : doc.as<JsonArray>()) {
                     const char *cgId = obj["id"] | "";
@@ -582,12 +334,9 @@ static bool fetchTickers(const UserSettings &s) {
                         if (td.items[i].valid) { anyOk = true; cryptoOk = true; }
                     }
                 }
-            } else {
-                Serial.printf("[net] coingecko failed: %d\n", code);
             }
         }
 
-        // Fast Binance fallback (separate scope frees CoinGecko JsonDocuments before TLS)
         if (!cryptoOk) {
             String syms = "[";
             int cnt = 0;
@@ -610,15 +359,16 @@ static bool fetchTickers(const UserSettings &s) {
             JsonDocument bDoc;
             bool bOk = false;
             String bUrl = String(BINANCE_HOST) + "/api/v3/ticker/24hr?symbols=" + urlEncode(syms.c_str());
-            int bCode = httpsGetJson(bUrl, nullptr, bDoc, bFilter, bOk);
+            int bCode = httpsGetJson(bUrl, bDoc, bFilter, bOk);
             if (bCode == 200 && bOk && bDoc.is<JsonArray>()) {
                 for (JsonObject obj : bDoc.as<JsonArray>()) {
                     const char *bs = obj["symbol"] | "";
                     float price = atof(obj["lastPrice"] | "0");
                     float chg = atof(obj["priceChangePercent"] | "0");
                     for (int i = 0; i < TICKER_COUNT; ++i) {
-                        String want = String(td.items[i].id) + "USDT";
-                        if (!want.equalsIgnoreCase(bs)) continue;
+                        char want[16];
+                        snprintf(want, sizeof(want), "%sUSDT", td.items[i].id);
+                        if (strcasecmp(want, bs) != 0) continue;
                         td.items[i].valid = isfinite(price) && price > 0.0f;
                         td.items[i].price = price;
                         td.items[i].change24h = isfinite(chg) ? chg : 0.0f;
@@ -626,27 +376,29 @@ static bool fetchTickers(const UserSettings &s) {
                         if (td.items[i].valid) anyOk = true;
                     }
                 }
-            } else {
-                Serial.printf("[net] binance fallback failed: %d\n", bCode);
             }
         }
     }
 
     if (needFiat) {
-        bool fiatOk = fetchFiatRates(String(FX_HOST) + "/v6/latest/USD", "rates", false, td, anyOk);
-        if (!fiatOk) {
+        if (!fetchFiatRates(String(FX_HOST) + "/v6/latest/USD", "rates", false, td, anyOk)) {
             fetchFiatRates(String(FX_FALLBACK_HOST) + "/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json",
                            "usd", true, td, anyOk);
         }
     }
 
-    td.error = !anyOk;
     stateLock();
     if (anyOk) {
         for (int i = 0; i < TICKER_COUNT; ++i) {
-            // Only overwrite slots whose ticker ID still matches current settings
             if (strcmp(td.items[i].id, g_state.settings.tickers[i]) != 0) continue;
-            if (td.items[i].valid) g_state.tickers.items[i] = td.items[i];
+            if (!td.items[i].valid) continue;
+            // Preserve existing 7d sparkline when Binance fallback returns no history.
+            if (td.items[i].histN == 0 && g_state.tickers.items[i].histN > 0 &&
+                strcmp(g_state.tickers.items[i].id, td.items[i].id) == 0) {
+                memcpy(td.items[i].hist, g_state.tickers.items[i].hist, sizeof(td.items[i].hist));
+                td.items[i].histN = g_state.tickers.items[i].histN;
+            }
+            g_state.tickers.items[i] = td.items[i];
         }
         g_state.tickers.error = false;
     } else {
@@ -654,55 +406,40 @@ static bool fetchTickers(const UserSettings &s) {
     }
     g_state.dirtyTickers = true;
     stateUnlock();
-    Serial.printf("[net] tickers %s\n", anyOk ? "ok" : "failed");
     return anyOk;
 }
 
 static void netTask(void *) {
-    uint32_t lastWeather = 0, lastVal = 0, lastTickers = 0;
-    bool weatherDone = false, valDone = false, tickersDone = false;
+    uint32_t lastWeather = 0, lastTickers = 0;
+    bool weatherDone = false, tickersDone = false;
     uint32_t weatherRetry = WEATHER_INTERVAL_MS;
-    uint32_t valRetry = VALORANT_INTERVAL_MS;
     uint32_t tickerRetry = TICKER_INTERVAL_MS;
-    int lastLocalYday = -1;
 
     for (;;) {
-        if (!s_netReady || WiFi.status() != WL_CONNECTED || g_state.otaBusy) {
+        // Hybrid v2: when the PC companion is connected over WebSocket, the PC fetches
+        // Weather, Tickers, and VALORANT with proper TLS and pushes them over WS.
+        // ESP32 only polls Weather & Tickers autonomously while PC is offline.
+        if (!s_netReady || WiFi.status() != WL_CONNECTED || g_state.otaBusy || webWsConnected()) {
             vTaskDelay(pdMS_TO_TICKS(WIFI_WAIT_MS));
             continue;
         }
 
         UserSettings &s = s_netSettings;
-        bool clockReady = timeIsValid() || millis() > CLOCK_READY_FALLBACK_MS;
         stateLock();
         s = g_state.settings;
         bool fw = g_state.forceWeather;
         bool ft = g_state.forceTickers;
+        uint32_t wxPcMs = g_state.weatherPcMs;
+        uint32_t tkPcMs = g_state.tickersPcMs;
         g_state.forceWeather = false;
         g_state.forceTickers = false;
-        bool fv = false;
-        if (clockReady || !settingsValConfigured(s)) {
-            fv = g_state.forceValorant;
-            g_state.forceValorant = false;
-        }
         stateUnlock();
 
-        if (timeIsValid()) {
-            time_t tnow = time(nullptr);
-            struct tm lt;
-            stateLock();
-            localtime_r(&tnow, &lt);
-            stateUnlock();
-            if (lastLocalYday != -1 && lt.tm_yday != lastLocalYday) {
-                fv = true;
-            }
-            lastLocalYday = lt.tm_yday;
-        }
-
         uint32_t now = millis();
-
+        bool wxFreshFromPc = wxPcMs && (now - wxPcMs < WEATHER_INTERVAL_MS);
         bool wxNeeded = screenEnabled(s, SCR_WEATHER) || s.nightClock;
-        if (!g_state.otaBusy && wxNeeded && (fw || !weatherDone || now - lastWeather >= weatherRetry)) {
+        if (!g_state.otaBusy && !webWsConnected() && wxNeeded && !wxFreshFromPc &&
+            (fw || !weatherDone || now - lastWeather >= weatherRetry)) {
             bool ok = fetchWeather(s);
             lastWeather = millis();
             weatherDone = true;
@@ -710,24 +447,8 @@ static void netTask(void *) {
         }
 
         now = millis();
-        bool valNeeded = screenEnabled(s, SCR_VALORANT);
-        bool valConfigured = settingsValConfigured(s);
-
-        clockReady = timeIsValid() || now > CLOCK_READY_FALLBACK_MS;
-        if (!g_state.otaBusy && valNeeded && valConfigured && clockReady && (fv || !valDone || now - lastVal >= valRetry)) {
-            bool ok = fetchValorant(s);
-            lastVal = millis();
-            valDone = true;
-            valRetry = ok ? VALORANT_INTERVAL_MS : VALORANT_RETRY_MS;
-        } else if (!g_state.otaBusy && valNeeded && !valConfigured && fv) {
-            stateLock();
-            strlcpy(g_state.val.error, "Set Riot ID in web panel", sizeof(g_state.val.error));
-            g_state.dirtyValorant = true;
-            stateUnlock();
-        }
-
-        now = millis();
-        if (!g_state.otaBusy && screenEnabled(s, SCR_TICKER) &&
+        bool tkFreshFromPc = tkPcMs && (now - tkPcMs < TICKER_INTERVAL_MS);
+        if (!g_state.otaBusy && !webWsConnected() && screenEnabled(s, SCR_TICKER) && !tkFreshFromPc &&
             (ft || !tickersDone || now - lastTickers >= tickerRetry)) {
             bool ok = fetchTickers(s);
             lastTickers = millis();
@@ -740,8 +461,5 @@ static void netTask(void *) {
 }
 
 void networkStart() {
-    // Idle priority: a TLS handshake or a long JSON parse is CPU-bound for seconds.
-    // At priority 1 it starved IDLE0 while OTA flash writes also stalled core 0,
-    // and the task watchdog fired. Time slicing with IDLE0 keeps it fed.
     xTaskCreatePinnedToCore(netTask, "net", NET_TASK_STACK, nullptr, tskIDLE_PRIORITY, nullptr, 0);
 }

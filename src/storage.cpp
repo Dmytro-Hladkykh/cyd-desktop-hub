@@ -13,7 +13,6 @@ void storageDefaults(UserSettings &s) {
     s.lat = 50.4501f;
     s.lon = 30.5234f;
     strlcpy(s.tz, "EET-2EEST,M3.5.0/3,M10.5.0/4", sizeof(s.tz));
-    strlcpy(s.region, "eu", sizeof(s.region));
     s.brightness = BRIGHTNESS_DEFAULT;
     s.autoDim = false;
     s.autoSwitch = true;
@@ -34,12 +33,12 @@ void storageDefaults(UserSettings &s) {
     for (int i = 0; i < TICKER_COUNT; ++i) strlcpy(s.tickers[i], DEF_TICKERS[i], sizeof(s.tickers[i]));
 
     static const MacroSlot DEF_MACROS[MACRO_COUNT] = {
-        {"Mute Mic",   "sys:mic_mute",       0,  2, 1},
-        {"Screenshot", "hotkey:win+shift+s", 1,  0, 0},
-        {"Save Clip",  "hotkey:alt+f10",     2,  1, 0},
-        {"Play/Pause", "media:play_pause",   4,  3, 1},
-        {"Mute Audio", "media:mute",         6,  4, 1},
-        {"Lock PC",    "hotkey:win+l",       3,  5, 0},
+        {"sys:mic_mute",       0, 2, 1},
+        {"hotkey:win+shift+s", 1, 0, 0},
+        {"hotkey:alt+f10",     2, 1, 0},
+        {"media:play_pause",   4, 3, 1},
+        {"media:mute",         6, 4, 1},
+        {"hotkey:win+l",       3, 5, 0},
     };
     memcpy(s.macros, DEF_MACROS, sizeof(s.macros));
 }
@@ -54,13 +53,6 @@ void storageLoad(UserSettings &s) {
     if (isfinite(lat) && lat >= -90.0f && lat <= 90.0f) s.lat = lat;
     if (isfinite(lon) && lon >= -180.0f && lon <= 180.0f) s.lon = lon;
     p.getString("tz", s.tz, sizeof(s.tz));
-    char reg[sizeof(s.region)];
-    strlcpy(reg, s.region, sizeof(reg));
-    p.getString("region", reg, sizeof(reg));
-    if (validRegion(reg)) strlcpy(s.region, reg, sizeof(s.region));
-    p.getString("rname", s.riotName, sizeof(s.riotName));
-    p.getString("rtag", s.riotTag, sizeof(s.riotTag));
-    p.getString("apikey", s.apiKey, sizeof(s.apiKey));
     s.brightness = constrain(p.getUChar("bright", s.brightness), BRIGHTNESS_MIN, BRIGHTNESS_MAX);
     s.autoDim = p.getBool("autodim", s.autoDim);
     s.autoSwitch = p.getBool("autosw", s.autoSwitch);
@@ -106,10 +98,9 @@ void storageLoad(UserSettings &s) {
             if (validTickerId(tk[i])) strlcpy(s.tickers[i], tk[i], sizeof(s.tickers[i]));
         }
     }
-    if (p.getBytesLength("macros") == sizeof(s.macros)) {
-        p.getBytes("macros", s.macros, sizeof(s.macros));
+    if (p.getBytesLength("macros2") == sizeof(s.macros)) {
+        p.getBytes("macros2", s.macros, sizeof(s.macros));
         for (int i = 0; i < MACRO_COUNT; ++i) {
-            s.macros[i].label[sizeof(s.macros[i].label) - 1] = '\0';
             s.macros[i].action[sizeof(s.macros[i].action) - 1] = '\0';
             if (s.macros[i].icon >= MACRO_ICON_COUNT) s.macros[i].icon = 0;
             if (s.macros[i].color >= MACRO_COLOR_COUNT) s.macros[i].color = i % MACRO_COLOR_COUNT;
@@ -124,33 +115,32 @@ void storageLoad(UserSettings &s) {
     p.end();
 }
 
-void storageSave(const UserSettings &s) {
+bool storageSave(const UserSettings &s) {
     Preferences p;
-    if (!p.begin(NVS_NAMESPACE, false)) return;
-    p.putString("city", s.city);
-    p.putFloat("lat", s.lat);
-    p.putFloat("lon", s.lon);
-    p.putString("tz", s.tz);
-    p.putString("region", s.region);
-    p.putString("rname", s.riotName);
-    p.putString("rtag", s.riotTag);
-    p.putString("apikey", s.apiKey);
-    p.putUChar("bright", s.brightness);
-    p.putBool("autodim", s.autoDim);
-    p.putBool("autosw", s.autoSwitch);
-    p.putUChar("lang", s.lang);
-    p.putBool("enemy", s.showEnemyStats);
-    p.putUChar("rot", s.rotation);
-    p.putBool("nightclk", s.nightClock);
-    p.putUChar("nightbr", s.nightBrightness);
-    p.putUChar("theme", s.theme);
-    p.putBytes("ctheme", s.customColors, sizeof(s.customColors));
-    p.putBytes("sord", s.screenOrder, sizeof(s.screenOrder));
-    p.putUChar("smask", s.screenMask);
-    p.putBytes("ticks", s.tickers, sizeof(s.tickers));
-    p.putBytes("macros", s.macros, sizeof(s.macros));
-    p.putBytes("paired", s.paired, sizeof(s.paired));
+    if (!p.begin(NVS_NAMESPACE, false)) return false;
+    bool ok = true;
+    ok &= p.putString("city", s.city) == strlen(s.city);
+    ok &= p.putFloat("lat", s.lat) == sizeof(float);
+    ok &= p.putFloat("lon", s.lon) == sizeof(float);
+    ok &= p.putString("tz", s.tz) == strlen(s.tz);
+    ok &= p.putUChar("bright", s.brightness) == 1;
+    ok &= p.putBool("autodim", s.autoDim) == 1;
+    ok &= p.putBool("autosw", s.autoSwitch) == 1;
+    ok &= p.putUChar("lang", s.lang) == 1;
+    ok &= p.putBool("enemy", s.showEnemyStats) == 1;
+    ok &= p.putUChar("rot", s.rotation) == 1;
+    ok &= p.putBool("nightclk", s.nightClock) == 1;
+    ok &= p.putUChar("nightbr", s.nightBrightness) == 1;
+    ok &= p.putUChar("theme", s.theme) == 1;
+    ok &= p.putBytes("ctheme", s.customColors, sizeof(s.customColors)) == sizeof(s.customColors);
+    ok &= p.putBytes("sord", s.screenOrder, sizeof(s.screenOrder)) == sizeof(s.screenOrder);
+    ok &= p.putUChar("smask", s.screenMask) == 1;
+    ok &= p.putBytes("ticks", s.tickers, sizeof(s.tickers)) == sizeof(s.tickers);
+    ok &= p.putBytes("macros2", s.macros, sizeof(s.macros)) == sizeof(s.macros);
+    ok &= p.putBytes("paired", s.paired, sizeof(s.paired)) == sizeof(s.paired);
     p.end();
+    if (!ok) Serial.println("[storage] NVS save failed");
+    return ok;
 }
 
 static const esp_partition_t *iconPart() {

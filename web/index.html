@@ -1,1649 +1,179 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
 <title>CYD Desktop Hub</title>
 <style>
-:root{
-  --bg:#0b0d12;
-  --surface:#12151e;
-  --elev:#191d29;
-  --elev2:#222738;
-  --border:rgba(255,255,255,.08);
-  --border-hi:rgba(255,255,255,.16);
-  --text:#eef1f8;
-  --sub:#9aa3b8;
-  --muted:#677089;
-  --accent:#7c9cff;
-  --accent-2:#a78bfa;
-  --green:#34d399;
-  --green-bg:rgba(52,211,153,.12);
-  --amber:#fbbf24;
-  --amber-bg:rgba(251,191,36,.12);
-  --red:#f87171;
-  --red-bg:rgba(248,113,113,.12);
-  --radius:16px;
-  --r-sm:10px;
-}
-*{box-sizing:border-box}
-html,body{margin:0;padding:0;min-height:100%}
-body{
-  background:
-    radial-gradient(900px 420px at 15% -10%, rgba(124,156,255,.14), transparent 60%),
-    radial-gradient(700px 360px at 90% -15%, rgba(167,139,250,.11), transparent 55%),
-    var(--bg);
-  color:var(--text);
-  font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Inter,sans-serif;
-  -webkit-font-smoothing:antialiased;
-}
-button,input,select{font:inherit;color:inherit}
-a{color:var(--accent);text-decoration:none}
-a:hover{text-decoration:underline}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-
-.shell{max-width:780px;margin:0 auto;padding:24px 18px 56px}
-
-/* Top bar */
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:20px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:12px}
-.logo{
-  width:38px;height:38px;border-radius:11px;flex:none;
-  background:linear-gradient(135deg,var(--accent-2),var(--accent));
-  display:grid;place-items:center;
-  box-shadow:0 6px 20px rgba(124,156,255,.28);
-}
-.logo svg{width:20px;height:20px;color:#0b0d12}
-.brand-txt h1{margin:0;font-size:17px;font-weight:700;letter-spacing:-.2px;line-height:1.2}
-.brand-txt p{margin:2px 0 0;font-size:12px;color:var(--muted)}
-.top-right{display:flex;align-items:center;gap:10px}
-.conn-pill{
-  display:inline-flex;align-items:center;gap:7px;
-  padding:6px 11px;border-radius:999px;
-  background:var(--surface);border:1px solid var(--border);
-  font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums;
-}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
-.dot.off{background:var(--red);box-shadow:none}
-.lang-seg{
-  display:inline-flex;background:var(--surface);border:1px solid var(--border);
-  border-radius:999px;padding:3px;gap:2px;
-}
-.lang-seg button{
-  border:none;background:transparent;color:var(--muted);
-  font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;
-  cursor:pointer;transition:background .15s,color .15s;
-}
-.lang-seg button.on{background:var(--elev2);color:var(--text)}
-
-/* Overview status strip */
-.status-bar{
-  display:grid;grid-template-columns:repeat(3,1fr);gap:10px;
-  margin-bottom:20px;
-}
-@media(max-width:620px){.status-bar{grid-template-columns:1fr}}
-.st-tile{
-  display:flex;align-items:center;gap:11px;
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:13px;padding:11px 14px;
-}
-.st-ico{
-  width:34px;height:34px;border-radius:10px;flex:none;
-  display:grid;place-items:center;background:var(--elev);color:var(--sub);
-}
-.st-ico.ok{background:var(--green-bg);color:var(--green)}
-.st-ico.warn{background:var(--amber-bg);color:var(--amber)}
-.st-ico svg{width:17px;height:17px}
-.st-meta{min-width:0}
-.st-k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
-.st-v{font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* Stepper */
-.stepper{
-  display:grid;grid-template-columns:repeat(4,1fr);gap:8px;
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--radius);padding:6px;margin-bottom:18px;
-}
-@media(max-width:620px){.stepper{grid-template-columns:repeat(2,1fr)}}
-.step-btn{
-  display:flex;align-items:center;gap:9px;width:100%;
-  border:1px solid transparent;background:transparent;
-  padding:9px 11px;border-radius:11px;cursor:pointer;text-align:left;
-  transition:background .15s,border-color .15s,color .15s;
-}
-.step-btn:hover{background:rgba(255,255,255,.03)}
-.step-btn.active{background:var(--elev);border-color:var(--border-hi)}
-.step-num{
-  width:24px;height:24px;border-radius:50%;flex:none;
-  display:grid;place-items:center;font-size:12px;font-weight:700;
-  background:var(--elev2);color:var(--sub);transition:all .15s;
-}
-.step-btn.active .step-num{background:var(--accent);color:#0b0d12}
-.step-btn.done .step-num{background:var(--green-bg);color:var(--green)}
-.step-btn.active.done .step-num{background:var(--green);color:#0b0d12}
-.step-lbl{min-width:0}
-.step-lbl b{display:block;font-size:13px;font-weight:600;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.step-btn.active .step-lbl b{color:var(--text)}
-.step-lbl span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* Main panel */
-.panel{
-  background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--radius);padding:24px;
-  box-shadow:0 16px 40px rgba(0,0,0,.35);
-}
-@media(max-width:560px){.panel{padding:18px}}
-.step-pane{display:none}
-.step-pane.active{display:block;animation:fade .18s ease}
-@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){.step-pane.active{animation:none}}
-
-.pane-head{margin-bottom:20px}
-.pane-kicker{font-size:11px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:var(--accent);margin-bottom:4px}
-.pane-head h2{margin:0;font-size:20px;font-weight:700;letter-spacing:-.25px}
-.pane-head p{margin:5px 0 0;color:var(--sub);font-size:13.5px}
-
-/* Forms */
-.field{margin-bottom:16px}
-.field:last-child{margin-bottom:0}
-.field > label{display:block;font-size:12.5px;font-weight:600;color:var(--sub);margin-bottom:6px}
-.input,select.input{
-  width:100%;background:var(--bg);border:1px solid var(--border);
-  color:var(--text);border-radius:var(--r-sm);padding:10px 12px;
-  outline:none;transition:border-color .15s,box-shadow .15s;
-}
-.input:hover,select.input:hover{border-color:var(--border-hi)}
-.input:focus,select.input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(124,156,255,.16)}
-.input::placeholder{color:var(--muted)}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.riot-row{display:grid;grid-template-columns:104px 1fr 120px;gap:10px}
-@media(max-width:560px){.grid2,.riot-row{grid-template-columns:1fr}}
-.tag-wrap{position:relative}
-.tag-wrap::before{
-  content:"#";position:absolute;left:12px;top:50%;transform:translateY(-50%);
-  color:var(--muted);font-weight:700;pointer-events:none;
-}
-.tag-wrap .input{padding-left:24px}
-
-.hint{font-size:12px;color:var(--muted);margin:6px 0 0;line-height:1.45}
-
-/* Banner / status chip */
-.banner{
-  display:block;
-  padding:11px 13px;border-radius:var(--r-sm);
-  background:var(--elev);border:1px solid var(--border);
-  font-size:13px;color:var(--sub);margin-top:10px;
-}
-.banner.ok{background:var(--green-bg);border-color:rgba(52,211,153,.28);color:var(--green)}
-.banner.warn{background:var(--amber-bg);border-color:rgba(251,191,36,.28);color:var(--amber)}
-.banner.err{background:var(--red-bg);border-color:rgba(248,113,113,.3);color:var(--red)}
-.banner b{font-weight:600}
-
-/* Toggle switch row */
-.toggle-row{
-  display:flex;align-items:center;justify-content:space-between;gap:16px;
-  padding:13px 14px;border-radius:12px;
-  background:var(--elev);border:1px solid var(--border);
-  margin-bottom:10px;
-}
-.toggle-row:last-child{margin-bottom:0}
-.toggle-txt b{display:block;font-size:13.5px;font-weight:600;color:var(--text)}
-.toggle-txt span{display:block;font-size:12px;color:var(--sub);margin-top:2px}
-.switch{
-  position:relative;flex:none;width:44px;height:24px;
-  appearance:none;-webkit-appearance:none;
-  background:var(--elev2);border:1px solid var(--border-hi);
-  border-radius:999px;cursor:pointer;transition:background .18s,border-color .18s;
-}
-.switch::after{
-  content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
-  border-radius:50%;background:#cbd5e1;transition:transform .18s,background .18s;
-}
-.switch:checked{background:var(--accent);border-color:var(--accent)}
-.switch:checked::after{transform:translateX(20px);background:#0b0d12}
-
-/* Range slider */
-.slider-box{
-  padding:14px 16px;border-radius:12px;
-  background:var(--elev);border:1px solid var(--border);margin-bottom:12px;
-}
-.slider-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
-.slider-top b{font-size:13.5px;font-weight:600}
-.slider-val{
-  font-size:13px;font-weight:700;color:var(--accent);
-  font-variant-numeric:tabular-nums;background:rgba(124,156,255,.12);
-  padding:2px 9px;border-radius:999px;
-}
-input[type=range]{
-  width:100%;height:6px;accent-color:var(--accent);cursor:pointer;
-}
-
-/* Terminal command */
-.cmd-box{
-  display:flex;align-items:stretch;gap:8px;
-  background:var(--bg);border:1px solid var(--border);
-  border-radius:12px;padding:6px 6px 6px 14px;margin-bottom:14px;
-}
-.cmd-box code{
-  flex:1;align-self:center;font-family:ui-monospace,"Cascadia Code",Consolas,monospace;
-  font-size:12.5px;color:var(--green);word-break:break-all;line-height:1.45;
-}
-@media(max-width:520px){.cmd-box{flex-direction:column;padding:12px}}
-
-/* Mini steps list */
-.guide-steps{list-style:none;margin:0;padding:0;counter-reset:gs}
-.guide-steps li{
-  counter-increment:gs;display:flex;gap:11px;align-items:flex-start;
-  padding:7px 0;color:var(--sub);font-size:13px;line-height:1.5;
-}
-.guide-steps li::before{
-  content:counter(gs);flex:none;width:22px;height:22px;border-radius:50%;
-  background:var(--elev2);color:var(--accent);font-size:11.5px;font-weight:700;
-  display:grid;place-items:center;margin-top:1px;
-}
-.guide-steps code{
-  background:var(--bg);border:1px solid var(--border);
-  padding:1px 6px;border-radius:6px;font-size:12px;color:var(--text);
-}
-
-/* Collapsible details */
-details.fold{
-  margin-top:12px;background:var(--elev);border:1px solid var(--border);
-  border-radius:12px;padding:2px 14px;
-}
-details.fold summary{
-  cursor:pointer;padding:10px 0;font-size:13px;font-weight:600;color:var(--sub);
-  list-style:none;display:flex;align-items:center;justify-content:space-between;
-}
-details.fold summary::-webkit-details-marker{display:none}
-details.fold summary::after{content:"+";font-size:16px;color:var(--muted);transition:transform .15s}
-details.fold[open] summary::after{content:"\2212"}
-details.fold .fold-body{padding:2px 0 14px}
-
-/* Connected PCs */
-.pc-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
-.pc-item{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  padding:10px 14px;border-radius:11px;background:var(--elev);border:1px solid var(--border);
-}
-.pc-name{display:flex;align-items:center;gap:9px;font-weight:600;font-size:13.5px}
-.pc-name svg{width:16px;height:16px;color:var(--green)}
-
-/* Theme swatches */
-.theme-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px}
-@media(max-width:600px){.theme-grid{grid-template-columns:repeat(2,1fr)}}
-.th-btn{
-  display:flex;flex-direction:column;gap:7px;padding:10px 10px;border-radius:11px;
-  background:var(--elev);border:1px solid var(--border);cursor:pointer;text-align:left;
-  transition:border-color .15s,background .15s,box-shadow .15s;
-}
-.th-btn:hover{border-color:var(--border-hi)}
-.th-btn.on{border-color:var(--accent);box-shadow:0 0 0 2px rgba(124,156,255,.22);background:var(--elev2)}
-.th-dots{display:flex;gap:5px;align-items:center}
-.th-dots i{width:13px;height:13px;border-radius:50%;display:block;border:1px solid rgba(255,255,255,.16)}
-.th-btn b{font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* Custom palette editor */
-.custom-pal{
-  display:none;background:var(--elev);border:1px solid var(--border);
-  border-radius:12px;padding:12px 14px;margin-bottom:14px;
-}
-.custom-pal.show{display:block;animation:fade .18s ease}
-.night-br{display:none;margin-top:8px}
-.night-br.show{display:block;animation:fade .18s ease}
-.tk-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-@media(max-width:600px){.tk-grid{grid-template-columns:repeat(2,1fr)}}
-.mac-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
-@media(max-width:620px){.mac-grid{grid-template-columns:1fr}}
-.mac-card{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:7px}
-.mac-row{display:flex;gap:6px;align-items:center}
-.mac-row .input,.mac-row select{padding:7px 9px;font-size:12.5px}
-.mac-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;font-size:11.5px;color:var(--sub)}
-.mac-foot label{display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-size:11.5px;color:var(--sub);font-weight:500}
-.mac-ico-act{display:flex;gap:5px;align-items:center}
-.mini-btn{padding:4px 8px;border-radius:7px;border:1px solid var(--border);background:var(--elev);color:var(--sub);font-size:11px;font-weight:600;cursor:pointer}
-.mini-btn:hover{border-color:var(--border-hi);color:var(--text)}
-.mini-btn.on{border-color:var(--accent);color:var(--accent)}
-.mac-head{display:flex;align-items:center;gap:8px}
-.mac-prev{display:flex;gap:5px;flex:none}
-.mac-tile{width:44px;height:38px;background:#1e1e2e;display:flex;align-items:center;justify-content:center;position:relative}
-.mac-chip{width:28px;height:28px;display:flex;align-items:center;justify-content:center}
-.mac-tile svg,.ico-cell svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.mac-tile img{width:24px;height:24px;image-rendering:pixelated}
-.mac-tile small{position:absolute;bottom:-14px;left:0;right:0;text-align:center;font-size:9.5px;color:var(--muted)}
-.mac-prev{padding-bottom:12px}
-.ico-btn{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:7px;border:1px solid var(--border);background:var(--elev);color:var(--text);font-size:12px;cursor:pointer;flex:none}
-.ico-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.ico-pick{border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--elev)}
-.ico-pick .input{padding:6px 9px;font-size:12px;margin-bottom:6px}
-.ico-grp{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:6px 0 4px}
-.ico-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(32px,1fr));gap:4px}
-.ico-cell{height:32px;display:flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid transparent;background:var(--bg);color:var(--text);cursor:pointer}
-.ico-cell:hover{border-color:var(--border-hi)}
-.ico-cell.on{border-color:var(--accent);color:var(--accent)}
-.ota-bar{height:8px;background:var(--bg);border-radius:99px;overflow:hidden;border:1px solid var(--border);margin:10px 0 6px;display:none}
-.ota-bar.show{display:block}
-.ota-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent-2));transition:width .15s}
-.cp-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
-@media(max-width:600px){.cp-grid{grid-template-columns:repeat(2,1fr)}}
-.cp-item{
-  display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;
-  background:var(--bg);border:1px solid var(--border);cursor:pointer;
-}
-.cp-item:hover{border-color:var(--border-hi)}
-.cp-item input[type=color]{
-  width:26px;height:26px;padding:0;border:none;background:transparent;cursor:pointer;flex:none;
-}
-.cp-item input[type=color]::-webkit-color-swatch-wrapper{padding:0}
-.cp-item input[type=color]::-webkit-color-swatch{border:1px solid rgba(255,255,255,.2);border-radius:6px}
-.cp-meta{min-width:0}
-.cp-meta b{display:block;font-size:11px;font-weight:600;color:var(--text);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cp-meta span{display:block;font-family:ui-monospace,Consolas,monospace;font-size:10.5px;color:var(--muted);text-transform:uppercase}
-
-/* Screen rotation selector */
-.rot-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
-@media(max-width:560px){.rot-grid{grid-template-columns:repeat(2,1fr)}}
-.rot-btn{
-  display:flex;align-items:center;gap:9px;padding:10px 11px;border-radius:11px;
-  background:var(--elev);border:1px solid var(--border);cursor:pointer;text-align:left;
-  transition:border-color .15s,background .15s,box-shadow .15s;
-}
-.rot-btn:hover{border-color:var(--border-hi)}
-.rot-btn.on{border-color:var(--accent);box-shadow:0 0 0 2px rgba(124,156,255,.22);background:var(--elev2)}
-.rot-ico{width:24px;height:24px;flex:none;display:grid;place-items:center;color:var(--sub)}
-.rot-btn.on .rot-ico{color:var(--accent)}
-.rot-btn b{display:block;font-size:13px;font-weight:700;color:var(--text);line-height:1.2}
-.rot-btn span{display:block;font-size:11px;color:var(--muted);line-height:1.25;margin-top:1px}
-
-/* Screen order & visibility manager */
-.scr-list{display:flex;flex-direction:column;gap:7px;margin-bottom:6px}
-.scr-row{
-  display:flex;align-items:center;gap:10px;
-  padding:9px 12px;border-radius:11px;
-  background:var(--elev);border:1px solid var(--border);
-  transition:opacity .15s,border-color .15s;
-}
-.scr-row.off{opacity:.52}
-.scr-dot{width:9px;height:9px;border-radius:50%;flex:none}
-.scr-info{flex:1;min-width:0}
-.scr-info b{display:block;font-size:13px;font-weight:600;color:var(--text);line-height:1.2}
-.scr-info span{display:block;font-size:11.5px;color:var(--sub);line-height:1.25;margin-top:1px}
-.scr-ord{display:flex;gap:4px;flex:none}
-.ord-btn{
-  width:26px;height:26px;border-radius:7px;border:1px solid var(--border);
-  background:var(--bg);color:var(--sub);display:grid;place-items:center;
-  cursor:pointer;padding:0;transition:background .15s,color .15s,border-color .15s;
-}
-.ord-btn:hover:not(:disabled){background:var(--elev2);border-color:var(--border-hi);color:var(--text)}
-.ord-btn:disabled{opacity:.28;cursor:default}
-
-/* Action cards on Display step */
-.util-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px}
-@media(max-width:600px){.util-grid{grid-template-columns:1fr}}
-.util-btn{
-  display:flex;flex-direction:column;align-items:flex-start;gap:4px;
-  padding:13px 14px;border-radius:12px;cursor:pointer;text-align:left;
-  background:var(--elev);border:1px solid var(--border);transition:border-color .15s,background .15s;
-}
-.util-btn:hover{border-color:var(--border-hi);background:var(--elev2)}
-.util-btn b{font-size:13px;font-weight:600;color:var(--text)}
-.util-btn span{font-size:11.5px;color:var(--muted);line-height:1.35}
-.util-btn.danger-card{border-color:rgba(248,113,113,.22)}
-.util-btn.danger-card b{color:var(--red)}
-.util-btn.danger-card:hover{background:var(--red-bg);border-color:rgba(248,113,113,.45)}
-
-/* Buttons & footer bar */
-.btn{
-  display:inline-flex;align-items:center;justify-content:center;gap:7px;
-  border:1px solid transparent;border-radius:var(--r-sm);
-  padding:10px 16px;font-size:13.5px;font-weight:600;cursor:pointer;
-  transition:filter .15s,background .15s,transform .08s,border-color .15s;
-  white-space:nowrap;
-}
-.btn:active{transform:scale(.98)}
-.btn-primary{
-  background:linear-gradient(135deg,var(--accent),var(--accent-2));
-  color:#0b0d12;box-shadow:0 4px 16px rgba(124,156,255,.22);
-}
-.btn-primary:hover{filter:brightness(1.08)}
-.btn-ghost{background:var(--elev);border-color:var(--border);color:var(--text)}
-.btn-ghost:hover{background:var(--elev2);border-color:var(--border-hi)}
-.btn-danger{background:var(--red-bg);border-color:rgba(248,113,113,.3);color:var(--red)}
-.btn-danger:hover{background:rgba(248,113,113,.22)}
-.btn-sm{padding:6px 11px;font-size:12px}
-
-.pane-foot{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;
-  margin-top:24px;padding-top:18px;border-top:1px solid var(--border);flex-wrap:wrap;
-}
-.pane-foot-r{display:flex;align-items:center;gap:8px;margin-left:auto}
-
-.footer{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  margin-top:18px;padding:0 4px;font-size:12px;color:var(--muted);flex-wrap:wrap;
-}
-
-/* Native confirmation dialog */
-dialog{
-  background:var(--surface);color:var(--text);
-  border:1px solid var(--border-hi);border-radius:var(--radius);
-  padding:22px;max-width:400px;width:calc(100% - 32px);
-  box-shadow:0 24px 64px rgba(0,0,0,.6);
-}
-dialog::backdrop{background:rgba(5,7,11,.72);backdrop-filter:blur(4px)}
-dialog h3{margin:0 0 8px;font-size:17px}
-dialog p{margin:0 0 18px;color:var(--sub);font-size:13.5px;line-height:1.5}
-.dlg-actions{display:flex;justify-content:flex-end;gap:8px}
-
-/* Toast */
-.toast{
-  position:fixed;left:50%;bottom:24px;z-index:50;
-  transform:translateX(-50%) translateY(72px);opacity:0;
-  background:var(--elev2);color:var(--text);border:1px solid var(--border-hi);
-  padding:10px 16px;border-radius:12px;font-size:13px;font-weight:600;
-  box-shadow:0 12px 32px rgba(0,0,0,.45);
-  transition:transform .22s ease,opacity .22s ease;pointer-events:none;
-}
-.toast.show{transform:translateX(-50%) translateY(0);opacity:1}
-.toast.ok{border-color:rgba(52,211,153,.4);color:var(--green)}
-.toast.err{border-color:rgba(248,113,113,.45);color:var(--red)}
+:root{--bg:#0b0d12;--card:#12151e;--elev:#191d29;--bd:#23283a;--tx:#eef1f8;--sub:#9aa3b8;--ac:#7c9cff;--gn:#34d399;--rd:#f87171;--yl:#fbbf24}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;padding:20px;max-width:560px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+h1{font-size:18px}
+.pill{font-size:12px;padding:4px 10px;border-radius:99px;background:var(--elev);border:1px solid var(--bd);color:var(--sub)}
+.pill.ok{color:var(--gn);border-color:rgba(52,211,153,.35)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:12px}
+.card h2{font-size:14px;margin-bottom:10px;color:var(--sub);text-transform:uppercase;letter-spacing:.4px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:var(--elev);border-radius:10px;padding:10px}
+.stat small{display:block;font-size:11px;color:var(--sub)}
+.stat b{font-size:14px}
+.row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+input[type=text],input[type=password],input[type=file]{width:100%;padding:9px 11px;border-radius:9px;border:1px solid var(--bd);background:var(--elev);color:var(--tx);font-size:13px}
+.btn{padding:9px 14px;border-radius:9px;border:1px solid var(--bd);background:var(--elev);color:var(--tx);font-weight:600;font-size:13px;cursor:pointer}
+.btn.pri{background:var(--ac);color:#0b0d12;border-color:transparent}
+.btn.red{color:var(--rd);border-color:rgba(248,113,113,.35)}
+.btn:disabled{opacity:.5;cursor:default}
+.net{display:flex;justify-content:space-between;padding:8px 10px;border-radius:8px;background:var(--elev);margin-bottom:6px;cursor:pointer;border:1px solid transparent}
+.net:hover{border-color:var(--ac)}
+.warn{background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.35);color:var(--yl);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:12.5px;display:none;gap:8px;align-items:center}
+.bar{height:8px;background:var(--elev);border-radius:99px;overflow:hidden;margin-top:8px;display:none}
+.bar i{display:block;height:100%;width:0;background:var(--ac);transition:width .12s}
+.pc{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:var(--elev);border-radius:8px;margin-bottom:6px}
+.muted{color:var(--sub);font-size:12.5px}
+code{background:var(--elev);padding:2px 6px;border-radius:6px;font-size:12px;color:var(--gn)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--elev);border:1px solid var(--bd);padding:8px 14px;border-radius:10px;font-weight:600;display:none}
 </style>
 </head>
 <body>
-<div class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8M12 17v4"/>
-        </svg>
-      </div>
-      <div class="brand-txt">
-        <h1>CYD Desktop Hub</h1>
-        <p data-i="subtitle"></p>
-      </div>
-    </div>
-    <div class="top-right">
-      <div class="lang-seg" id="langsw" role="group" aria-label="Language">
-        <button type="button" data-l="en">EN</button>
-        <button type="button" data-l="uk">UA</button>
-      </div>
-      <div class="conn-pill" id="connPill"><span class="dot" id="connDot"></span><span id="hdr">...</span></div>
-    </div>
-  </header>
+<header>
+  <h1>CYD Desktop Hub</h1>
+  <span class="pill" id="hdr">...</span>
+</header>
 
-  <section class="status-bar" aria-label="Device status">
-    <div class="st-tile">
-      <div class="st-ico ok" id="icoWifi">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
-      </div>
-      <div class="st-meta">
-        <div class="st-k" data-i="st_wifi"></div>
-        <div class="st-v" id="s_wifi">--</div>
-      </div>
-    </div>
-    <div class="st-tile">
-      <div class="st-ico" id="icoPc">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-      </div>
-      <div class="st-meta">
-        <div class="st-k" data-i="st_pc"></div>
-        <div class="st-v" id="s_pc">--</div>
-      </div>
-    </div>
-    <div class="st-tile">
-      <div class="st-ico" id="icoVal">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-      </div>
-      <div class="st-meta">
-        <div class="st-k">Valorant</div>
-        <div class="st-v" id="s_val">--</div>
-      </div>
-    </div>
-  </section>
-  <div class="banner warn" id="crashBox" style="display:none;align-items:center;gap:10px"><span id="crashTxt" style="flex:1;word-break:break-all"></span><button class="btn btn-ghost btn-sm" id="crashClr" type="button"></button></div>
-
-  <nav class="stepper" role="tablist" id="stepper">
-    <button type="button" class="step-btn active" role="tab" data-step="0" aria-selected="true">
-      <span class="step-num">1</span>
-      <span class="step-lbl"><b data-i="s1_tab"></b><span id="sub_0"></span></span>
-    </button>
-    <button type="button" class="step-btn" role="tab" data-step="1" aria-selected="false">
-      <span class="step-num">2</span>
-      <span class="step-lbl"><b data-i="s2_tab"></b><span id="sub_1"></span></span>
-    </button>
-    <button type="button" class="step-btn" role="tab" data-step="2" aria-selected="false">
-      <span class="step-num">3</span>
-      <span class="step-lbl"><b data-i="s3_tab"></b><span id="sub_2"></span></span>
-    </button>
-    <button type="button" class="step-btn" role="tab" data-step="3" aria-selected="false">
-      <span class="step-num">4</span>
-      <span class="step-lbl"><b data-i="s4_tab"></b><span id="sub_3"></span></span>
-    </button>
-  </nav>
-
-  <main class="panel">
-    <!-- STEP 1: LOCATION & TIME -->
-    <section class="step-pane active" data-pane="0">
-      <div class="pane-head">
-        <div class="pane-kicker" data-i="s1_kicker"></div>
-        <h2 data-i="s1_title"></h2>
-        <p data-i="s1_desc"></p>
-      </div>
-
-      <div class="field">
-        <label for="preset" data-i="preset"></label>
-        <select class="input" id="preset"><option value="" data-i="choose"></option></select>
-      </div>
-
-      <div class="field">
-        <label for="city" data-i="cityname"></label>
-        <input class="input" id="city" maxlength="31" autocomplete="address-level2">
-        <p class="hint" data-i="weather_note"></p>
-      </div>
-
-      <details class="fold" id="locAdv">
-        <summary data-i="loc_adv"></summary>
-        <div class="fold-body">
-          <div class="grid2 field">
-            <div><label for="lat" data-i="lat"></label><input class="input" id="lat" type="number" step="0.0001"></div>
-            <div><label for="lon" data-i="lon"></label><input class="input" id="lon" type="number" step="0.0001"></div>
-          </div>
-          <div class="field">
-            <label for="tz" data-i="tz"></label>
-            <input class="input" id="tz" maxlength="47">
-            <p class="hint" data-i="tz_note"></p>
-          </div>
-        </div>
-      </details>
-
-      <div class="pane-foot">
-        <span></span>
-        <div class="pane-foot-r">
-          <button type="button" class="btn btn-primary" id="save1" data-i="save_next"></button>
-        </div>
-      </div>
-    </section>
-
-    <!-- STEP 2: CONNECT PC -->
-    <section class="step-pane" data-pane="1">
-      <div class="pane-head">
-        <div class="pane-kicker" data-i="s2_kicker"></div>
-        <h2 data-i="s2_title"></h2>
-        <p data-i="s2_desc"></p>
-      </div>
-
-      <div class="field">
-        <label data-i="install_title"></label>
-        <div class="cmd-box">
-          <code id="installcmd">&hellip;</code>
-          <button type="button" class="btn btn-primary btn-sm" id="copycmd" data-i="copy"></button>
-        </div>
-        <ol class="guide-steps">
-          <li><span data-ih="pc_s1"></span></li>
-          <li><span data-ih="pc_s2"></span></li>
-          <li><span data-ih="pc_s3"></span></li>
-        </ol>
-      </div>
-
-      <div class="field" style="margin-top:20px">
-        <label data-i="paired_title"></label>
-        <div id="paired" class="pc-list"></div>
-      </div>
-
-      <details class="fold">
-        <summary data-i="pc_more"></summary>
-        <div class="fold-body">
-          <p class="hint" style="margin-top:0"><span data-i="manual"></span> <a id="dl" href="#" target="_blank" rel="noopener" data-i="manual_link"></a>.</p>
-          <p class="hint" data-ih="uninstall_note"></p>
-          <p class="hint" data-i="cpu_note"></p>
-        </div>
-      </details>
-
-      <div class="pane-foot">
-        <button type="button" class="btn btn-ghost" data-go="0" data-i="back"></button>
-        <div class="pane-foot-r">
-          <button type="button" class="btn btn-primary" data-go="2" data-i="next"></button>
-        </div>
-      </div>
-    </section>
-
-    <!-- STEP 3: VALORANT -->
-    <section class="step-pane" data-pane="2">
-      <div class="pane-head">
-        <div class="pane-kicker" data-i="s3_kicker"></div>
-        <h2 data-i="s3_title"></h2>
-        <p data-i="s3_desc"></p>
-      </div>
-
-      <div class="riot-row field">
-        <div>
-          <label for="region" data-i="region"></label>
-          <select class="input" id="region">
-            <option value="eu">EU</option><option value="na">NA</option><option value="ap">AP</option>
-            <option value="kr">KR</option><option value="latam">LATAM</option><option value="br">BR</option>
-          </select>
-        </div>
-        <div>
-          <label for="rname" data-i="rname"></label>
-          <input class="input" id="rname" maxlength="31" placeholder="Player">
-        </div>
-        <div>
-          <label for="rtag" data-i="tag"></label>
-          <div class="tag-wrap"><input class="input" id="rtag" maxlength="11" placeholder="EUW"></div>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="apikey" data-i="apikey_lbl"></label>
-        <input class="input" id="apikey" type="password" maxlength="79" autocomplete="off" spellcheck="false">
-        <div class="banner" id="keystat">&hellip;</div>
-        <details class="fold" id="keyguide">
-          <summary data-i="guide_title"></summary>
-          <div class="fold-body">
-            <ol class="guide-steps">
-              <li><span data-ih="guide1"></span></li>
-              <li><span data-ih="guide2"></span></li>
-              <li><span data-ih="guide3"></span></li>
-              <li><span data-ih="guide4"></span></li>
-            </ol>
-          </div>
-        </details>
-      </div>
-
-      <div class="field" style="margin-top:18px">
-        <div class="toggle-row">
-          <div class="toggle-txt">
-            <b data-i="autoswitch"></b>
-            <span data-i="autoswitch_desc"></span>
-          </div>
-          <input class="switch" id="autoswitch" type="checkbox" role="switch">
-        </div>
-        <div class="toggle-row">
-          <div class="toggle-txt">
-            <b data-i="enemy"></b>
-            <span data-i="enemy_desc"></span>
-          </div>
-          <input class="switch" id="enemystats" type="checkbox" role="switch">
-        </div>
-      </div>
-
-      <div class="banner err" id="valerrBox" style="display:none"></div>
-
-      <div class="pane-foot">
-        <button type="button" class="btn btn-ghost" data-go="1" data-i="back"></button>
-        <div class="pane-foot-r">
-          <button type="button" class="btn btn-primary" id="save3" data-i="save_next"></button>
-        </div>
-      </div>
-    </section>
-
-    <!-- STEP 4: DISPLAY & DEVICE -->
-    <section class="step-pane" data-pane="3">
-      <div class="pane-head">
-        <div class="pane-kicker" data-i="s4_kicker"></div>
-        <h2 data-i="s4_title"></h2>
-        <p data-i="s4_desc"></p>
-      </div>
-
-      <div class="field">
-        <label data-i="theme_lbl"></label>
-        <div class="theme-grid" id="themeGrid" role="radiogroup">
-          <button type="button" class="th-btn" data-th="0"><span class="th-dots"><i style="background:#1e1e2e"></i><i style="background:#89b4fa"></i><i style="background:#cba6f7"></i></span><b>Catppuccin</b></button>
-          <button type="button" class="th-btn" data-th="1"><span class="th-dots"><i style="background:#162330"></i><i style="background:#ff4655"></i><i style="background:#34e08a"></i></span><b>VALORANT</b></button>
-          <button type="button" class="th-btn" data-th="2"><span class="th-dots"><i style="background:#000000"></i><i style="background:#56e1ff"></i><i style="background:#c084fc"></i></span><b>Pure Black</b></button>
-          <button type="button" class="th-btn" data-th="3"><span class="th-dots"><i style="background:#2e3440"></i><i style="background:#88c0d0"></i><i style="background:#a3be8c"></i></span><b>Nord</b></button>
-          <button type="button" class="th-btn" data-th="4"><span class="th-dots"><i id="cd0" style="background:#11111b"></i><i id="cd1" style="background:#89b4fa"></i><i id="cd2" style="background:#f38ba8"></i></span><b data-i="theme_custom"></b></button>
-        </div>
-        <div class="custom-pal" id="customPal">
-          <div class="cp-grid">
-            <label class="cp-item"><input type="color" id="cp0" value="#11111b"><span class="cp-meta"><b data-i="cp_bg"></b><span id="cph0">#11111b</span></span></label>
-            <label class="cp-item"><input type="color" id="cp1" value="#1e1e2e"><span class="cp-meta"><b data-i="cp_card"></b><span id="cph1">#1e1e2e</span></span></label>
-            <label class="cp-item"><input type="color" id="cp2" value="#cdd6f4"><span class="cp-meta"><b data-i="cp_text"></b><span id="cph2">#cdd6f4</span></span></label>
-            <label class="cp-item"><input type="color" id="cp3" value="#89b4fa"><span class="cp-meta"><b data-i="cp_acc1"></b><span id="cph3">#89b4fa</span></span></label>
-            <label class="cp-item"><input type="color" id="cp4" value="#f38ba8"><span class="cp-meta"><b data-i="cp_acc2"></b><span id="cph4">#f38ba8</span></span></label>
-          </div>
-          <p class="hint" data-i="cp_hint"></p>
-        </div>
-      </div>
-
-      <div class="field">
-        <label data-i="rot_lbl"></label>
-        <div class="rot-grid" id="rotGrid" role="radiogroup">
-          <button type="button" class="rot-btn" data-rot="0">
-            <span class="rot-ico" aria-hidden="true"><svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="20" height="14" rx="2.5"/><path d="M5 12h12" stroke-opacity=".5"/></svg></span>
-            <div><b>0&deg;</b><span data-i="rot_land"></span></div>
-          </button>
-          <button type="button" class="rot-btn" data-rot="1">
-            <span class="rot-ico" aria-hidden="true"><svg width="16" height="22" viewBox="0 0 16 22" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="14" height="20" rx="2.5"/><path d="M4 17h8" stroke-opacity=".5"/></svg></span>
-            <div><b>90&deg;</b><span data-i="rot_port"></span></div>
-          </button>
-          <button type="button" class="rot-btn" data-rot="2">
-            <span class="rot-ico" aria-hidden="true"><svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="20" height="14" rx="2.5"/><path d="M5 4h12" stroke-opacity=".5"/></svg></span>
-            <div><b>180&deg;</b><span data-i="rot_land"></span></div>
-          </button>
-          <button type="button" class="rot-btn" data-rot="3">
-            <span class="rot-ico" aria-hidden="true"><svg width="16" height="22" viewBox="0 0 16 22" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1" y="1" width="14" height="20" rx="2.5"/><path d="M4 5h8" stroke-opacity=".5"/></svg></span>
-            <div><b>270&deg;</b><span data-i="rot_port"></span></div>
-          </button>
-        </div>
-        <p class="hint" data-i="rot_hint"></p>
-      </div>
-
-      <div class="field">
-        <label data-i="scr_lbl"></label>
-        <div class="scr-list" id="scrList"></div>
-        <p class="hint" data-i="scr_hint"></p>
-      </div>
-
-      <details class="fold" style="margin-bottom:12px">
-        <summary data-i="tk_fold"></summary>
-        <div class="fold-body">
-          <datalist id="tkList"></datalist>
-          <div class="tk-grid" id="tkGrid"></div>
-          <p class="hint" data-i="tk_hint" style="margin-top:8px"></p>
-        </div>
-      </details>
-
-      <details class="fold" style="margin-bottom:14px">
-        <summary data-i="mac_fold"></summary>
-        <div class="fold-body">
-          <div class="mac-grid" id="macGrid"></div>
-          <p class="hint" data-i="mac_hint" style="margin-top:8px"></p>
-          <div style="margin-top:10px;display:flex;justify-content:flex-end">
-            <button type="button" class="btn btn-primary" id="saveMacros" data-i="mac_save"></button>
-          </div>
-        </div>
-      </details>
-
-      <div class="slider-box">
-        <div class="slider-top">
-          <b data-i="brightness"></b>
-          <span class="slider-val"><span id="bval">--</span>%</span>
-        </div>
-        <input id="bright" type="range" min="10" max="100" step="1">
-      </div>
-
-      <div class="toggle-row">
-        <div class="toggle-txt">
-          <b data-i="autodim"></b>
-          <span data-i="autodim_desc"></span>
-        </div>
-        <input class="switch" id="autodim" type="checkbox" role="switch">
-      </div>
-      <div class="toggle-row">
-        <div class="toggle-txt">
-          <b data-i="nightclk"></b>
-          <span data-i="nightclk_desc"></span>
-        </div>
-        <input class="switch" id="nightclk" type="checkbox" role="switch">
-      </div>
-      <div class="slider-box night-br" id="nightBrBox">
-        <div class="slider-top">
-          <b data-i="night_bright"></b>
-          <span class="slider-val"><span id="nbval">--</span>%</span>
-        </div>
-        <input id="nbright" type="range" min="1" max="50" step="1">
-        <p class="hint" data-i="night_bright_hint" style="margin-top:8px"></p>
-      </div>
-
-      <div class="util-grid">
-        <button type="button" class="util-btn" id="refresh">
-          <b data-i="refresh"></b>
-          <span data-i="refresh_desc"></span>
-        </button>
-        <button type="button" class="util-btn" id="tcal">
-          <b data-i="tcal"></b>
-          <span data-i="tcal_desc"></span>
-        </button>
-        <button type="button" class="util-btn danger-card" id="wifireset">
-          <b data-i="wifireset"></b>
-          <span data-i="wifireset_desc"></span>
-        </button>
-      </div>
-
-      <details class="fold" style="margin-top:14px">
-        <summary data-i="ota_fold"></summary>
-        <div class="fold-body">
-          <p class="hint" data-i="ota_hint" style="margin-bottom:10px"></p>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <input type="file" id="otaFile" accept=".bin" class="input" style="flex:1;min-width:180px;padding:7px 10px">
-            <button type="button" class="btn btn-primary" id="otaBtn" data-i="ota_btn"></button>
-          </div>
-          <div class="ota-bar" id="otaBar"><div class="ota-fill" id="otaFill"></div></div>
-          <p class="hint" id="otaMsg" style="margin-top:6px"></p>
-        </div>
-      </details>
-
-      <div class="pane-foot">
-        <button type="button" class="btn btn-ghost" data-go="2" data-i="back"></button>
-        <div class="pane-foot-r">
-          <button type="button" class="btn btn-primary" id="save4" data-i="save"></button>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <span>CYD Desktop Hub &middot; <span id="fw"></span></span>
-    <span id="upTxt"></span>
-  </footer>
+<div class="warn" id="crashBox">
+  <span id="crashTxt" style="flex:1;word-break:break-all"></span>
+  <button class="btn" id="crashClr">Clear</button>
 </div>
 
-<dialog id="resetDlg">
-  <h3 data-i="dlg_reset_t"></h3>
-  <p data-i="dlg_reset_p"></p>
-  <div class="dlg-actions">
-    <button type="button" class="btn btn-ghost" id="dlgCancel" data-i="cancel"></button>
-    <button type="button" class="btn btn-danger" id="dlgConfirm" data-i="wifireset"></button>
-  </div>
-</dialog>
+<section class="card" id="apCard" style="display:none">
+  <h2>Wi-Fi Setup (2.4 GHz)</h2>
+  <div id="nets" style="margin-bottom:8px"></div>
+  <div class="row"><button class="btn" id="scanBtn">Scan networks</button></div>
+  <div class="row"><input id="ssid" type="text" placeholder="Wi-Fi SSID" maxlength="32"></div>
+  <div class="row"><input id="pass" type="password" placeholder="Password" maxlength="64"></div>
+  <div class="row"><button class="btn pri" id="wifiSave">Connect &amp; Save</button></div>
+</section>
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div id="mainWrap">
+  <section class="card">
+    <h2>Device Status</h2>
+    <div class="grid">
+      <div class="stat"><small>Wi-Fi</small><b id="sWifi">--</b></div>
+      <div class="stat"><small>PC Link</small><b id="sPc">--</b></div>
+      <div class="stat"><small>Firmware</small><b id="sFw">--</b></div>
+    </div>
+    <p class="muted" id="sMeta" style="margin-top:8px"></p>
+  </section>
 
+  <section class="card">
+    <h2>Desktop App &amp; Settings</h2>
+    <p class="muted">Configure themes, screens, macros, currencies, weather, Discord &amp; VALORANT from the Windows companion app:</p>
+    <p style="margin-top:8px"><code id="icmd"></code></p>
+    <div id="paired" style="margin-top:10px"></div>
+    <div class="row"><button class="btn" id="pairBtn">Show Pairing PIN on Display</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Firmware Update (OTA)</h2>
+    <input type="file" id="otaFile" accept=".bin">
+    <div class="bar" id="otaBar"><i id="otaFill"></i></div>
+    <div class="row">
+      <button class="btn pri" id="otaBtn">Upload .bin</button>
+      <span class="muted" id="otaMsg"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Maintenance</h2>
+    <div class="row">
+      <button class="btn" id="calBtn">Calibrate Touch</button>
+      <button class="btn red" id="rstBtn">Reset Wi-Fi</button>
+    </div>
+  </section>
+</div>
+
+<div id="toast"></div>
 <script>
-const L={
-en:{
-  subtitle:"Desktop companion settings",
-  st_wifi:"Wi-Fi",st_pc:"PC App",
-  sig_exc:"Excellent",sig_good:"Good",sig_fair:"Fair",sig_weak:"Weak",
-  pc_on:"Connected",pc_off:"Not connected",
-  val_on:"Configured",val_off:"Not set up",
-  s1_tab:"Location",s2_tab:"PC App",s3_tab:"Valorant",s4_tab:"Display",
-  s1_kicker:"Step 1 of 4",s1_title:"Weather & local time",s1_desc:"Choose your city so the display shows accurate local time, weather, and daily session resets.",
-  s2_kicker:"Step 2 of 4",s2_title:"Connect your Windows PC",s2_desc:"Install the lightweight companion app to stream CPU, GPU, RAM stats and live match info.",
-  s3_kicker:"Step 3 of 4",s3_title:"Valorant profile",s3_desc:"Link your Riot ID to track your rank, daily session, and live match stats.",
-  s4_kicker:"Step 4 of 4",s4_title:"Display & device",s4_desc:"Adjust screen brightness, touch calibration, and device settings.",
-  preset:"City",choose:"— Select a city —",cityname:"Display name",
-  weather_note:"Weather updates automatically every 20 minutes.",
-  loc_adv:"Custom coordinates & time zone",lat:"Latitude",lon:"Longitude",tz:"Time zone",
-  tz_note:"Automatically filled when choosing a city from the list.",
-  install_title:"One-line Windows installer (no admin required)",copy:"Copy",copied:"Copied",
-  pc_s1:'Press <b>Win + X</b> &rarr; <b>Terminal</b>, paste the command and press Enter.',
-  pc_s2:'Open the app and click <b>Show code on display</b>, then enter the 4-digit code.',
-  pc_s3:'Done — the app runs quietly in the system tray and starts with Windows.',
-  paired_title:"Connected computers",no_pcs:"No computers connected yet.",unpair:"Disconnect",
-  pc_more:"Manual download & CPU temperature info",
-  manual:"Prefer a direct download?",manual_link:"Download from Releases",
-  uninstall_note:'Uninstall any time via <b>Settings &rarr; Apps</b> (&ldquo;CYD Desktop Hub&rdquo;).',
-  cpu_note:"GPU load and temperature work automatically. For exact CPU core temperature while playing Valorant, run LibreHardwareMonitor (Remote Web Server) or HWiNFO64 (Shared Memory).",
-  region:"Region",rname:"Riot Name",tag:"Tag",apikey_lbl:"HenrikDev API Key",
-  guide_title:"How to get a free API key (~2 min)",
-  guide1:'Open <a href="https://api.henrikdev.xyz/dashboard/" target="_blank" rel="noopener">api.henrikdev.xyz/dashboard</a> and sign in with Discord.',
-  guide2:'Create a new <b>Basic</b> API key for <b>VALORANT</b> (free &amp; instant).',
-  guide3:'Copy the generated key (starts with <code>HDEV-</code>).',
-  guide4:'Paste the key above and click <b>Save &amp; Continue</b>.',
-  autoswitch:"Auto-switch screens in-game",
-  autoswitch_desc:"Opens Valorant stats when the game launches, switches to LIVE in a match, and returns afterward.",
-  enemy:"Show enemy stats in LIVE",
-  enemy_desc:"Displays opponents' ranks and K/D once a match loads. Off by default.",
-  brightness:"Screen brightness",
-  theme_lbl:"Display theme",
-  theme_custom:"Custom",
-  cp_bg:"Background",cp_card:"Cards",cp_text:"Text",cp_acc1:"Accent 1",cp_acc2:"Accent 2",
-  cp_hint:"Borders, muted text, and secondary shades are derived automatically for crisp readability.",
-  rot_lbl:"Screen orientation",
-  rot_land:"Landscape",
-  rot_port:"Portrait",
-  rot_hint:"Adapts the layout automatically for vertical (90\u00b0 / 270\u00b0) or horizontal (0\u00b0 / 180\u00b0) stands. Touch adjusts automatically.",
-  scr_lbl:"Screens & order",
-  scr_hint:"Hide screens you don't use or reorder tabs. Disabled screens stop all background polling, API requests, and PC sensors.",
-  sc0_n:"Weather & Clock",sc0_d:"Local time, current weather & 3-day forecast",
-  sc1_n:"PC Stats",sc1_d:"CPU, GPU, RAM, temperatures & network",
-  sc2_n:"VALORANT",sc2_d:"Rank, RR progress, Act chart & daily session",
-  sc3_n:"LIVE Match",sc3_d:"Optional \u00b7 uses Riot local client (off by default)",
-  sc4_n:"Media Player",sc4_d:"Now playing, album art & playback controls",
-  sc5_n:"Macro Pad",sc5_d:"6 customizable Stream Deck buttons for your PC",
-  sc6_n:"Market Tickers",sc6_d:"Live crypto & currency rates with 7-day charts",
-  sc7_n:"Bongo Cat",sc7_d:"Animated desk mascot reacting to CPU, music & taps",
-  tk_fold:"Market tickers (4 slots)",
-  tk_hint:"Pick a crypto (18 coins) or type any world currency pair like USD/UAH, GBP/UAH, CHF/EUR, USD/JPY.",
-  mac_fold:"Macro Pad buttons (6 slots)",
-  mac_hint:"Pick an action preset and an icon, or upload your own PNG/JPG. With Toggle on, the button fills with its color and swaps to the \"on\" icon (Mic/Audio Mute and Play follow Windows).",
-  mac_save:"Save buttons",
-  mac_tog:"Toggle",
-  mac_ico_up:"Upload",
-  mac_ico_ok:"Custom icon",
-  mac_ico_clr:"Clear",
-  mac_ico_pick:"Icon",mac_ico_find:"Search icons",mac_off:"Off",mac_on:"On",
-  ig_voice:"Voice and sound",ig_media:"Media and capture",ig_system:"System",ig_apps:"Apps",
-  t_badtk:"Use a listed crypto (BTC, ETH...) or a pair like USD/UAH",
-  ota_fold:"Firmware update over Wi-Fi (OTA)",
-  ota_hint:"Upload a cyd-desktop-hub-*-update.bin file from GitHub Releases to update wirelessly.",
-  ota_btn:"Upload & Update",
-  ota_pick:"Choose a .bin firmware file first",
-  ota_up:"Uploading firmware... ",
-  ota_ok:"Update complete! Rebooting display...",
-  ota_err:"Update failed: ",
-  t_minscr:"Keep at least one screen enabled",
-  autodim:"Auto-dim in low light",
-  autodim_desc:"Automatically lowers display brightness at night using the built-in light sensor.",
-  nightclk:"Night clock in the dark",
-  nightclk_desc:"Switches to a minimal pure-black clock when the room goes dark. Tap screen to wake.",
-  night_bright:"Night brightness",
-  night_bright_hint:"Used by Night clock and Auto-dim when the room is dark.",
-  refresh:"Refresh data",refresh_desc:"Update weather and Valorant stats now",
-  tcal:"Calibrate touch",tcal_desc:"Run the 4-point touch calibration on the display",
-  wifireset:"Reset Wi-Fi",wifireset_desc:"Clear saved network and restart in setup mode",
-  dlg_reset_t:"Reset Wi-Fi settings?",
-  dlg_reset_p:"The device will forget the current Wi-Fi network and reboot into setup mode (CYD-Desktop-Setup).",
-  cancel:"Cancel",back:"Back",next:"Continue",save:"Save changes",save_next:"Save & Continue",
-  k_bad:"Key contains invalid characters — check for spaces or quotes.",
-  k_unsaved:"New key entered — click Save to apply.",
-  k_saved:"API key saved (<b>{m}</b>). Leave blank to keep it.",
-  k_none:"API key required to load Valorant rank and match stats.",
-  ph_keep:"Saved — leave blank to keep current key",
-  t_badkey:"Invalid API key format",t_coords:"Please check coordinates",t_saved:"Settings saved",
-  t_err:"Could not save settings",t_refresh:"Refreshing weather & Valorant…",
-  t_tcal:"Follow the targets on the display",t_reboot:"Rebooting into setup mode…",
-  t_unpaired:"Computer disconnected",t_lang:"Language updated",
-  offline:"Offline",lasterr:"Valorant: ",crash:"Unexpected restarts: {n}. Last: ",crash_clear:"Clear",drops:"link drops since boot: {n}",up:"Uptime ",d:"d",h:"h",m:"m",
-  sub_ready:"Ready",sub_setup:"Set up",sub_pcs:"{n} paired"
-},
-uk:{
-  subtitle:"Налаштування настільного екрана",
-  st_wifi:"Wi-Fi",st_pc:"Застосунок ПК",
-  sig_exc:"Відмінний",sig_good:"Добрий",sig_fair:"Середній",sig_weak:"Слабкий",
-  pc_on:"Підключено",pc_off:"Не підключено",
-  val_on:"Налаштовано",val_off:"Не налаштовано",
-  s1_tab:"Локація",s2_tab:"ПК",s3_tab:"Valorant",s4_tab:"Дисплей",
-  s1_kicker:"Крок 1 з 4",s1_title:"Погода та місцевий час",s1_desc:"Оберіть місто для точного часу, прогнозу погоди та щоденного скидання сесії о 00:00.",
-  s2_kicker:"Крок 2 з 4",s2_title:"Підключення Windows ПК",s2_desc:"Встановіть легкий застосунок для передачі телеметрії CPU, GPU, RAM та LIVE-матчу.",
-  s3_kicker:"Крок 3 з 4",s3_title:"Профіль Valorant",s3_desc:"Прив'яжіть Riot ID для відображення рангу, денної сесії та статистики в матчі.",
-  s4_kicker:"Крок 4 з 4",s4_title:"Дисплей і пристрій",s4_desc:"Яскравість екрана, калібрування сенсора та обслуговування пристрою.",
-  preset:"Місто",choose:"— Оберіть місто —",cityname:"Назва на екрані",
-  weather_note:"Погода оновлюється автоматично кожні 20 хвилин.",
-  loc_adv:"Власні координати та часовий пояс",lat:"Широта",lon:"Довгота",tz:"Часовий пояс",
-  tz_note:"Заповнюється автоматично при виборі міста зі списку.",
-  install_title:"Встановлення однією командою (права адміна не потрібні)",copy:"Копіювати",copied:"Скопійовано",
-  pc_s1:'Натисніть <b>Win + X</b> &rarr; <b>Термінал</b>, вставте команду й натисніть Enter.',
-  pc_s2:'Відкрийте застосунок, натисніть <b>Показати код на екрані</b> та введіть 4 цифри.',
-  pc_s3:'Готово — застосунок працює у треї та запускається разом із Windows.',
-  paired_title:"Підключені комп'ютери",no_pcs:"Поки що жоден ПК не підключено.",unpair:"Відключити",
-  pc_more:"Ручне завантаження та температура CPU",
-  manual:"Потрібен окремий файл?",manual_link:"Завантажити з Releases",
-  uninstall_note:'Видалити можна будь-коли у <b>Параметри &rarr; Програми</b> («CYD Desktop Hub»).',
-  cpu_note:"Навантаження і температура GPU працюють одразу. Для точної температури CPU під час гри у Valorant запустіть LibreHardwareMonitor (Remote Web Server) або HWiNFO64 (Shared Memory).",
-  region:"Регіон",rname:"Riot Name",tag:"Тег",apikey_lbl:"Ключ HenrikDev API",
-  guide_title:"Як отримати безкоштовний ключ (~2 хв)",
-  guide1:'Відкрийте <a href="https://api.henrikdev.xyz/dashboard/" target="_blank" rel="noopener">api.henrikdev.xyz/dashboard</a> та увійдіть через Discord.',
-  guide2:'Створіть новий <b>Basic</b> API-ключ для <b>VALORANT</b> (безкоштовно й миттєво).',
-  guide3:'Скопіюйте згенерований ключ (починається з <code>HDEV-</code>).',
-  guide4:'Вставте ключ вище і натисніть <b>Зберегти і далі</b>.',
-  autoswitch:"Автоперемикання екранів у грі",
-  autoswitch_desc:"Відкриває статистику при запуску гри, перемикає на НАЖИВО у матчі й повертає назад після.",
-  enemy:"Показувати статистику ворогів у НАЖИВО",
-  enemy_desc:"Показує ранги та K/D суперників після завантаження матчу. Типово вимкнено.",
-  brightness:"Яскравість екрана",
-  theme_lbl:"Тема оформлення",
-  theme_custom:"Своя",
-  cp_bg:"Фон",cp_card:"Картки",cp_text:"Текст",cp_acc1:"Акцент 1",cp_acc2:"Акцент 2",
-  cp_hint:"Рамки, приглушений текст і додаткові відтінки підбираються автоматично для гарної читабельності.",
-  rot_lbl:"Орієнтація екрана",
-  rot_land:"Горизонт.",
-  rot_port:"Вертикаль",
-  rot_hint:"Автоматично адаптує інтерфейс під вертикальну (90\u00b0 / 270\u00b0) або горизонтальну (0\u00b0 / 180\u00b0) підставку. Сенсор підлаштовується сам.",
-  scr_lbl:"Екрани та порядок",
-  scr_hint:"Вимкніть зайві екрани або змініть їх порядок. Вимкнені екрани повністю зупиняють фонові запити, API та сенсори на ПК.",
-  sc0_n:"Погода та годинник",sc0_d:"Час, поточна погода та прогноз на 3 дні",
-  sc1_n:"Статистика ПК",sc1_d:"CPU, GPU, RAM, температури та мережа",
-  sc2_n:"VALORANT",sc2_d:"Ранг, прогрес RR, графік акту та денна сесія",
-  sc3_n:"LIVE-матч",sc3_d:"Опційно \u00b7 локальний клієнт Riot (типово вимкнено)",
-  sc4_n:"Медіаплеєр",sc4_d:"Трек, обкладинка альбому та керування",
-  sc5_n:"Макро-панель",sc5_d:"6 налаштовуваних кнопок Stream Deck для ПК",
-  sc6_n:"Курси та крипта",sc6_d:"Криптовалюти й валютні пари з 7-денним графіком",
-  sc7_n:"Котик Bongo Cat",sc7_d:"Анімований маскот, що реагує на ПК, музику й дотики",
-  tk_fold:"Тікери ринку (4 слоти)",
-  tk_hint:"Оберіть крипту (18 монет) або введіть будь-яку світову валютну пару: USD/UAH, GBP/UAH, CHF/EUR, USD/JPY.",
-  mac_fold:"Кнопки макро-панелі (6 слотів)",
-  mac_hint:"Оберіть пресет дії та іконку або завантажте свою PNG/JPG. Якщо увімкнено перемикач, кнопка заливається своїм кольором і показує іконку стану \"увімкнено\" (Mic/Audio Mute та Play синхронізуються з Windows).",
-  mac_save:"Зберегти кнопки",
-  mac_tog:"Перемикач",
-  mac_ico_up:"Завантажити",
-  mac_ico_ok:"Своя іконка",
-  mac_ico_clr:"Скинути",
-  mac_ico_pick:"Іконка",mac_ico_find:"Пошук іконок",mac_off:"Вимк.",mac_on:"Увімк.",
-  ig_voice:"Голос і звук",ig_media:"Медіа і запис",ig_system:"Система",ig_apps:"Застосунки",
-  t_badtk:"Введіть крипту (BTC, ETH...) або пару на кшталт USD/UAH",
-  ota_fold:"Оновлення прошивки по Wi-Fi (OTA)",
-  ota_hint:"Оберіть файл cyd-desktop-hub-*-update.bin із GitHub Releases для бездротового оновлення.",
-  ota_btn:"Завантажити і оновити",
-  ota_pick:"Спочатку оберіть файл прошивки .bin",
-  ota_up:"Завантаження прошивки... ",
-  ota_ok:"Оновлено! Перезавантаження дисплея...",
-  ota_err:"Помилка оновлення: ",
-  t_minscr:"Має бути увімкнений хоча б один екран",
-  autodim:"Автоприглушення в темряві",
-  autodim_desc:"Автоматично знижує яскравість вночі за вбудованим датчиком освітлення.",
-  nightclk:"Нічний годинник у темряві",
-  nightclk_desc:"Показує мінімалістичний чорний годинник, коли в кімнаті темно. Торкніться, щоб розбудити.",
-  night_bright:"Нічна яскравість",
-  night_bright_hint:"Використовується для нічного годинника та автоприглушення у темряві.",
-  refresh:"Оновити дані",refresh_desc:"Оновити погоду та Valorant зараз",
-  tcal:"Калібрувати сенсор",tcal_desc:"Запустити 4-точкове калібрування на екрані",
-  wifireset:"Скинути Wi-Fi",wifireset_desc:"Забути мережу й перезавантажити у режим налаштування",
-  dlg_reset_t:"Скинути налаштування Wi-Fi?",
-  dlg_reset_p:"Пристрій забуде поточну Wi-Fi мережу та перезавантажиться в режим налаштування (CYD-Desktop-Setup).",
-  cancel:"Скасувати",back:"Назад",next:"Далі",save:"Зберегти",save_next:"Зберегти і далі",
-  k_bad:"У ключі є зайві символи — перевірте пробіли або лапки.",
-  k_unsaved:"Введено новий ключ — натисніть «Зберегти».",
-  k_saved:"Ключ збережено (<b>{m}</b>). Залиште поле порожнім, щоб не змінювати.",
-  k_none:"Потрібен API-ключ для завантаження статистики Valorant.",
-  ph_keep:"Збережено — залиште порожнім, щоб не змінювати",
-  t_badkey:"Некоректний формат API-ключа",t_coords:"Перевірте координати",t_saved:"Збережено",
-  t_err:"Не вдалося зберегти",t_refresh:"Оновлюю погоду та Valorant…",
-  t_tcal:"Натискайте мішені на екрані пристрою",t_reboot:"Перезавантаження…",
-  t_unpaired:"Комп'ютер відключено",t_lang:"Мову змінено",
-  offline:"Немає зв'язку",lasterr:"Valorant: ",crash:"Неочікуваних перезапусків: {n}. Останній: ",crash_clear:"Очистити",drops:"обривів з моменту запуску: {n}",up:"Працює ",d:"д",h:"год",m:"хв",
-  sub_ready:"Готово",sub_setup:"Налаштувати",sub_pcs:"Підкл.: {n}"
-}};
-
-const P=[
-  ["Київ / Kyiv",50.4501,30.5234,"EET-2EEST,M3.5.0/3,M10.5.0/4"],
-  ["Львів / Lviv",49.8397,24.0297,"EET-2EEST,M3.5.0/3,M10.5.0/4"],
-  ["Одеса / Odesa",46.4825,30.7233,"EET-2EEST,M3.5.0/3,M10.5.0/4"],
-  ["Харків / Kharkiv",49.9935,36.2304,"EET-2EEST,M3.5.0/3,M10.5.0/4"],
-  ["Дніпро / Dnipro",48.4647,35.0462,"EET-2EEST,M3.5.0/3,M10.5.0/4"],
-  ["Warsaw",52.2297,21.0122,"CET-1CEST,M3.5.0,M10.5.0/3"],
-  ["Berlin",52.52,13.405,"CET-1CEST,M3.5.0,M10.5.0/3"],
-  ["Prague",50.0755,14.4378,"CET-1CEST,M3.5.0,M10.5.0/3"],
-  ["Amsterdam",52.3676,4.9041,"CET-1CEST,M3.5.0,M10.5.0/3"],
-  ["London",51.5074,-0.1278,"GMT0BST,M3.5.0/1,M10.5.0"],
-  ["Istanbul",41.0082,28.9784,"<+03>-3"],
-  ["New York",40.7128,-74.006,"EST5EDT,M3.2.0,M11.1.0"],
-  ["Los Angeles",34.0522,-118.2437,"PST8PDT,M3.2.0,M11.1.0"],
-  ["Tokyo",35.6762,139.6503,"JST-9"]
-];
-
 const $=id=>document.getElementById(id);
-let lang="en",loaded=false,keyMask="",last=null,pcs=[],initStepSet=false,curTheme=0,curRot=0;
-let curCustom=["#11111b","#1e1e2e","#cdd6f4","#89b4fa","#f38ba8"];
-let curScreens=[{id:0,on:true},{id:1,on:true},{id:2,on:true},{id:3,on:false},{id:4,on:true},{id:5,on:true},{id:6,on:true},{id:7,on:true}];
-let curTickers=["BTC","ETH","USD/UAH","EUR/UAH"];
-let curMacros=[
-  {label:"Mute Mic",action:"sys:mic_mute",icon:0,color:2,toggle:true,has_icon:false},
-  {label:"Screenshot",action:"hotkey:win+shift+s",icon:1,color:0,toggle:false,has_icon:false},
-  {label:"Save Clip",action:"hotkey:alt+f10",icon:2,color:1,toggle:false,has_icon:false},
-  {label:"Play/Pause",action:"media:play_pause",icon:4,color:3,toggle:true,has_icon:false},
-  {label:"Mute Audio",action:"media:mute",icon:6,color:4,toggle:true,has_icon:false},
-  {label:"Lock PC",action:"hotkey:win+l",icon:3,color:5,toggle:false,has_icon:false}
-];
-const SCR_COLS=["#89b4fa","#cba6f7","#f38ba8","#fab387","#94e2d5","#f9e2af","#a6e3a1","#b4befe"];
-const CRYPTO_IDS=["BTC","ETH","SOL","TON","BNB","XRP","DOGE","LTC","ADA","AVAX","DOT","LINK","POL","SUI","ARB","OP","NEAR","TRX"];
-const TK_PRESETS=[...CRYPTO_IDS,"USD/UAH","EUR/UAH","GBP/UAH","CHF/UAH","USD/PLN","EUR/PLN","EUR/USD","GBP/USD","USD/JPY","USD/CZK"];
-const MAC_PRESETS=[
-  ["Custom","",false],
-  ["Mic Mute (Win)","sys:mic_mute",true,0],
-  ["Mute Discord","discord:mute",true,0],
-  ["Deafen Discord","discord:deafen",true,16],
-  ["Mute Audio","media:mute",true,6],
-  ["Play / Pause","media:play_pause",true,4],
-  ["Next Track","media:next",false,19],
-  ["Screenshot","hotkey:win+shift+s",false,1],
-  ["Save Clip","hotkey:alt+f10",false,2],
-  ["Lock PC","hotkey:win+l",false,3],
-  ["Task Manager","hotkey:ctrl+shift+esc",false,22],
-  ["YouTube","url:https://youtube.com",false,13]
-];
-/*PRESET-ICONS*/const PRESET_ICONS={"g":["voice","media","media","system","media","voice","voice","system","system","system","apps","apps","apps","apps","apps","apps","voice","media","media","media","media","media","system","media","system","system","system","system","system","system","system","system","system","system","system","apps","apps","apps","apps","system","system","system","apps","apps","apps","apps","apps","apps","apps"],"n":["microphone","screenshot","movie","lock","player-play","bell","volume","settings","refresh","keyboard","discord","spotify","OBS","youtube","steam","world","headphones","camera","video","player-skip-forward","player-skip-back","player-stop","device-desktop","broadcast","power","moon","bulb","sun","terminal-2","folder","calculator","clipboard","copy","search","home","mail","message","code","device-gamepad-2","eye","wifi","bolt","star","heart","twitch","chrome","telegram","github","vscode"],"b":["","","","","","","","","","","5865F2","1DB954","3A3D4A","E62117","2A475E","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","9146FF","4285F4","29A9EB","24292F","007ACC"],"s":["<path d=\"M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5\" /> <path d=\"M5 10a7 7 0 0 0 14 0\" /> <path d=\"M8 21l8 0\" /> <path d=\"M12 17l0 4\" />","<path d=\"M7 19a2 2 0 0 1 -2 -2\" /> <path d=\"M5 13v-2\" /> <path d=\"M5 7a2 2 0 0 1 2 -2\" /> <path d=\"M11 5h2\" /> <path d=\"M17 5a2 2 0 0 1 2 2\" /> <path d=\"M19 11v2\" /> <path d=\"M19 17v4\" /> <path d=\"M21 19h-4\" /> <path d=\"M13 19h-2\" />","<path d=\"M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12\" /> <path d=\"M8 4l0 16\" /> <path d=\"M16 4l0 16\" /> <path d=\"M4 8l4 0\" /> <path d=\"M4 16l4 0\" /> <path d=\"M4 12l16 0\" /> <path d=\"M16 8l4 0\" /> <path d=\"M16 16l4 0\" />","<path d=\"M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6\" /> <path d=\"M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M8 11v-4a4 4 0 1 1 8 0v4\" />","<path d=\"M7 4v16l13 -8l-13 -8\" />","<path d=\"M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6\" /> <path d=\"M9 17v1a3 3 0 0 0 6 0v-1\" />","<path d=\"M15 8a5 5 0 0 1 0 8\" /> <path d=\"M17.7 5a9 9 0 0 1 0 14\" /> <path d=\"M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5\" />","<path d=\"M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065\" /> <path d=\"M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0\" />","<path d=\"M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4\" /> <path d=\"M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4\" />","<path d=\"M2 8a2 2 0 0 1 2 -2h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2l0 -8\" /> <path d=\"M6 10l0 .01\" /> <path d=\"M10 10l0 .01\" /> <path d=\"M14 10l0 .01\" /> <path d=\"M18 10l0 .01\" /> <path d=\"M6 14l0 .01\" /> <path d=\"M18 14l0 .01\" /> <path d=\"M10 14l4 .01\" />","<path d=\"M8 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M14 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0\" /> <path d=\"M15.5 17c0 1 1.5 3 2 3c1.5 0 2.833 -1.667 3.5 -3c.667 -1.667 .5 -5.833 -1.5 -11.5c-1.457 -1.015 -3 -1.34 -4.5 -1.5l-.972 1.923a11.913 11.913 0 0 0 -4.053 0l-.975 -1.923c-1.5 .16 -3.043 .485 -4.5 1.5c-2 5.667 -2.167 9.833 -1.5 11.5c.667 1.333 2 3 3.5 3c.5 0 2 -2 2 -3\" /> <path d=\"M7 16.5c3.5 1 6.5 1 10 0\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" /> <path d=\"M8 11.973c2.5 -1.473 5.5 -.973 7.5 .527\" /> <path d=\"M9 15c1.5 -1 4 -1 5 .5\" /> <path d=\"M7 9c2 -1 6 -2 10 .5\" />","<path d=\"M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" /> <path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" />","<path d=\"M2 8a4 4 0 0 1 4 -4h12a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-12a4 4 0 0 1 -4 -4v-8\" /> <path d=\"M10 9l5 3l-5 3l0 -6\" />","<path d=\"M16.5 5a4.5 4.5 0 1 1 -.653 8.953l-4.347 3.009l0 .038a3 3 0 0 1 -2.824 3l-.176 0a3 3 0 0 1 -2.94 -2.402l-2.56 -1.098v-3.5l3.51 1.755a2.989 2.989 0 0 1 2.834 -.635l2.727 -3.818a4.5 4.5 0 0 1 4.429 -5.302\" /> <path d=\"M15.5 9.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" fill=\"currentColor\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0\" /> <path d=\"M3.6 9h16.8\" /> <path d=\"M3.6 15h16.8\" /> <path d=\"M11.5 3a17 17 0 0 0 0 18\" /> <path d=\"M12.5 3a17 17 0 0 1 0 18\" />","<path d=\"M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M15 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M4 15v-3a8 8 0 0 1 16 0v3\" />","<path d=\"M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2\" /> <path d=\"M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0\" />","<path d=\"M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4\" /> <path d=\"M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8\" />","<path d=\"M4 5v14l12 -7l-12 -7\" /> <path d=\"M20 5l0 14\" />","<path d=\"M20 5v14l-12 -7l12 -7\" /> <path d=\"M4 5l0 14\" />","<path d=\"M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10\" />","<path d=\"M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10\" /> <path d=\"M7 20h10\" /> <path d=\"M9 16v4\" /> <path d=\"M15 16v4\" />","<path d=\"M18.364 19.364a9 9 0 1 0 -12.728 0\" /> <path d=\"M15.536 16.536a5 5 0 1 0 -7.072 0\" /> <path d=\"M11 13a1 1 0 1 0 2 0a1 1 0 1 0 -2 0\" />","<path d=\"M7 6a7.75 7.75 0 1 0 10 0\" /> <path d=\"M12 4l0 8\" />","<path d=\"M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008\" />","<path d=\"M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7\" /> <path d=\"M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3\" /> <path d=\"M9.7 17l4.6 0\" />","<path d=\"M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0\" /> <path d=\"M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7\" />","<path d=\"M8 9l3 3l-3 3\" /> <path d=\"M13 15l3 0\" /> <path d=\"M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12\" />","<path d=\"M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2\" />","<path d=\"M4 5a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -14\" /> <path d=\"M8 8a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v1a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1l0 -1\" /> <path d=\"M8 14l0 .01\" /> <path d=\"M12 14l0 .01\" /> <path d=\"M16 14l0 .01\" /> <path d=\"M8 17l0 .01\" /> <path d=\"M12 17l0 .01\" /> <path d=\"M16 17l0 .01\" />","<path d=\"M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2\" /> <path d=\"M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2\" />","<path d=\"M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666\" /> <path d=\"M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1\" />","<path d=\"M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0\" /> <path d=\"M21 21l-6 -6\" />","<path d=\"M5 12l-2 0l9 -9l9 9l-2 0\" /> <path d=\"M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7\" /> <path d=\"M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6\" />","<path d=\"M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10\" /> <path d=\"M3 7l9 6l9 -6\" />","<path d=\"M8 9h8\" /> <path d=\"M8 13h6\" /> <path d=\"M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12\" />","<path d=\"M7 8l-4 4l4 4\" /> <path d=\"M17 8l4 4l-4 4\" /> <path d=\"M14 4l-4 16\" />","<path d=\"M12 5h3.5a5 5 0 0 1 0 10h-5.5l-4.015 4.227a2.3 2.3 0 0 1 -3.923 -2.035l1.634 -8.173a5 5 0 0 1 4.904 -4.019h3.4\" /> <path d=\"M14 15l4.07 4.284a2.3 2.3 0 0 0 3.925 -2.023l-1.6 -8.232\" /> <path d=\"M8 9v2\" /> <path d=\"M7 10h2\" /> <path d=\"M14 10h2\" />","<path d=\"M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\" /> <path d=\"M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6\" />","<path d=\"M12 18l.01 0\" /> <path d=\"M9.172 15.172a4 4 0 0 1 5.656 0\" /> <path d=\"M6.343 12.343a8 8 0 0 1 11.314 0\" /> <path d=\"M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0\" />","<path d=\"M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11\" />","<path d=\"M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873l-6.158 -3.245\" />","<path d=\"M19.5 12.572l-7.5 7.428l-7.5 -7.428a5 5 0 1 1 7.5 -6.566a5 5 0 1 1 7.5 6.572\" />","<path d=\"M4 5v11a1 1 0 0 0 1 1h2v4l4 -4h5.584c.266 0 .52 -.105 .707 -.293l2.415 -2.414c.187 -.188 .293 -.442 .293 -.708v-8.585a1 1 0 0 0 -1 -1h-14a1 1 0 0 0 -1 1l.001 0\" /> <path d=\"M16 8l0 4\" /> <path d=\"M12 8l0 4\" />","<path d=\"M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0\" /> <path d=\"M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0\" /> <path d=\"M12 9h8.4\" /> <path d=\"M14.598 13.5l-4.2 7.275\" /> <path d=\"M9.402 13.5l-4.2 -7.275\" />","<path d=\"M15 10l-4 4l6 6l4 -16l-18 7l4 2l2 6l3 -4\" />","<path d=\"M9 19c-4.3 1.4 -4.3 -2.5 -6 -3m12 5v-3.5c0 -1 .1 -1.4 -.5 -2c2.8 -.3 5.5 -1.4 5.5 -6a4.6 4.6 0 0 0 -1.3 -3.2a4.2 4.2 0 0 0 -.1 -3.2s-1.1 -.3 -3.5 1.3a12.3 12.3 0 0 0 -6.2 0c-2.4 -1.6 -3.5 -1.3 -3.5 -1.3a4.2 4.2 0 0 0 -.1 3.2a4.6 4.6 0 0 0 -1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6 .6 -.6 1.2 -.5 2v3.5\" />","<path d=\"M16 3v18l4 -2.5v-13l-4 -2.5\" /> <path d=\"M9.165 13.903l-4.165 3.597l-2 -1l4.333 -4.5m1.735 -1.802l6.932 -7.198v5l-4.795 4.141\" /> <path d=\"M16 16.5l-11 -10l-2 1l13 13.5\" />"],"o":["<path d=\"M3 3l18 18\" /> <path d=\"M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -.13 .874m-2 2a3 3 0 0 1 -3.87 -2.872v-1\" /> <path d=\"M5 10a7 7 0 0 0 10.846 5.85m2 -2a6.967 6.967 0 0 0 1.152 -3.85\" /> <path d=\"M8 21l8 0\" /> <path d=\"M12 17l0 4\" />","","","","<path d=\"M6 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12\" /> <path d=\"M14 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12\" />","<path d=\"M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707\" /> <path d=\"M9 17v1a3 3 0 0 0 6 0v-1\" /> <path d=\"M3 3l18 18\" />","<path d=\"M15 8a5 5 0 0 1 1.912 4.934m-1.377 2.602a5 5 0 0 1 -.535 .464\" /> <path d=\"M17.7 5a9 9 0 0 1 2.362 11.086m-1.676 2.299a9 9 0 0 1 -.686 .615\" /> <path d=\"M9.069 5.054l.431 -.554a.8 .8 0 0 1 1.5 .5v2m0 4v8a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l1.294 -1.664\" /> <path d=\"M3 3l18 18\" />","","","","","","","","","","<path d=\"M3 3l18 18\" /> <path d=\"M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2l0 -3\" /> <path d=\"M17 13h1a2 2 0 0 1 2 2v1m-.589 3.417c-.361 .36 -.86 .583 -1.411 .583h-1a2 2 0 0 1 -2 -2v-3\" /> <path d=\"M4 15v-3c0 -2.21 .896 -4.21 2.344 -5.658m2.369 -1.638a8 8 0 0 1 11.287 7.296v3\" />","<path d=\"M8.297 4.289a.997 .997 0 0 1 .703 -.289h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v8m-1.187 2.828c-.249 .11 -.524 .172 -.813 .172h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2h1c.298 0 .58 -.065 .834 -.181\" /> <path d=\"M10.422 10.448a3 3 0 1 0 4.15 4.098\" /> <path d=\"M3 3l18 18\" />","<path d=\"M3 3l18 18\" /> <path d=\"M15 11v-1l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -.675 .946\" /> <path d=\"M10 6h3a2 2 0 0 1 2 2v3m0 4v1a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2h1\" />","","","","","<path d=\"M18.364 19.364a9 9 0 0 0 -9.721 -14.717m-2.488 1.509a9 9 0 0 0 -.519 13.208\" /> <path d=\"M15.536 16.536a5 5 0 0 0 -3.536 -8.536m-3 1a5 5 0 0 0 -.535 7.536\" /> <path d=\"M12 12a1 1 0 1 0 1 1\" /> <path d=\"M3 3l18 18\" />","","","<path d=\"M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7\" /> <path d=\"M11.089 7.083a5 5 0 0 1 5.826 5.84m-1.378 2.611a5.012 5.012 0 0 1 -.537 .466a3.5 3.5 0 0 0 -1 3a2 2 0 1 1 -4 0a3.5 3.5 0 0 0 -1 -3a5 5 0 0 1 -.528 -7.544\" /> <path d=\"M9.7 17h4.6\" /> <path d=\"M3 3l18 18\" />","","","","","","","","","","","","","<path d=\"M10.585 10.587a2 2 0 0 0 2.829 2.828\" /> <path d=\"M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87\" /> <path d=\"M3 3l18 18\" />","<path d=\"M12 18l.01 0\" /> <path d=\"M9.172 15.172a4 4 0 0 1 5.656 0\" /> <path d=\"M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2\" /> <path d=\"M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374\" /> <path d=\"M3 3l18 18\" />","","","","","","","",""]};/*/PRESET-ICONS*/
-const MAC_COLS=["Blue","Mauve","Red","Green","Peach","Teal"];
-const t=k=>(L[lang][k]??L.en[k]??k);
-function syncCustomUI(){
-  curCustom.forEach((c,i)=>{$("cp"+i).value=c;$("cph"+i).textContent=c;});
-  $("cd0").style.background=curCustom[1];
-  $("cd1").style.background=curCustom[3];
-  $("cd2").style.background=curCustom[4];
-}
-function syncThemeUI(){
-  document.querySelectorAll("#themeGrid .th-btn").forEach(b=>b.classList.toggle("on",+b.dataset.th===curTheme));
-  $("customPal").classList.toggle("show",curTheme===4);
-  syncCustomUI();
-}
-function syncRotUI(){document.querySelectorAll("#rotGrid .rot-btn").forEach(b=>b.classList.toggle("on",+b.dataset.rot===curRot));}
-function syncNightUI(){$("nightBrBox").classList.toggle("show",$("autodim").checked||$("nightclk").checked);}
-async function pushScreens(){
-  try{const r=await post({screens:curScreens});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-}
-function renderScreens(){
-  const box=$("scrList");if(!box)return;box.innerHTML="";
-  curScreens.forEach((sc,i)=>{
-    const row=document.createElement("div");row.className="scr-row"+(sc.on?"":" off");
-    const dot=document.createElement("span");dot.className="scr-dot";dot.style.background=SCR_COLS[sc.id]||"#89b4fa";
-    const info=document.createElement("div");info.className="scr-info";
-    const b=document.createElement("b");b.textContent=t("sc"+sc.id+"_n");
-    const sp=document.createElement("span");sp.textContent=t("sc"+sc.id+"_d");
-    info.appendChild(b);info.appendChild(sp);
-    const ord=document.createElement("div");ord.className="scr-ord";
-    const up=document.createElement("button");up.type="button";up.className="ord-btn";up.disabled=i===0;up.title="\u2191";
-    up.innerHTML='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
-    up.onclick=()=>{const tmp=curScreens[i-1];curScreens[i-1]=curScreens[i];curScreens[i]=tmp;renderScreens();pushScreens();};
-    const dn=document.createElement("button");dn.type="button";dn.className="ord-btn";dn.disabled=i===curScreens.length-1;dn.title="\u2193";
-    dn.innerHTML='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
-    dn.onclick=()=>{const tmp=curScreens[i+1];curScreens[i+1]=curScreens[i];curScreens[i]=tmp;renderScreens();pushScreens();};
-    ord.appendChild(up);ord.appendChild(dn);
-    const sw=document.createElement("input");sw.type="checkbox";sw.className="switch";sw.role="switch";sw.checked=!!sc.on;
-    sw.onchange=()=>{
-      const onCnt=curScreens.filter(x=>x.on).length;
-      if(!sw.checked&&onCnt<=1){sw.checked=true;toast(t("t_minscr"),"err");return;}
-      sc.on=sw.checked;row.classList.toggle("off",!sc.on);pushScreens();
-    };
-    row.appendChild(dot);row.appendChild(info);row.appendChild(ord);row.appendChild(sw);
-    box.appendChild(row);
-  });
-}
-function isValidTicker(v){
-  if(CRYPTO_IDS.includes(v))return true;
-  if(/^[A-Z]{3}\/[A-Z]{3}$/.test(v)&&v.slice(0,3)!==v.slice(4))return true;
-  return false;
-}
-function renderTickers(){
-  const dl=$("tkList");
-  if(dl&&!dl.children.length)TK_PRESETS.forEach(opt=>{const o=document.createElement("option");o.value=opt;dl.appendChild(o);});
-  const g=$("tkGrid");if(!g)return;g.innerHTML="";
-  curTickers.forEach((val,i)=>{
-    const inp=document.createElement("input");inp.className="input";inp.setAttribute("list","tkList");
-    inp.maxLength=10;inp.value=val;inp.placeholder="USD/UAH";inp.style.textTransform="uppercase";
-    inp.onchange=async()=>{
-      const v=inp.value.trim().toUpperCase();inp.value=v;
-      if(!isValidTicker(v)){toast(t("t_badtk"),"err");inp.value=curTickers[i];return;}
-      if(v===curTickers[i])return;
-      curTickers[i]=v;
-      try{const r=await post({tickers:curTickers});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-      catch(e){toast(t("t_err"),"err");}
-    };
-    g.appendChild(inp);
-  });
-}
-function imageToRgb565B64(file){
-  return new Promise((res,rej)=>{
-    const rd=new FileReader();
-    rd.onerror=()=>rej(new Error("read"));
-    rd.onload=()=>{
-      const img=new Image();
-      img.onload=()=>{
-        try{
-          const cv=document.createElement("canvas");cv.width=32;cv.height=32;
-          const ctx=cv.getContext("2d");
-          ctx.fillStyle="#1e1e2e";ctx.fillRect(0,0,32,32);
-          const s=Math.min(img.width,img.height);
-          ctx.drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,32,32);
-          const d=ctx.getImageData(0,0,32,32).data;
-          const out=new Uint8Array(2048);
-          for(let p=0,o=0;p<d.length;p+=4,o+=2){
-            const v=((d[p]&0xF8)<<8)|((d[p+1]&0xFC)<<3)|(d[p+2]>>3);
-            out[o]=v>>8;out[o+1]=v&0xFF;
-          }
-          let bin="";for(let k=0;k<out.length;++k)bin+=String.fromCharCode(out[k]);
-          res({b64:btoa(bin),url:cv.toDataURL()});
-        }catch(e){rej(e);}
-      };
-      img.onerror=()=>rej(new Error("img"));
-      img.src=rd.result;
-    };
-    rd.readAsDataURL(file);
-  });
-}
-async function uploadMacroIcon(slot,b64){
-  const r=await fetch("/api/macro-icon/"+slot,{method:"POST",headers:{"Content-Type":"text/plain","X-CYD-UI":"1"},body:b64||""});
-  if(!r.ok)throw 0;
-  curMacros[slot].has_icon=!!b64;
-  renderMacros();
-  toast(t("t_saved"),"ok");
-}
-const MAC_HEX=["89b4fa","cba6f7","f38ba8","a6e3a1","fab387","94e2d5"];
-const MAC_GROUPS=["voice","media","system","apps"];
-const macArt={};let macPick=-1,macFind="";
-const icoSvg=b=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+b+'</svg>';
-function macTile(m,i,on){
-  const ic=Math.min(+m.icon||0,PRESET_ICONS.s.length-1),brand=PRESET_ICONS.b[ic];
-  const col="#"+(brand||MAC_HEX[m.color]||MAC_HEX[0]);
-  const tile=document.createElement("div");tile.className="mac-tile";
-  if(on)tile.style.background=col;
-  const chip=document.createElement("div");chip.className="mac-chip";
-  if(!on&&!m.has_icon)chip.style.background=brand?col:col+"33";
-  if(m.has_icon&&macArt[i]){const im=document.createElement("img");im.src=macArt[i];im.alt="";chip.appendChild(im);}
-  else{
-    const body=m.has_icon?'<path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/>'
-      :(on&&PRESET_ICONS.o[ic]?PRESET_ICONS.o[ic]:PRESET_ICONS.s[ic]);
-    chip.innerHTML=icoSvg(body);
-    chip.style.color=on?(brand?"#fff":"#1e1e2e"):(brand?"#fff":col);
-  }
-  const cap=document.createElement("small");cap.textContent=t(on?"mac_on":"mac_off");
-  tile.appendChild(chip);tile.appendChild(cap);
-  return tile;
-}
-function macPicker(i){
-  const box=document.createElement("div");box.className="ico-pick";
-  const q=document.createElement("input");q.className="input";q.placeholder=t("mac_ico_find");q.value=macFind;
-  const body=document.createElement("div");
-  const fill=()=>{
-    body.innerHTML="";const f=macFind.trim().toLowerCase();
-    MAC_GROUPS.forEach(g=>{
-      const idx=PRESET_ICONS.g.map((x,k)=>k).filter(k=>PRESET_ICONS.g[k]===g&&(!f||PRESET_ICONS.n[k].toLowerCase().includes(f)||t("ig_"+g).toLowerCase().includes(f)));
-      if(!idx.length)return;
-      const h=document.createElement("div");h.className="ico-grp";h.textContent=t("ig_"+g);body.appendChild(h);
-      const grid=document.createElement("div");grid.className="ico-grid";
-      idx.forEach(k=>{
-        const c=document.createElement("button");c.type="button";c.className="ico-cell"+(k===(+curMacros[i].icon||0)?" on":"");
-        c.title=PRESET_ICONS.n[k];c.setAttribute("aria-label",PRESET_ICONS.n[k]);c.innerHTML=icoSvg(PRESET_ICONS.s[k]);
-        if(PRESET_ICONS.b[k]){c.style.background="#"+PRESET_ICONS.b[k];c.style.color="#fff";}
-        c.onclick=()=>{curMacros[i].icon=k;macPick=-1;renderMacros();};
-        grid.appendChild(c);
-      });
-      body.appendChild(grid);
+let otaBusy=false;
+function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(t._t);t._t=setTimeout(()=>t.style.display="none",2600);}
+const post=(u,b)=>fetch(u,{method:"POST",headers:{"Content-Type":"application/json","X-CYD-UI":"1"},body:JSON.stringify(b||{})});
+function fmtUp(s){return s<60?s+"s":s<3600?Math.floor(s/60)+"m":Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m";}
+
+async function scanWifi(){
+  $("scanBtn").disabled=true;$("nets").textContent="Scanning...";
+  try{
+    const r=await fetch("/api/wifi/scan");const list=await r.json();
+    $("nets").textContent="";
+    list.forEach(n=>{
+      const d=document.createElement("div");d.className="net";
+      const s=document.createElement("b");s.textContent=n.ssid;
+      const m=document.createElement("span");m.className="muted";m.textContent=n.rssi+" dBm"+(n.enc?" *":"");
+      d.append(s,m);d.onclick=()=>$("ssid").value=n.ssid;$("nets").appendChild(d);
     });
-  };
-  q.oninput=()=>{macFind=q.value;fill();};
-  box.appendChild(q);box.appendChild(body);fill();
-  setTimeout(()=>q.focus(),0);
-  return box;
+    if(!list.length)$("nets").textContent="No 2.4 GHz networks found";
+  }catch(e){$("nets").textContent="Scan failed";}
+  $("scanBtn").disabled=false;
 }
-function renderMacros(){
-  const g=$("macGrid");if(!g)return;g.innerHTML="";
-  curMacros.forEach((m,i)=>{
-    const card=document.createElement("div");card.className="mac-card";
-    const head=document.createElement("div");head.className="mac-head";
-    const prev=document.createElement("div");prev.className="mac-prev";
-    prev.appendChild(macTile(m,i,false));
-    if(m.toggle)prev.appendChild(macTile(m,i,true));
-    const lbl=document.createElement("input");lbl.className="input";lbl.maxLength=13;lbl.value=m.label||"";lbl.placeholder="Button "+(i+1);
-    lbl.style.cssText="padding:7px 9px;font-size:12.5px";
-    lbl.oninput=()=>curMacros[i].label=lbl.value;
-    head.appendChild(prev);head.appendChild(lbl);
-
-    const r1=document.createElement("div");r1.className="mac-row";
-    const ib=document.createElement("button");ib.type="button";ib.className="ico-btn";
-    ib.innerHTML=icoSvg(PRESET_ICONS.s[Math.min(+m.icon||0,PRESET_ICONS.s.length-1)]);
-    ib.appendChild(document.createTextNode(t("mac_ico_pick")));
-    ib.setAttribute("aria-expanded",macPick===i?"true":"false");
-    ib.onclick=()=>{macPick=macPick===i?-1:i;renderMacros();};
-    const col=document.createElement("select");col.style.width="84px";
-    MAC_COLS.forEach((n,idx)=>{const o=document.createElement("option");o.value=idx;o.textContent=n;col.appendChild(o);});
-    col.value=String(m.color||0);col.onchange=()=>{curMacros[i].color=+col.value;renderMacros();};
-    r1.appendChild(ib);r1.appendChild(col);
-
-    const r2=document.createElement("div");r2.className="mac-row";
-    const pre=document.createElement("select");pre.style.width="126px";
-    MAC_PRESETS.forEach(([pn,pa])=>{const o=document.createElement("option");o.value=pa;o.textContent=pn;pre.appendChild(o);});
-    const act=document.createElement("input");act.className="input";act.maxLength=47;act.value=m.action||"";act.placeholder="hotkey:ctrl+shift+m";
-    const match=MAC_PRESETS.find(p=>p[1]&&p[1]===m.action);
-    pre.value=match?match[1]:"";
-    const r3=document.createElement("div");r3.className="mac-foot";
-    const togLbl=document.createElement("label");
-    const tog=document.createElement("input");tog.type="checkbox";tog.checked=!!m.toggle;
-    tog.onchange=()=>{curMacros[i].toggle=tog.checked;renderMacros();};
-    togLbl.appendChild(tog);togLbl.appendChild(document.createTextNode(t("mac_tog")));
-    pre.onchange=()=>{
-      if(pre.value){
-        act.value=pre.value;curMacros[i].action=pre.value;
-        const f=MAC_PRESETS.find(p=>p[1]===pre.value);
-        if(f){
-          curMacros[i].toggle=!!f[2];
-          if(f[3]!==undefined&&!curMacros[i].has_icon)curMacros[i].icon=f[3];
-          if(!curMacros[i].label)curMacros[i].label=f[0].slice(0,13);
-          renderMacros();
-        }
-      }
-    };
-    act.oninput=()=>{curMacros[i].action=act.value;const f=MAC_PRESETS.find(p=>p[1]&&p[1]===act.value);pre.value=f?f[1]:"";};
-    r2.appendChild(pre);r2.appendChild(act);
-
-    const icoAct=document.createElement("div");icoAct.className="mac-ico-act";
-    const fi=document.createElement("input");fi.type="file";fi.accept="image/*";fi.style.display="none";
-    fi.onchange=async()=>{
-      const file=fi.files[0];if(!file)return;
-      try{const {b64,url}=await imageToRgb565B64(file);await uploadMacroIcon(i,b64);macArt[i]=url;renderMacros();}
-      catch(e){toast(t("t_err"),"err");}
-      fi.value="";
-    };
-    const upBtn=document.createElement("button");upBtn.type="button";upBtn.className="mini-btn"+(m.has_icon?" on":"");
-    upBtn.textContent=m.has_icon?t("mac_ico_ok"):t("mac_ico_up");
-    upBtn.onclick=()=>fi.click();
-    icoAct.appendChild(fi);icoAct.appendChild(upBtn);
-    if(m.has_icon){
-      const clr=document.createElement("button");clr.type="button";clr.className="mini-btn";clr.textContent="\u00d7";clr.title=t("mac_ico_clr");
-      clr.onclick=async()=>{try{delete macArt[i];await uploadMacroIcon(i,"");}catch(e){toast(t("t_err"),"err");}};
-      icoAct.appendChild(clr);
-    }
-    r3.appendChild(togLbl);r3.appendChild(icoAct);
-
-    card.appendChild(head);card.appendChild(r1);
-    if(macPick===i)card.appendChild(macPicker(i));
-    card.appendChild(r2);card.appendChild(r3);
-    g.appendChild(card);
-  });
-}
-
-const sel=$("preset");
-P.forEach((p,i)=>{const o=document.createElement("option");o.value=i;o.textContent=p[0];sel.appendChild(o)});
-sel.onchange=()=>{
-  const p=P[sel.value];if(!p)return;
-  const parts=p[0].split(" / ");
-  $("city").value=lang==="uk"?parts[0]:parts[parts.length-1];
-  $("lat").value=p[1];$("lon").value=p[2];$("tz").value=p[3];
-};
-
-function goStep(n){
-  document.querySelectorAll(".step-btn").forEach((b,i)=>{
-    b.classList.toggle("active",i===n);
-    b.setAttribute("aria-selected",i===n?"true":"false");
-  });
-  document.querySelectorAll(".step-pane").forEach((p,i)=>p.classList.toggle("active",i===n));
-}
-document.querySelectorAll(".step-btn").forEach(b=>b.onclick=()=>goStep(+b.dataset.step));
-document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>goStep(+b.dataset.go));
-
-function toast(msg,kind){
-  const e=$("toast");e.textContent=msg;
-  e.className="toast show"+(kind?" "+kind:"");
-  clearTimeout(e._t);e._t=setTimeout(()=>e.className="toast"+(kind?" "+kind:""),2400);
-}
-
-function fmtUp(s){
-  const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
-  return d?d+t("d")+" "+h+t("h"):h?h+t("h")+" "+m+t("m"):m+t("m");
-}
-
-function rssiLabel(r){
-  if(r>=-60)return t("sig_exc");
-  if(r>=-70)return t("sig_good");
-  if(r>=-80)return t("sig_fair");
-  return t("sig_weak");
-}
-
-function syncStepBadges(){
-  const hasCity=$("city").value.trim().length>0;
-  const hasPc=pcs.length>0||(last&&last.pc);
-  const hasVal=$("rname").value.trim()&&$("rtag").value.trim()&&keyMask;
-  const states=[hasCity,hasPc,hasVal,true];
-  const subs=[
-    hasCity?$("city").value.trim():t("sub_setup"),
-    pcs.length?t("sub_pcs").replace("{n}",pcs.length):t("sub_setup"),
-    hasVal?$("rname").value.trim():t("sub_setup"),
-    $("bright").value+"%"
-  ];
-  document.querySelectorAll(".step-btn").forEach((b,i)=>{
-    b.classList.toggle("done",!!states[i]&&i<3);
-    b.querySelector(".step-num").textContent=(states[i]&&i<3)?"\u2713":String(i+1);
-    $("sub_"+i).textContent=subs[i];
-  });
-}
-
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-
-function keyStatus(){
-  const k=$("apikey").value.trim(),bad=k&&!/^[A-Za-z0-9_-]+$/.test(k);
-  const ks=$("keystat");
-  if(bad){ks.className="banner err";ks.textContent=t("k_bad");}
-  else if(k){ks.className="banner warn";ks.textContent=t("k_unsaved");}
-  else if(keyMask){ks.className="banner ok";ks.innerHTML=t("k_saved").replace("{m}",esc(keyMask));}
-  else{ks.className="banner warn";ks.textContent=t("k_none");}
-  $("keyguide").open=!keyMask&&!k;
-}
-$("apikey").oninput=keyStatus;
-
-function renderPaired(){
-  const box=$("paired");box.innerHTML="";
-  if(!pcs.length){
-    const p=document.createElement("p");p.className="hint";p.textContent=t("no_pcs");
-    box.appendChild(p);return;
-  }
-  pcs.forEach(pc=>{
-    const row=document.createElement("div");row.className="pc-item";
-    const nm=document.createElement("div");nm.className="pc-name";
-    nm.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
-    const sp=document.createElement("span");sp.textContent=pc.name;nm.appendChild(sp);
-    const btn=document.createElement("button");btn.type="button";btn.className="btn btn-danger btn-sm";btn.textContent=t("unpair");
-    btn.onclick=async()=>{
-      btn.disabled=true;
-      try{
-        const r=await apiPost("/api/unpair",{slot:pc.slot});
-        if(!r.ok)throw 0;
-        toast(t("t_unpaired"),"ok");load();
-      }catch(e){toast(t("t_err"),"err");btn.disabled=false;}
-    };
-    row.appendChild(nm);row.appendChild(btn);box.appendChild(row);
-  });
-}
-
-function renderStatus(st){
-  $("connDot").className="dot";
-  $("hdr").textContent=st.ip;
-  $("s_wifi").textContent=rssiLabel(st.rssi);
-  $("s_wifi").title=st.rssi+" dBm"+(st.wifi_drops?" · "+t("drops").replace("{n}",st.wifi_drops)+(st.wifi_reason?" ("+st.wifi_reason+")":""):"");
-  $("icoWifi").className="st-ico "+(st.rssi>=-75?"ok":"warn");
-  $("s_pc").textContent=st.pc?t("pc_on"):t("pc_off");
-  $("icoPc").className="st-ico "+(st.pc?"ok":"");
-  const hasVal=$("rname").value.trim()&&$("rtag").value.trim()&&keyMask;
-  $("s_val").textContent=hasVal?t("val_on"):t("val_off");
-  $("icoVal").className="st-ico "+(hasVal?"ok":"");
-  $("fw").textContent="v"+String(st.fw).replace(/^v/,"");
-  const cb=$("crashBox"),cr=st.crash;
-  if(cr&&cr.crashes&&cr.last){const l=cr.last;cb.style.display="flex";$("crashClr").textContent=t("crash_clear");$("crashTxt").textContent=t("crash").replace("{n}",cr.crashes)+[l.exc,l.reason,"v"+String(l.fw).replace(/^v/,""),l.uptime?(l.uptime<60?l.uptime+"s":fmtUp(l.uptime)):"",(l.tasks||[]).join("/"),l.bt].filter(Boolean).join(" · ");}
-  else{cb.style.display="none";}
-  $("upTxt").textContent=t("up")+fmtUp(st.uptime);
-  const vb=$("valerrBox");
-  if(st.val_error){vb.style.display="flex";vb.textContent=t("lasterr")+st.val_error;}
-  else{vb.style.display="none";}
-  if(st.app_url)$("dl").href=st.app_url;
-  if(st.install_cmd)$("installcmd").textContent=st.install_cmd;
-  syncStepBadges();
-}
-
-function applyLang(){
-  document.documentElement.lang=lang==="uk"?"uk":"en";
-  document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
-  document.querySelectorAll("[data-ih]").forEach(e=>e.innerHTML=t(e.dataset.ih));
-  document.querySelectorAll("#langsw button").forEach(b=>b.classList.toggle("on",b.dataset.l===lang));
-  $("apikey").placeholder=keyMask?t("ph_keep"):"HDEV-xxxxxxxx-...";
-  keyStatus();renderPaired();renderScreens();renderMacros();
-  if(last)renderStatus(last);else syncStepBadges();
-}
-
-const apiPost=(url,b)=>fetch(url,{method:"POST",headers:{"Content-Type":"application/json","X-CYD-UI":"1"},body:b!==undefined?JSON.stringify(b):"{}"});
-const post=b=>apiPost("/api/settings",b);
 
 async function load(){
+  if(otaBusy||document.hidden)return;
   try{
-    const r=await fetch("/api/state");const j=await r.json();const s=j.settings;last=j.status;
-    if(!loaded){
-      loaded=true;
-      lang=s.lang==="uk"?"uk":"en";
-      $("city").value=s.city;$("lat").value=s.lat;$("lon").value=s.lon;$("tz").value=s.tz;
-      $("region").value=s.region;$("rname").value=s.rname;$("rtag").value=s.rtag;
-      keyMask=s.apikey||"";
-      $("bright").value=s.brightness;$("bval").textContent=s.brightness;
-      const nb=Number.isInteger(s.night_brightness)?s.night_brightness:8;
-      $("nbright").value=nb;$("nbval").textContent=nb;
-      $("autodim").checked=!!s.autodim;$("nightclk").checked=!!s.night_clock;syncNightUI();
-      $("autoswitch").checked=!!s.autoswitch;$("enemystats").checked=!!s.enemy_stats;
-      if(Array.isArray(s.custom_colors)&&s.custom_colors.length===5)curCustom=s.custom_colors.slice();
-      if(Array.isArray(s.screens)&&s.screens.length===8)curScreens=s.screens.map(x=>({id:+x.id,on:!!x.on}));
-      if(Array.isArray(s.tickers)&&s.tickers.length===4)curTickers=s.tickers.slice();
-      if(Array.isArray(s.macros)&&s.macros.length===6)curMacros=s.macros.map(m=>({label:m.label||"",action:m.action||"",icon:+m.icon||0,color:+m.color||0,toggle:!!m.toggle,has_icon:!!m.has_icon}));
-      curTheme=Number.isInteger(s.theme)?s.theme:0;syncThemeUI();
-      curRot=Number.isInteger(s.rotation)?s.rotation:0;syncRotUI();
-      renderScreens();renderTickers();renderMacros();
-      const idx=P.findIndex(p=>Math.abs(p[1]-s.lat)<0.02&&Math.abs(p[2]-s.lon)<0.02);
-      if(idx>=0)sel.value=String(idx);
-      applyLang();
-      if(!initStepSet){
-        initStepSet=true;
-        const hasPc=(j.paired&&j.paired.length>0)||last.pc;
-        const hasVal=s.rname&&s.rtag&&keyMask;
-        if(!s.city)goStep(0);
-        else if(!hasPc)goStep(1);
-        else if(!hasVal)goStep(2);
-        else goStep(0);
-      }
-    }
-    pcs=j.paired||[];renderPaired();renderStatus(last);
-  }catch(e){
-    $("connDot").className="dot off";$("hdr").textContent=t("offline");
-  }
+    const r=await fetch("/api/state");const j=await r.json();const st=j.status;
+    $("hdr").textContent=st.ap?"Setup AP":st.ip;
+    $("hdr").className="pill"+(st.ap?"":" ok");
+    $("apCard").style.display=st.ap?"block":"none";
+    $("mainWrap").style.display=st.ap?"none":"block";
+    if(st.ap){if(!$("nets").childElementCount)scanWifi();return;}
+    $("sWifi").textContent=st.rssi+" dBm";
+    $("sWifi").title=st.wifi_drops?("Drops: "+st.wifi_drops+(st.wifi_reason?" ("+st.wifi_reason+")":"")):"No drops";
+    $("sPc").textContent=st.pc?"Connected":"Offline";
+    $("sFw").textContent="v"+st.fw;
+    $("sMeta").textContent="Uptime "+fmtUp(st.uptime)+" · Heap "+Math.round(st.heap/1024)+" KB"+(st.wifi_drops?" · Drops "+st.wifi_drops:"");
+    $("icmd").textContent=st.install_cmd||"";
+    const cr=st.crash;
+    if(cr&&cr.crashes&&cr.last){
+      const l=cr.last;$("crashBox").style.display="flex";
+      $("crashTxt").textContent="Crashes ("+cr.crashes+"): "+[l.exc,l.reason,"v"+l.fw,l.uptime?fmtUp(l.uptime):"",l.bt].filter(Boolean).join(" · ");
+    }else{$("crashBox").style.display="none";}
+    const pb=$("paired");pb.textContent="";
+    (j.paired||[]).forEach(pc=>{
+      const d=document.createElement("div");d.className="pc";
+      const nm=document.createElement("span");nm.textContent=pc.name;
+      const b=document.createElement("button");b.className="btn red";b.textContent="Unpair";
+      b.onclick=async()=>{const res=await post("/api/unpair",{slot:pc.slot});if(res.ok){toast("Unpaired");load();}};
+      d.append(nm,b);pb.appendChild(d);
+    });
+  }catch(e){$("hdr").textContent="Offline";$("hdr").className="pill";}
 }
 
-document.querySelectorAll("#langsw button").forEach(b=>b.onclick=async()=>{
-  if(b.dataset.l===lang)return;lang=b.dataset.l;applyLang();
-  try{const r=await post({lang});if(!r.ok)throw 0;toast(t("t_lang"),"ok")}catch(e){toast(t("t_err"),"err")}
-});
-
-let bt;
-$("bright").oninput=e=>{
-  $("bval").textContent=e.target.value;syncStepBadges();
-  clearTimeout(bt);bt=setTimeout(()=>post({brightness:+e.target.value,preview:true}),120);
+$("scanBtn").onclick=scanWifi;
+$("wifiSave").onclick=async()=>{
+  const ssid=$("ssid").value.trim(),pass=$("pass").value;
+  if(!ssid){toast("Enter SSID");return;}
+  $("wifiSave").disabled=true;
+  try{const r=await post("/api/wifi/save",{ssid,pass});if(!r.ok)throw 0;toast("Connecting to "+ssid+"...");}
+  catch(e){toast("Save failed");$("wifiSave").disabled=false;}
 };
-$("bright").onchange=async e=>{
-  clearTimeout(bt);
-  try{const r=await post({brightness:+e.target.value});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(err){toast(t("t_err"),"err");}
-};
-$("autodim").onchange=async()=>{
-  syncNightUI();
-  try{const r=await post({autodim:$("autodim").checked});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-};
-$("nightclk").onchange=async()=>{
-  syncNightUI();
-  try{const r=await post({night_clock:$("nightclk").checked});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-};
-let nbt;
-$("nbright").oninput=e=>{
-  $("nbval").textContent=e.target.value;
-  clearTimeout(nbt);nbt=setTimeout(()=>post({night_brightness:+e.target.value,preview:true}),120);
-};
-$("nbright").onchange=async e=>{
-  clearTimeout(nbt);
-  try{const r=await post({night_brightness:+e.target.value});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(err){toast(t("t_err"),"err");}
-};
-document.querySelectorAll("#rotGrid .rot-btn").forEach(b=>b.onclick=async()=>{
-  const rot=+b.dataset.rot;if(rot===curRot)return;curRot=rot;syncRotUI();
-  try{const r=await post({rotation:rot});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-});
-document.querySelectorAll("#themeGrid .th-btn").forEach(b=>b.onclick=async()=>{
-  const th=+b.dataset.th;if(th===curTheme)return;curTheme=th;syncThemeUI();
-  const body=th===4?{theme:th,custom_colors:curCustom}:{theme:th};
-  try{const r=await post(body);if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-});
-let ct;
-for(let i=0;i<5;++i){
-  const el=$("cp"+i);
-  el.oninput=()=>{
-    curCustom[i]=el.value;syncCustomUI();
-    clearTimeout(ct);ct=setTimeout(()=>post({theme:4,custom_colors:curCustom,preview:true}),140);
-  };
-  el.onchange=async()=>{
-    clearTimeout(ct);
-    curCustom[i]=el.value;syncCustomUI();
-    try{const r=await post({theme:4,custom_colors:curCustom});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-    catch(e){toast(t("t_err"),"err");}
-  };
-}
-
-async function savePayload(payload,nextStep,btn){
-  if(btn)btn.disabled=true;
-  try{
-    const r=await post(payload);
-    if(!r.ok)throw 0;
-    if(payload.apikey)$("apikey").value="";
-    loaded=false;await load();
-    toast(t("t_saved"),"ok");
-    if(typeof nextStep==="number")goStep(nextStep);
-  }catch(e){toast(t("t_err"),"err");}
-  finally{if(btn)btn.disabled=false;}
-}
-
-$("save1").onclick=()=>{
-  const lat=parseFloat($("lat").value),lon=parseFloat($("lon").value);
-  if(isNaN(lat)||isNaN(lon)||lat<-90||lat>90||lon<-180||lon>180){toast(t("t_coords"),"err");$("locAdv").open=true;return;}
-  savePayload({city:$("city").value.trim(),lat,lon,tz:$("tz").value.trim(),lang},1,$("save1"));
-};
-
-$("save3").onclick=()=>{
-  const b={
-    region:$("region").value,
-    rname:$("rname").value.trim(),
-    rtag:$("rtag").value.trim().replace(/^#/,""),
-    autoswitch:$("autoswitch").checked,
-    enemy_stats:$("enemystats").checked
-  };
-  const k=$("apikey").value.trim();
-  if(k){
-    if(!/^[A-Za-z0-9_-]+$/.test(k)){toast(t("t_badkey"),"err");return;}
-    b.apikey=k;
-  }
-  savePayload(b,3,$("save3"));
-};
-
-$("saveMacros").onclick=async()=>{
-  $("saveMacros").disabled=true;
-  try{const r=await post({macros:curMacros});if(!r.ok)throw 0;toast(t("t_saved"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-  finally{$("saveMacros").disabled=false;}
-};
+$("pairBtn").onclick=async()=>{const r=await post("/api/pair/start");toast(r.ok?"PIN shown on display":"Cooldown");};
+$("calBtn").onclick=async()=>{const r=await post("/api/touch-calibrate");toast(r.ok?"Touch calibration started":"Error");};
+$("crashClr").onclick=async()=>{await post("/api/crash-clear");$("crashBox").style.display="none";};
+$("rstBtn").onclick=async()=>{if(!confirm("Forget Wi-Fi and reboot to Setup AP?"))return;await post("/api/wifi-reset");toast("Rebooting...");};
 $("otaBtn").onclick=()=>{
-  const f=$("otaFile").files[0];
-  if(!f){$("otaMsg").textContent=t("ota_pick");return;}
-  const fd=new FormData();fd.append("firmware",f,f.name);
+  const f=$("otaFile").files[0];if(!f){toast("Pick a .bin file");return;}
+  otaBusy=true;$("otaBtn").disabled=true;$("otaBar").style.display="block";$("otaFill").style.width="0%";
   const xhr=new XMLHttpRequest();
-  $("otaBtn").disabled=true;$("otaBar").classList.add("show");$("otaFill").style.width="0%";
-  xhr.upload.onprogress=e=>{
-    if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);$("otaFill").style.width=p+"%";$("otaMsg").textContent=t("ota_up")+p+"%";}
-  };
+  xhr.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);$("otaFill").style.width=p+"%";$("otaMsg").textContent=p+"%";}};
   xhr.onload=()=>{
-    if(xhr.status===200){
-      $("otaFill").style.width="100%";$("otaMsg").textContent=t("ota_ok");toast(t("ota_ok"),"ok");
-      setTimeout(()=>location.reload(),6000);
-    }else{
-      let err=xhr.status;try{err=JSON.parse(xhr.responseText).error||err;}catch(_){}
-      $("otaMsg").textContent=t("ota_err")+err;toast(t("t_err"),"err");$("otaBtn").disabled=false;
-    }
+    if(xhr.status===200){$("otaFill").style.width="100%";$("otaMsg").textContent="Rebooting...";setTimeout(()=>location.reload(),6000);}
+    else{otaBusy=false;$("otaBtn").disabled=false;$("otaMsg").textContent="Failed ("+xhr.status+")";}
   };
-  xhr.onerror=()=>{$("otaMsg").textContent=t("ota_err")+"network";toast(t("t_err"),"err");$("otaBtn").disabled=false;};
-  xhr.open("POST","/api/ota");xhr.setRequestHeader("X-CYD-UI","1");xhr.send(fd);
+  xhr.onerror=()=>{otaBusy=false;$("otaBtn").disabled=false;$("otaMsg").textContent="Network error";};
+  xhr.open("POST","/api/ota");xhr.setRequestHeader("X-CYD-UI","1");xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.send(f);
 };
-
-$("save4").onclick=()=>{
-  savePayload({brightness:+$("bright").value,night_brightness:+$("nbright").value,autodim:$("autodim").checked,night_clock:$("nightclk").checked,rotation:curRot,theme:curTheme,custom_colors:curCustom,screens:curScreens,tickers:curTickers,macros:curMacros},null,$("save4"));
-};
-
-$("copycmd").onclick=async()=>{
-  const s=$("installcmd").textContent;
-  try{await navigator.clipboard.writeText(s);}
-  catch(e){
-    const r=document.createRange();r.selectNodeContents($("installcmd"));
-    const sl=getSelection();sl.removeAllRanges();sl.addRange(r);document.execCommand("copy");sl.removeAllRanges();
-  }
-  toast(t("copied"),"ok");
-};
-
-$("refresh").onclick=async()=>{
-  try{const r=await apiPost("/api/refresh");if(!r.ok)throw 0;toast(t("t_refresh"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-};
-$("tcal").onclick=async()=>{
-  try{const r=await apiPost("/api/touch-calibrate");if(!r.ok)throw 0;toast(t("t_tcal"),"ok");}
-  catch(e){toast(t("t_err"),"err");}
-};
-
-const dlg=$("resetDlg");
-$("wifireset").onclick=()=>dlg.showModal();
-$("dlgCancel").onclick=()=>dlg.close();
-dlg.addEventListener("click",e=>{if(e.target===dlg)dlg.close();});
-$("crashClr").onclick=async()=>{await apiPost("/api/crash-clear").catch(()=>{});$("crashBox").style.display="none";};
-$("dlgConfirm").onclick=async()=>{
-  dlg.close();
-  await apiPost("/api/wifi-reset").catch(()=>{});
-  toast(t("t_reboot"),"ok");
-};
-
-applyLang();load();setInterval(load,5000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)load();});
+load();setInterval(load,5000);
 </script>
 </body>
 </html>

@@ -1,8 +1,9 @@
 #pragma once
 #include <Arduino.h>
-#include <XPT2046_Touchscreen.h>
 
-void touchCalInit(XPT2046_Touchscreen *ts);
+using TouchRawFn = void (*)(int &x, int &y, int &z);
+
+void touchCalInit(TouchRawFn readRaw);
 bool touchCalNeeded();
 bool touchCalActive();
 void touchCalStart(bool firstBoot);

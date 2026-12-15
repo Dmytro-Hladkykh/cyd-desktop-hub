@@ -144,13 +144,9 @@ extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
     s_panic.excvaddr = 0;
     s_panic.exccause = 0xffffffff;
     s_panic.depth = 0;
-    for (int core = 0; core < 2; ++core) {
-        TaskHandle_t h = xTaskGetCurrentTaskHandleForCPU(core);
-        const char *n = h ? pcTaskGetName(h) : nullptr;
-        size_t i = 0;
-        for (; n && n[i] && i + 1 < sizeof(s_panic.task[core]); ++i) s_panic.task[core][i] = n[i];
-        s_panic.task[core][i] = '\0';
-    }
+    // Do not call pcTaskGetName() here: it lives in Flash in IDF 4.4 and double-faults
+    // if a panic fires while flash cache is disabled (OTA/NVS write).
+    for (int core = 0; core < 2; ++core) s_panic.task[core][0] = '\0';
     const XtExcFrame *f = (const XtExcFrame *)info->frame;
     if (f) {
         s_panic.pc = (uint32_t)f->pc;

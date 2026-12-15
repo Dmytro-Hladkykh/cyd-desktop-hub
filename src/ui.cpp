@@ -2,6 +2,7 @@
 #include "rank_icons.h"
 #include "macro_icons.h"
 #include "theme.h"
+#include "web_portal.h"
 #include <lvgl.h>
 #include <time.h>
 #include <math.h>
@@ -47,11 +48,11 @@ static int s_workH = SCREEN_H - STATUS_H - TABS_H;
 static ThemePalette s_th = THEMES[0];
 static uint8_t s_curTheme = 0;
 static uint32_t s_curCustom[CUSTOM_COLOR_COUNT] = {0x11111B, 0x1E1E2E, 0xCDD6F4, 0x89B4FA, 0xF38BA8};
-static uint8_t s_screenOrder[SCREEN_COUNT] = {0, 1, 2, 3, 4};
+static uint8_t s_screenOrder[SCREEN_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
 static uint8_t s_screenMask = SCREEN_MASK_DEFAULT;
 static uint8_t s_visCount = 0;
 static uint8_t s_visScreens[SCREEN_COUNT];
-static int8_t s_tileForScreen[SCREEN_COUNT] = {-1, -1, -1, -1, -1};
+static int8_t s_tileForScreen[SCREEN_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 
 // Lazy tiles: only the current tile and its neighbours (so a swipe always has
 // something to show) hold widgets; the others are empty containers. A tile that
@@ -665,19 +666,20 @@ static void buildWeather(lv_obj_t *tile) {
 static uint32_t s_lastManualValRefresh = 0;
 
 static void onRefresh(lv_event_t *) {
-    if (!s_ipText[0]) return;  // Wi-Fi offline: do not spin forever
+    if (!webWsConnected()) return;  // VALORANT stats are fetched by the PC companion over WS
     uint32_t now = millis();
     bool started = false;
     stateLock();
-    bool busy = g_state.valorantBusy || g_state.forceValorant;
-    bool cfg = settingsValConfigured(g_state.settings);
-    if (!busy && cfg && (!s_lastManualValRefresh || now - s_lastManualValRefresh >= VAL_REFRESH_COOLDOWN_MS)) {
-        g_state.forceValorant = true;
+    if (!g_state.valorantBusy && g_state.val.configured &&
+        (!s_lastManualValRefresh || now - s_lastManualValRefresh >= VAL_REFRESH_COOLDOWN_MS)) {
+        pushPendingCmd("refresh:val");
+        g_state.valorantBusy = true;
         s_lastManualValRefresh = now ? now : 1;
         started = true;
     }
     stateUnlock();
     if (started) {
+        webNotifyCmd();
         s_valBusy = true;
         if (v_spin) lv_obj_clear_flag(v_spin, LV_OBJ_FLAG_HIDDEN);
     }
@@ -1375,6 +1377,7 @@ static void onMediaCmd(lv_event_t *e) {
     stateLock();
     pushPendingCmd(cmd);
     stateUnlock();
+    webNotifyCmd();
     if (strcmp(cmd, "play_pause") == 0 && m_play_lbl && s_mediaValid) {
         s_mediaPlaying = !s_mediaPlaying;
         s_mediaHoldTarget = s_mediaPlaying;
@@ -1436,8 +1439,6 @@ static void buildMedia(lv_obj_t *tile) {
         lv_obj_align(m_disc, LV_ALIGN_TOP_MID, 0, 4);
         lv_obj_set_style_radius(m_disc, 14, 0);
         lv_obj_set_style_clip_corner(m_disc, true, 0);
-        lv_obj_set_style_border_width(m_disc, 2, 0);
-        lv_obj_set_style_border_color(m_disc, COL(s_th.surface0), 0);
         lv_obj_set_style_bg_opa(m_disc, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(m_disc, COL(s_th.surface0), 0);
         lv_obj_set_style_border_width(m_disc, 1, 0);
@@ -1592,6 +1593,7 @@ static void applyMacroVisual(int i) {
     lv_obj_set_size(d_img[i], d.header.w, d.header.h);
     lv_img_set_src(d_img[i], &d);
     lv_obj_center(d_img[i]);
+    if (custom) lv_obj_invalidate(d_img[i]);  // in-place memcpy keeps same dsc pointer
 
     // The chip only shows when off; on, the tile itself carries the color.
     bool chip = !active && !custom;
@@ -1619,6 +1621,7 @@ static void onMacroClick(lv_event_t *e) {
         newMask = g_state.macroActiveMask;
     }
     stateUnlock();
+    webNotifyCmd();
     if (newMask != s_macroActiveMask) {
         s_macroActiveMask = newMask;
         applyMacroVisual(idx);
@@ -3258,20 +3261,27 @@ void uiSetOtaProgress(bool active, uint8_t pct) {
         return;
     }
     if (!s_otaBox) {
-        s_otaBox = mkCard(lv_layer_top(), 0, 0, s_portrait ? 222 : 270, 146);
-        lv_obj_center(s_otaBox);
-        lv_obj_set_style_border_color(s_otaBox, COL(s_th.blue), 0);
-        lv_obj_set_style_border_width(s_otaBox, 2, 0);
-        lv_obj_set_style_shadow_color(s_otaBox, COL(s_th.crust), 0);
-        lv_obj_set_style_shadow_width(s_otaBox, 30, 0);
-        lv_obj_set_style_shadow_opa(s_otaBox, LV_OPA_80, 0);
-        lv_obj_set_flex_flow(s_otaBox, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(s_otaBox, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(s_otaBox, 10, 0);
-        mkLabel(s_otaBox, F16, s_th.text, T(S_OTA_TITLE));
-        s_otaBar = mkBar(s_otaBox, s_portrait ? 186 : 228, 10, s_th.blue, s_th.mauve);
-        s_otaPctLbl = mkLabel(s_otaBox, F16, s_th.blue, "0%");
-        mkLabel(s_otaBox, F12, s_th.subtext0, T(S_OTA_HINT));
+        // Full-screen clickable scrim blocks touch input on underlying widgets during flash write
+        s_otaBox = mkBox(lv_layer_top());
+        lv_obj_set_size(s_otaBox, s_scrW, s_scrH);
+        lv_obj_set_pos(s_otaBox, 0, 0);
+        lv_obj_set_style_bg_color(s_otaBox, COL(0x000000), 0);
+        lv_obj_set_style_bg_opa(s_otaBox, LV_OPA_70, 0);
+        lv_obj_add_flag(s_otaBox, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *card = mkCard(s_otaBox, 0, 0, s_portrait ? 222 : 270, 146);
+        lv_obj_center(card);
+        lv_obj_set_style_border_color(card, COL(s_th.blue), 0);
+        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_set_style_shadow_color(card, COL(s_th.crust), 0);
+        lv_obj_set_style_shadow_width(card, 30, 0);
+        lv_obj_set_style_shadow_opa(card, LV_OPA_80, 0);
+        lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(card, 10, 0);
+        mkLabel(card, F16, s_th.text, T(S_OTA_TITLE));
+        s_otaBar = mkBar(card, s_portrait ? 186 : 228, 10, s_th.blue, s_th.mauve);
+        s_otaPctLbl = mkLabel(card, F16, s_th.blue, "0%");
+        mkLabel(card, F12, s_th.subtext0, T(S_OTA_HINT));
     }
     lv_bar_set_value(s_otaBar, constrain(pct, 0, 100), LV_ANIM_OFF);
     char buf[8];

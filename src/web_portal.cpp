@@ -1,137 +1,44 @@
 #include "web_portal.h"
 #include "crash_log.h"
 #include "storage.h"
-#include "ui.h"
-#include "web_page_gz.h"
-#include <lvgl.h>
-#include <WiFi.h>
-#include <WebServer.h>
-#include <WiFiUdp.h>
-#include <Update.h>
-#include <esp_random.h>
-#include <esp_timer.h>
-#include <lwip/sockets.h>
+#include <Arduino.h>
 #include <ArduinoJson.h>
+#include <DNSServer.h>
+#include <Update.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <esp_http_server.h>
+#include <esp_random.h>
 #include <math.h>
+#include <unistd.h>
+#include "web_page_gz.h"
 
-// The stock server gives a connected-but-silent client HTTP_MAX_DATA_WAIT (5 s) and
-// serves nobody else meanwhile. Browsers open such sockets ahead of time, so a few
-// of them were enough to time out the PC app. Real clients send the request right
-// after connecting, so drop a silent one quickly.
-class CydWebServer : public WebServer {
-public:
-    using WebServer::WebServer;
-    void dropIdleClient(uint32_t idleMs) {
-        if (_currentStatus != HC_WAIT_READ || _currentClient.available()) return;
-        if (millis() - _statusChange < idleMs) return;
-        _currentClient.stop();
-        _currentClient = WiFiClient();
-        _currentStatus = HC_NONE;
-    }
-};
-
-static const uint32_t WEB_IDLE_CLIENT_MS = 500;
-static CydWebServer server(HTTP_PORT);
+static httpd_handle_t s_httpd = nullptr;
+static volatile int s_wsFd = -1;
+static volatile bool s_apMode = false;
+static DNSServer s_dns;
+static bool s_dnsStarted = false;
 static WiFiUDP s_udp;
-static bool s_started = false;
-static bool s_wakeSent = false;
+static bool s_udpStarted = false;
+
+static bool s_wifiSaved = false;
+static char s_savedSsid[33] = "";
+static char s_savedPass[65] = "";
 
 static const char *const CT_JSON = "application/json";
 static const char *const DISCOVERY_MAGIC = "CYDHUB?";
-static const char *const WAKE_SUB_MAGIC = "CYDHUB+";
-static const char *const WAKE_MSG = "CYDHUB!";
-static const uint32_t WAKE_SUB_TTL_MS = 30000;  // app re-subscribes every 10 s
-static const size_t MAX_PC_BODY = 4096;
-static const size_t MAX_SETTINGS_BODY = 3072;
-static const size_t MAX_PAIR_BODY = 512;
-static const size_t MAX_UNPAIR_BODY = 256;
+static const size_t MAX_HTTP_BODY = 2048;
+static const size_t MAX_WS_FRAME = 8192;
+static const uint32_t BODY_DEADLINE_MS = 3000UL;
 
-// Body of the current JSON POST, filled by JsonBodyHandler. Requests are handled one
-// at a time in the loop task, so one static buffer serves every route and nothing is
-// allocated per request.
-static const size_t MAX_JSON_BODY = MAX_PC_BODY;
-static_assert(MAX_SETTINGS_BODY <= MAX_JSON_BODY && MAX_PAIR_BODY <= MAX_JSON_BODY &&
-                  MAX_UNPAIR_BODY <= MAX_JSON_BODY,
-              "s_jsonBody must fit every JSON route");
-static char s_jsonBody[MAX_JSON_BODY + 1];
-static size_t s_jsonLen = 0;
-static bool s_jsonShort = false;  // client sent less than Content-Length
-
-static void sendApiHeaders() {
-    server.sendHeader("Cache-Control", "no-store");
-    server.sendHeader("X-Content-Type-Options", "nosniff");
-}
-
-static void sendOk() {
-    sendApiHeaders();
-    server.send(200, CT_JSON, "{\"ok\":true}");
-}
-
-static void sendErr(int code, const char *err = nullptr) {
-    sendApiHeaders();
-    if (err) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}", err);
-        server.send(code, CT_JSON, buf);
-    } else {
-        server.send(code, CT_JSON, "{\"ok\":false}");
-    }
-}
+// Single-threaded httpd task scratch buffers (no heap churn per request/frame).
+static char s_httpBuf[MAX_HTTP_BODY + 1];
+static uint8_t s_wsBuf[MAX_WS_FRAME + 1];
 
 static bool constTimeEq(const char *a, const char *b, size_t len) {
     uint8_t diff = 0;
     for (size_t i = 0; i < len; ++i) diff |= (uint8_t)a[i] ^ (uint8_t)b[i];
     return diff == 0;
-}
-
-static bool contentTooLarge(size_t maxLen) {
-    int cl = server.clientContentLength();
-    return cl < 0 || (size_t)cl > maxLen;
-}
-
-static bool normalizedHost(String &hostOut) {
-    String host = server.hostHeader();
-    if (!host.length()) return false;
-    int colon = host.lastIndexOf(':');
-    if (colon > 0) {
-        String port = host.substring(colon + 1);
-        if (port == String(HTTP_PORT)) host = host.substring(0, colon);
-        else return false;
-    }
-    if (!host.equalsIgnoreCase(WiFi.localIP().toString()) &&
-        !host.equalsIgnoreCase(HOSTNAME ".local") &&
-        !host.equalsIgnoreCase(HOSTNAME)) {
-        return false;
-    }
-    hostOut = host;
-    return true;
-}
-
-static bool validHostHeader() {
-    String host;
-    return normalizedHost(host);
-}
-
-// Returns nullptr if the request passes the same-origin checks, else the error code.
-static const char *sameOriginError(bool requireUiHeader) {
-    String normHost;
-    if (!normalizedHost(normHost)) return "host";
-    String origin = server.header("Origin");
-    if (origin.length() > 0) {
-        String rawHost = server.hostHeader();
-        if (!origin.equalsIgnoreCase("http://" + normHost) &&
-            !origin.equalsIgnoreCase("http://" + rawHost)) {
-            return "origin";
-        }
-    }
-    if (requireUiHeader && server.header("X-CYD-UI") != "1") return "csrf";
-    return nullptr;
-}
-
-static bool sameOriginOk(bool requireUiHeader) {
-    const char *err = sameOriginError(requireUiHeader);
-    if (err) sendErr(403, err);
-    return !err;
 }
 
 static size_t utf8CharLen(uint8_t lead) {
@@ -159,37 +66,47 @@ static void sanitizeText(const char *src, char *dst, size_t cap) {
     dst[j] = '\0';
 }
 
-static int tokenSlot() {
-    String tok = server.header("X-CYD-Token");
-    if (tok.length() != TOKEN_LEN) return -1;
-    int slot = -1;
-    stateLock();
-    for (int i = 0; i < MAX_PAIRED; ++i) {
-        const char *stored = g_state.settings.paired[i].token;
-        if (stored[0] && strlen(stored) == TOKEN_LEN && constTimeEq(tok.c_str(), stored, TOKEN_LEN)) slot = i;
+static void boardId(char out[13]) {
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    snprintf(out, 13, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+static void setApiHeaders(httpd_req_t *req) {
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_type(req, CT_JSON);
+}
+
+static esp_err_t sendOk(httpd_req_t *req) {
+    setApiHeaders(req);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+static esp_err_t sendErr(httpd_req_t *req, const char *status, const char *err = nullptr) {
+    httpd_resp_set_status(req, status);
+    setApiHeaders(req);
+    if (err) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}", err);
+        return httpd_resp_sendstr(req, buf);
     }
-    stateUnlock();
-    return slot;
+    return httpd_resp_sendstr(req, "{\"ok\":false}");
 }
 
-static bool requireToken() {
-    if (tokenSlot() >= 0) return true;
-    sendErr(401, "unpaired");
-    return false;
-}
-
-// Stack-buffered Print sink so JSON responses stream directly without growing a
-// multi-KB heap String via realloc() while netTask holds mbedTLS buffers.
-class WebJsonSink : public Print {
+class ChunkedJsonSink : public Print {
 public:
+    explicit ChunkedJsonSink(httpd_req_t *req) : _req(req) {}
     size_t write(uint8_t b) override {
+        if (_err != ESP_OK) return 0;
         _buf[_pos++] = (char)b;
         if (_pos == sizeof(_buf)) flushBuf();
         return 1;
     }
     size_t write(const uint8_t *buf, size_t size) override {
+        if (_err != ESP_OK) return 0;
         size_t sent = 0;
-        while (sent < size) {
+        while (sent < size && _err == ESP_OK) {
             size_t room = sizeof(_buf) - _pos;
             size_t take = (size - sent < room) ? (size - sent) : room;
             memcpy(_buf + _pos, buf + sent, take);
@@ -197,35 +114,146 @@ public:
             sent += take;
             if (_pos == sizeof(_buf)) flushBuf();
         }
-        return size;
+        return sent;
     }
-    void flushBuf() {
-        if (!_pos) return;
-        server.sendContent(_buf, _pos);
-        _pos = 0;
+    esp_err_t finish() {
+        flushBuf();
+        if (_err == ESP_OK) _err = httpd_resp_send_chunk(_req, nullptr, 0);
+        return _err;
     }
 
 private:
+    void flushBuf() {
+        if (!_pos || _err != ESP_OK) return;
+        _err = httpd_resp_send_chunk(_req, _buf, _pos);
+        _pos = 0;
+    }
+    httpd_req_t *_req;
     char _buf[256];
     size_t _pos = 0;
+    esp_err_t _err = ESP_OK;
 };
 
-static void sendJson(JsonDocument &doc, int code = 200) {
-    size_t len = measureJson(doc);
-    sendApiHeaders();
-    server.setContentLength(len);
-    server.send(code, CT_JSON, "");
-    WebJsonSink sink;
+static esp_err_t sendJson(httpd_req_t *req, const JsonDocument &doc, const char *status = "200 OK") {
+    httpd_resp_set_status(req, status);
+    setApiHeaders(req);
+    ChunkedJsonSink sink(req);
     serializeJson(doc, sink);
-    sink.flushBuf();
+    return sink.finish();
 }
 
-static String boardId() {
-    uint8_t mac[6];
-    WiFi.macAddress(mac);
-    char buf[13];
-    snprintf(buf, sizeof(buf), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    return buf;
+static bool validHost(httpd_req_t *req, char *normOut, size_t cap) {
+    char host[64] = "";
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK || !host[0]) return false;
+    char *colon = strrchr(host, ':');
+    if (colon) {
+        if (atoi(colon + 1) != HTTP_PORT) return false;
+        *colon = '\0';
+    }
+    char localIp[20];
+    strlcpy(localIp, (s_apMode ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str(), sizeof(localIp));
+    bool ok = strcasecmp(host, localIp) == 0 ||
+              (!s_apMode && (strcasecmp(host, HOSTNAME ".local") == 0 || strcasecmp(host, HOSTNAME) == 0));
+    if (ok && normOut) strlcpy(normOut, host, cap);
+    return ok;
+}
+
+static int tokenSlot(httpd_req_t *req) {
+    char tok[TOKEN_LEN + 2] = "";
+    if (httpd_req_get_hdr_value_str(req, "X-CYD-Token", tok, sizeof(tok)) != ESP_OK) return -1;
+    if (strlen(tok) != TOKEN_LEN) return -1;
+    int slot = -1;
+    stateLock();
+    for (int i = 0; i < MAX_PAIRED; ++i) {
+        const char *stored = g_state.settings.paired[i].token;
+        if (stored[0] && strlen(stored) == TOKEN_LEN && constTimeEq(tok, stored, TOKEN_LEN)) slot = i;
+    }
+    stateUnlock();
+    return slot;
+}
+
+static bool sameOriginOk(httpd_req_t *req, bool requireUiHeader) {
+    char normHost[64];
+    if (!validHost(req, normHost, sizeof(normHost))) {
+        sendErr(req, "403 Forbidden", "host");
+        return false;
+    }
+    char origin[96] = "";
+    if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK && origin[0]) {
+        char expect[80];
+        snprintf(expect, sizeof(expect), "http://%s", normHost);
+        char rawHost[64] = "";
+        httpd_req_get_hdr_value_str(req, "Host", rawHost, sizeof(rawHost));
+        char expectRaw[80];
+        snprintf(expectRaw, sizeof(expectRaw), "http://%s", rawHost);
+        if (strcasecmp(origin, expect) != 0 && strcasecmp(origin, expectRaw) != 0) {
+            sendErr(req, "403 Forbidden", "origin");
+            return false;
+        }
+    }
+    if (requireUiHeader) {
+        char uiHdr[8] = "";
+        if (httpd_req_get_hdr_value_str(req, "X-CYD-UI", uiHdr, sizeof(uiHdr)) != ESP_OK || strcmp(uiHdr, "1") != 0) {
+            sendErr(req, "403 Forbidden", "csrf");
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool authedOrUi(httpd_req_t *req) {
+    if (tokenSlot(req) >= 0) return true;
+    return sameOriginOk(req, true);
+}
+
+// Total wall-clock deadline prevents slowloris clients from stalling the httpd task.
+static int readHttpBody(httpd_req_t *req, char *dst, size_t maxLen) {
+    size_t want = req->content_len;
+    if (want > maxLen) return -2;
+    size_t got = 0;
+    uint32_t t0 = millis();
+    while (got < want) {
+        if (millis() - t0 > BODY_DEADLINE_MS) return -1;
+        int r = httpd_req_recv(req, dst + got, want - got);
+        if (r > 0) {
+            got += (size_t)r;
+        } else if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        } else {
+            return -1;
+        }
+    }
+    dst[got] = '\0';
+    return (int)got;
+}
+
+static bool parseHexColor(const char *s, uint32_t &out) {
+    if (!s) return false;
+    if (*s == '#') ++s;
+    if (strlen(s) != 6) return false;
+    uint32_t v = 0;
+    for (int i = 0; i < 6; ++i) {
+        char c = s[i];
+        uint8_t d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+        else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+static bool validMacroAction(const char *a) {
+    if (!a || !a[0]) return true;
+    return strncmp(a, "hotkey:", 7) == 0 ||
+           strncmp(a, "media:", 6) == 0 ||
+           strcmp(a, "sys:mic_mute") == 0 ||
+           strcmp(a, "discord:mute") == 0 ||
+           strcmp(a, "discord:deafen") == 0 ||
+           strncmp(a, "url:https://", 12) == 0 ||
+           strncmp(a, "url:http://", 11) == 0;
 }
 
 static bool liveEqual(const LiveData &a, const LiveData &b) {
@@ -245,10 +273,7 @@ static bool mediaEqual(const MediaData &a, const MediaData &b) {
            strcmp(a.title, b.title) == 0 && strcmp(a.artist, b.artist) == 0;
 }
 
-bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
-    if (!json || len == 0 || len > MAX_PC_BODY) return false;
-    JsonDocument doc;
-    if (deserializeJson(doc, json, len)) return false;
+static bool pcIngestDoc(const JsonDocument &doc, bool viaSerial) {
     if (!doc["cpu"].is<float>() && !doc["ram"].is<float>()) return false;
 
     stateLock();
@@ -281,9 +306,8 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
         p.discordDeaf = doc["discord_deaf"].as<bool>();
     }
 
-    LiveData lv;
-    memset(&lv, 0, sizeof(lv));
-    JsonObject jl = doc["live"];
+    LiveData lv = {};
+    JsonObjectConst jl = doc["live"];
     if (!jl.isNull()) {
         const char *st = jl["state"] | "";
         lv.active = true;
@@ -292,7 +316,7 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
         sanitizeText(jl["mode"] | "", lv.mode, sizeof(lv.mode));
         lv.ally = constrain(jl["ally"] | 0, 0, 99);
         lv.enemy = constrain(jl["enemy"] | 0, 0, 99);
-        for (JsonObject jp : jl["players"].as<JsonArray>()) {
+        for (JsonObjectConst jp : jl["players"].as<JsonArrayConst>()) {
             if (lv.n >= MAX_LIVE_PLAYERS) break;
             LivePlayer &pl = lv.p[lv.n++];
             sanitizeText(jp["a"] | "", pl.agent, sizeof(pl.agent));
@@ -309,9 +333,8 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
         g_state.dirtyLive = true;
     }
 
-    MediaData md;
-    memset(&md, 0, sizeof(md));
-    JsonObject jm = doc["media"];
+    MediaData md = {};
+    JsonObjectConst jm = doc["media"];
     if (!jm.isNull()) {
         const char *ttl = jm["title"] | "";
         if (ttl[0]) {
@@ -381,502 +404,150 @@ bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
     return true;
 }
 
-static void handlePc() {
-    if (!requireToken()) return;
-    if (contentTooLarge(MAX_PC_BODY)) {
-        sendErr(413, "too_large");
-        return;
-    }
-    if (s_jsonShort || !pcIngestJson(s_jsonBody, s_jsonLen, false)) {
-        sendErr(400);
-        return;
-    }
-    char cmd[16] = "";
-    bool syncCfg = false;
-    stateLock();
-    popPendingCmd(cmd, sizeof(cmd));
-    if (g_state.agentConfigDirty) {
-        syncCfg = true;
-        g_state.agentConfigDirty = false;
-    }
-    stateUnlock();
-    if (cmd[0]) s_wakeSent = false;  // re-arm wake if another queued command remains
-    if (cmd[0] || syncCfg) {
-        JsonDocument resp;
-        resp["ok"] = true;
-        if (cmd[0]) resp["cmd"] = cmd;
-        if (syncCfg) resp["sync"] = true;
-        sendJson(resp);
-    } else {
-        sendOk();
-    }
-}
-
-static bool parseHexColor(const char *s, uint32_t &out) {
-    if (!s) return false;
-    if (*s == '#') ++s;
-    if (strlen(s) != 6) return false;
-    uint32_t v = 0;
-    for (int i = 0; i < 6; ++i) {
-        char c = s[i];
-        uint8_t d;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
-        else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
-        else return false;
-        v = (v << 4) | d;
-    }
-    out = v;
-    return true;
-}
-
-static int b64Val(char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
-    if (c >= '0' && c <= '9') return 52 + (c - '0');
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-static size_t b64DecodeExact(const char *src, size_t len, uint8_t *dst, size_t cap) {
-    if (len == 0 || (len & 3) != 0) return 0;
-    size_t out = 0;
-    for (size_t i = 0; i < len; i += 4) {
-        int a = b64Val(src[i]), b = b64Val(src[i + 1]);
-        bool p2 = (src[i + 2] == '='), p3 = (src[i + 3] == '=');
-        int c = p2 ? 0 : b64Val(src[i + 2]);
-        int d = p3 ? 0 : b64Val(src[i + 3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0) return 0;
-        if (p2 && !p3) return 0;
-        if ((p2 || p3) && i + 4 != len) return 0;
-        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
-        if (out >= cap) return 0;
-        dst[out++] = (uint8_t)((v >> 16) & 0xFF);
-        if (!p2) {
-            if (out >= cap) return 0;
-            dst[out++] = (uint8_t)((v >> 8) & 0xFF);
-        }
-        if (!p3) {
-            if (out >= cap) return 0;
-            dst[out++] = (uint8_t)(v & 0xFF);
-        }
-    }
-    return out;
-}
-
-// Incremental base64 decoder for request bodies that arrive in raw chunks.
-class B64Stream {
-public:
-    void begin(uint8_t *dst, size_t cap) {
-        _dst = dst;
-        _cap = cap;
-        _out = 0;
-        _quadLen = 0;
-        _padded = false;
-        _bad = (dst == nullptr);
-    }
-    void feed(const uint8_t *p, size_t n) {
-        for (size_t i = 0; i < n && !_bad; ++i) feedChar((char)p[i]);
-    }
-    void operator()(const uint8_t *p, size_t n) { feed(p, n); }  // readRawBody() sink
-    void fail() { _bad = true; }
-    // True when all input was valid base64 that decoded to exactly `cap` bytes.
-    bool complete() const { return !_bad && _quadLen == 0 && _out == _cap; }
-
-private:
-    void feedChar(char ch) {
-        if (_padded) {  // nothing may follow '=' padding
-            _bad = true;
-            return;
-        }
-        _quad[_quadLen++] = ch;
-        if (_quadLen < 4) return;
-        _quadLen = 0;
-        size_t room = _cap - _out;
-        size_t n = b64DecodeExact(_quad, 4, _dst + _out, room < 3 ? room : 3);
-        if (n == 0) {
-            _bad = true;
-            return;
-        }
-        _out += n;
-        _padded = (_quad[3] == '=');
-    }
-
-    uint8_t *_dst = nullptr;
-    size_t _cap = 0;
-    size_t _out = 0;
-    size_t _quadLen = 0;
-    bool _padded = false;
-    bool _bad = true;
-    char _quad[4];
-};
-
-// handleClient() watchdog. WebServer has two multipart reads that can block the loop
-// task, so UI and HTTP, for good: the file loop waits for each byte with no timeout
-// while the socket is open (_uploadReadByte), and the text-field loop retries
-// readStringUntil() without checking for a disconnect. Any POST with a multipart
-// body reaches them, whatever the route. A periodic timer watches each
-// handleClient() call: after WEB_STALL_US without progress it shuts the client
-// socket down, which ends the file loop; if the call still has not returned
-// WEB_HANG_US later, it records "web_hang" and restarts the board.
-static const uint32_t WEB_STALL_MS = 10000UL;
-static const uint32_t WEB_HANG_MS = 20000UL;
-static esp_timer_handle_t s_webWdt = nullptr;
-static volatile bool s_webBusy = false;
-static volatile bool s_webShut = false;
-static volatile uint32_t s_webDeadline = 0;
-
-static void webProgress() { s_webDeadline = millis() + WEB_STALL_MS; }
-
-static void webWdtTick(void *) {
-    if (!s_webBusy) return;
-    uint32_t now = millis();
-    if ((int32_t)(now - s_webDeadline) < 0) return;
-    if (!s_webShut) {
-        // The loop task is stuck inside handleClient(), so the current client is
-        // not changing under us.
-        s_webShut = true;
-        s_webDeadline = now + WEB_HANG_MS;
-        int fd = server.client().fd();
-        Serial.printf("[web] request stalled, closing client (fd %d)\n", fd);
-        if (fd >= 0) shutdown(fd, SHUT_RDWR);
-        return;
-    }
-    crashLogRestart(CrashRestart::WebHang);
-}
-
-static const uint32_t RAW_BODY_IDLE_MS = 2000;
-
-// Reads the request body at RAW_START in min(remaining, buf) pieces, the way
-// ESPHome loops over httpd_req_recv(). WebServer's own raw loop asks readBytes()
-// for a full buffer every time, so it stalls on a short last piece until the
-// socket timeout. Marking the body consumed makes WebServer skip that loop.
-// Returns the number of bytes read; fewer than Content-Length means the client
-// stopped sending.
-template <class Sink>
-static size_t readRawBody(HTTPRaw &r, Sink &&sink) {
-    size_t want = (size_t)server.clientContentLength();
-    size_t got = 0;
-    WiFiClient client = server.client();
-    uint32_t lastData = millis();
-    while (got < want) {
-        int avail = client.available();
-        if (avail > 0) {
-            size_t n = want - got;
-            if (n > (size_t)avail) n = (size_t)avail;
-            if (n > sizeof(r.buf)) n = sizeof(r.buf);
-            int rd = client.read(r.buf, n);
-            if (rd > 0) {
-                sink(r.buf, (size_t)rd);
-                webProgress();
-                got += (size_t)rd;
-                lastData = millis();
-                continue;
-            }
-        }
-        if (!client.connected() || millis() - lastData > RAW_BODY_IDLE_MS) break;
-        delay(1);
-    }
-    return got;
-}
-
-// Tells WebServer the body has been dealt with (read, or deliberately left unread
-// for a request we are going to reject), so it skips its own read loop.
-static void markRawBodyDone(HTTPRaw &r) {
-    r.totalSize = (size_t)server.clientContentLength();
-}
-
-// /api/media-art receives the body as a raw stream and base64-decodes it chunk by
-// chunk straight into g_state.mediaArt. The default WebServer path buffers the body
-// with realloc() and then copies it into a String (two ~8 KB heap blocks); while
-// netTask holds TLS buffers that copy fails and String::move() dereferences NULL
-// (LoadProhibited in WebServer::_parseRequest).
-// Safe to write g_state.mediaArt here: it is read only by the UI, which runs in
-// this same loop task after handleClient() returns.
-class MediaArtHandler : public RequestHandler {
-public:
-    bool canHandle(HTTPMethod method, String uri) override {
-        return method == HTTP_POST && uri == "/api/media-art";
-    }
-    bool canRaw(String uri) override { return uri == "/api/media-art"; }
-
-    void raw(WebServer &, String, HTTPRaw &r) override {
-        if (r.status == RAW_START) {
-            _sawRaw = true;
-            _authed = tokenSlot() >= 0;
-            _tooLarge = contentTooLarge(MEDIA_ART_B64_LEN);
-            _total = 0;
-            _dec.begin(g_state.mediaArt, MEDIA_ART_BYTES);
-            if (_authed && !_tooLarge) _total = readRawBody(r, _dec);
-            markRawBodyDone(r);
-            return;
-        }
-        if (r.status == RAW_ABORTED) _dec.fail();
-    }
-
-    bool handle(WebServer &, HTTPMethod method, String uri) override {
-        if (!canHandle(method, uri)) return false;
-        bool sawRaw = _sawRaw;
-        bool authed = sawRaw ? _authed : (tokenSlot() >= 0);
-        bool tooLarge = sawRaw ? _tooLarge : contentTooLarge(MEDIA_ART_B64_LEN);
-        size_t total = sawRaw ? _total : 0;
-        _sawRaw = false;
-        _authed = false;
-        _tooLarge = false;
-        _total = 0;
-        if (!authed) {
-            sendErr(401, "unpaired");
-            return true;
-        }
-        if (tooLarge) {
-            sendErr(413, "too_large");
-            return true;
-        }
-        if (!sawRaw && server.clientContentLength() > 0) {
-            sendErr(400, "bad_body");
-            return true;
-        }
-        if (total == 0) {
-            stateLock();
-            g_state.mediaArtValid = false;
-            g_state.dirtyMediaArt = true;
-            stateUnlock();
-            sendOk();
-            return true;
-        }
-        bool ok = total == MEDIA_ART_B64_LEN && _dec.complete();
-        stateLock();
-        g_state.mediaArtValid = ok;
-        g_state.dirtyMediaArt = true;
-        stateUnlock();
-        if (!ok) {
-            sendErr(400, total != MEDIA_ART_B64_LEN ? "bad_size" : "bad_b64");
-            return true;
-        }
-        sendOk();
-        return true;
-    }
-
-private:
-    B64Stream _dec;
-    bool _sawRaw = false;
-    bool _authed = false;
-    bool _tooLarge = false;
-    size_t _total = 0;
-};
-
-// POST /api/macro-icon/<slot>: same streaming approach as media art. The slot is in
-// the path because WebServer does not parse query arguments on the raw-body path.
-class MacroIconHandler : public RequestHandler {
-public:
-    bool canHandle(HTTPMethod method, String uri) override {
-        return method == HTTP_POST && uri.startsWith(PREFIX);
-    }
-    bool canRaw(String uri) override { return uri.startsWith(PREFIX); }
-
-    void raw(WebServer &, String uri, HTTPRaw &r) override {
-        if (r.status == RAW_START) {
-            release();
-            _sawRaw = true;
-            _slot = slotFromUri(uri);
-            _originErr = sameOriginError(true);
-            _tooLarge = contentTooLarge(MACRO_ICON_B64_LEN);
-            _total = 0;
-            _oom = false;
-            if (!_originErr && _slot >= 0 && !_tooLarge && server.clientContentLength() > 0) {
-                _buf = (uint8_t *)malloc(MACRO_ICON_BYTES);
-                _oom = (_buf == nullptr);
-            }
-            _dec.begin(_buf, MACRO_ICON_BYTES);
-            if (_buf) _total = readRawBody(r, _dec);
-            markRawBodyDone(r);
-            return;
-        }
-        if (r.status == RAW_ABORTED) {
-            _dec.fail();
-            release();
-        }
-    }
-
-    bool handle(WebServer &, HTTPMethod method, String uri) override {
-        if (!canHandle(method, uri)) return false;
-        if (!_sawRaw) {
-            release();
-            _slot = slotFromUri(uri);
-            _originErr = sameOriginError(true);
-            _tooLarge = contentTooLarge(MACRO_ICON_B64_LEN);
-            _total = 0;
-            _oom = false;
-        }
-        reply();
-        release();
-        return true;
-    }
-
-private:
-    static constexpr const char *PREFIX = "/api/macro-icon/";
-
-    static int slotFromUri(const String &uri) {
-        const char *s = uri.c_str() + strlen(PREFIX);
-        if (!*s || strlen(s) > 2) return -1;
-        for (const char *p = s; *p; ++p)
-            if (!isdigit((unsigned char)*p)) return -1;
-        int slot = atoi(s);
-        return slot < MACRO_COUNT ? slot : -1;
-    }
-
-    void reply() {
-        if (_originErr) { sendErr(403, _originErr); return; }
-        if (_slot < 0) { sendErr(400, "bad_slot"); return; }
-        if (_tooLarge) { sendErr(413, "too_large"); return; }
-        if (_oom) { sendErr(500, "oom"); return; }  // before the empty check: _total stays 0
-        if (!_sawRaw && server.clientContentLength() > 0) { sendErr(400, "bad_body"); return; }
-        if (_total == 0) {
-            storageSaveMacroIcon((uint8_t)_slot, nullptr);
-            stateLock();
-            g_state.macroIconMask &= (uint8_t)~(1U << _slot);
-            g_state.dirtyMacroIcons = true;
-            stateUnlock();
-            sendOk();
-            return;
-        }
-        if (_total != MACRO_ICON_B64_LEN || !_buf) { sendErr(400, "bad_size"); return; }
-        if (!_dec.complete()) { sendErr(400, "bad_b64"); return; }
-        if (!storageSaveMacroIcon((uint8_t)_slot, _buf)) { sendErr(500, "flash"); return; }
-        stateLock();
-        if (!g_state.macroIcons[_slot]) {
-            g_state.macroIcons[_slot] = _buf;  // state takes ownership
-            _buf = nullptr;
-        } else {
-            memcpy(g_state.macroIcons[_slot], _buf, MACRO_ICON_BYTES);
-        }
-        g_state.macroIconMask |= (uint8_t)(1U << _slot);
-        g_state.dirtyMacroIcons = true;
-        stateUnlock();
-        sendOk();
-    }
-
-    void release() {
-        free(_buf);
-        _buf = nullptr;
-        _sawRaw = false;
-        _originErr = nullptr;
-        _slot = -1;
-        _tooLarge = false;
-        _oom = false;
-        _total = 0;
-    }
-
-    B64Stream _dec;
-    uint8_t *_buf = nullptr;
-    const char *_originErr = nullptr;
-    int _slot = -1;
-    bool _sawRaw = false;
-    bool _tooLarge = false;
-    bool _oom = false;
-    size_t _total = 0;
-};
-
-// JSON POST routes read their body through the raw path into s_jsonBody instead of
-// WebServer's plain-body String copy, which has the same NULL-String crash as
-// media-art had when the heap has no block of that size. The route function still
-// does its own auth and size checks and then parses s_jsonBody.
-class JsonBodyHandler : public RequestHandler {
-public:
-    JsonBodyHandler(const char *uri, size_t maxLen, void (*fn)()) : _uri(uri), _maxLen(maxLen), _fn(fn) {}
-
-    bool canHandle(HTTPMethod method, String uri) override { return method == HTTP_POST && uri == _uri; }
-    bool canRaw(String uri) override { return uri == _uri; }
-
-    void raw(WebServer &, String, HTTPRaw &r) override {
-        if (r.status != RAW_START) return;
-        _sawRaw = true;
-        s_jsonLen = 0;
-        s_jsonShort = false;
-        if (!contentTooLarge(_maxLen)) {
-            // readRawBody stops at Content-Length, which is <= _maxLen <= MAX_JSON_BODY.
-            size_t got = readRawBody(r, [](const uint8_t *p, size_t n) {
-                memcpy(s_jsonBody + s_jsonLen, p, n);
-                s_jsonLen += n;
-            });
-            s_jsonShort = got < (size_t)server.clientContentLength();
-        }
-        s_jsonBody[s_jsonLen] = '\0';
-        markRawBodyDone(r);
-    }
-
-    bool handle(WebServer &, HTTPMethod method, String uri) override {
-        if (!canHandle(method, uri)) return false;
-        if (!_sawRaw) {
-            s_jsonLen = 0;
-            s_jsonShort = server.clientContentLength() > 0;
-            s_jsonBody[0] = '\0';
-        }
-        _fn();
-        s_jsonLen = 0;
-        s_jsonShort = false;
-        s_jsonBody[0] = '\0';
-        _sawRaw = false;
-        return true;
-    }
-
-private:
-    const char *_uri;
-    size_t _maxLen;
-    void (*_fn)();
-    bool _sawRaw = false;
-};
-
-static void handleIndex() {
-    server.sendHeader("Cache-Control", "no-store");
-    server.sendHeader("X-Content-Type-Options", "nosniff");
-    server.sendHeader("X-Frame-Options", "DENY");
-    server.sendHeader("Referrer-Policy", "no-referrer");
-    server.sendHeader(
-        "Content-Security-Policy",
-        "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'");
-    server.sendHeader("Content-Encoding", "gzip");
-    server.sendHeader("Vary", "Accept-Encoding");
-    server.send_P(200, "text/html; charset=utf-8", (const char *)WEB_INDEX_HTML_GZ, WEB_INDEX_HTML_GZ_LEN);
-}
-
-static void handleState() {
-    if (!validHostHeader()) {
-        sendErr(403, "host");
-        return;
-    }
-    UserSettings s;
-    bool pcOnline;
-    char valErr[48];
-    int ldr;
-    uint8_t iconMask;
-    stateLock();
-    s = g_state.settings;
-    pcOnline = g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS;
-    strlcpy(valErr, g_state.val.error, sizeof(valErr));
-    ldr = g_state.ldrRaw;
-    iconMask = g_state.macroIconMask;
-    stateUnlock();
-
+bool pcIngestJson(const char *json, size_t len, bool viaSerial) {
+    if (!json || len == 0 || len > MAX_WS_FRAME) return false;
     JsonDocument doc;
-    JsonObject js = doc["settings"].to<JsonObject>();
+    if (deserializeJson(doc, json, len)) return false;
+    return pcIngestDoc(doc, viaSerial);
+}
+
+static void ingestWeatherDoc(const JsonDocument &doc) {
+    WeatherData w = {};
+    w.valid = doc["valid"] | false;
+    float temp = doc["temp"] | 0.0f;
+    float feels = doc["feels"] | 0.0f;
+    float wind = doc["wind"] | 0.0f;
+    w.temp = isfinite(temp) ? temp : 0.0f;
+    w.feels = isfinite(feels) ? feels : 0.0f;
+    w.humidity = constrain(doc["humidity"] | 0, 0, 100);
+    w.wind = isfinite(wind) ? max(0.0f, wind) : 0.0f;
+    w.code = doc["code"] | 0;
+    w.isDay = doc["is_day"] | true;
+    sanitizeText(doc["error"] | "", w.error, sizeof(w.error));
+    JsonArrayConst days = doc["days"].as<JsonArrayConst>();
+    for (int i = 0; i < 3; ++i) {
+        if (i < (int)days.size()) {
+            JsonObjectConst d = days[i];
+            w.days[i].wday = (int8_t)constrain(d["wday"] | -1, -1, 6);
+            w.days[i].code = d["code"] | 0;
+            float tmin = d["tmin"] | 0.0f;
+            float tmax = d["tmax"] | 0.0f;
+            w.days[i].tmin = isfinite(tmin) ? tmin : 0.0f;
+            w.days[i].tmax = isfinite(tmax) ? tmax : 0.0f;
+        } else {
+            w.days[i].wday = -1;
+        }
+    }
+    stateLock();
+    if (w.valid || !g_state.weather.valid) g_state.weather = w;
+    else strlcpy(g_state.weather.error, w.error, sizeof(g_state.weather.error));
+    uint32_t now = millis();
+    g_state.weatherPcMs = now ? now : 1;
+    g_state.dirtyWeather = true;
+    stateUnlock();
+}
+
+static void ingestValorantDoc(const JsonDocument &doc) {
+    if (doc["busy"].is<bool>() && doc["busy"].as<bool>()) {
+        stateLock();
+        g_state.valorantBusy = true;
+        g_state.dirtyValorant = true;
+        stateUnlock();
+        return;
+    }
+    ValorantData v = {};
+    v.configured = doc["cfg"] | false;
+    v.valid = doc["valid"] | false;
+    sanitizeText(doc["rank"] | "UNRATED", v.rank, sizeof(v.rank));
+    v.tier = constrain(doc["tier"] | 0, 0, MAX_VAL_TIER);
+    v.rr = constrain(doc["rr"] | 0, 0, 2000);
+    v.lastChange = constrain(doc["last_change"] | 0, -200, 200);
+    v.hasMatches = doc["has_matches"] | false;
+    float kd = doc["kd"] | 0.0f;
+    float hs = doc["hs"] | 0.0f;
+    v.kd = isfinite(kd) ? constrain(kd, 0.0f, 99.9f) : 0.0f;
+    v.hsPct = isfinite(hs) ? constrain(hs, 0.0f, 100.0f) : 0.0f;
+    v.winrate = constrain(doc["wr"] | 0, 0, 100);
+    v.sessW = constrain(doc["sw"] | 0, 0, 99);
+    v.sessL = constrain(doc["sl"] | 0, 0, 99);
+    v.sessValid = doc["svalid"] | false;
+    v.sessRR = constrain(doc["srr"] | 0, -9999, 9999);
+    v.sessRRValid = doc["srr_valid"] | false;
+    v.actDelta = (int16_t)constrain(doc["act_delta"] | 0, -9999, 9999);
+    sanitizeText(doc["error"] | "", v.error, sizeof(v.error));
+    JsonArrayConst l5 = doc["last5"].as<JsonArrayConst>();
+    for (int i = 0; i < 5; ++i) v.last5[i] = (i < (int)l5.size()) ? (int8_t)(l5[i] | -1) : -1;
+    JsonArrayConst hist = doc["rr_hist"].as<JsonArrayConst>();
+    int n = min((int)hist.size(), RR_HIST_LEN);
+    v.rrHistN = (uint8_t)n;
+    for (int i = 0; i < n; ++i) v.rrHist[i] = (int16_t)constrain(hist[i] | 0, 0, 30000);
+    uint32_t now = millis();
+    v.updatedMs = now ? now : 1;
+
+    stateLock();
+    if (v.valid || !v.configured) g_state.val = v;
+    else {
+        g_state.val.configured = v.configured;
+        strlcpy(g_state.val.error, v.error, sizeof(g_state.val.error));
+        g_state.val.updatedMs = v.updatedMs;
+    }
+    g_state.valorantBusy = false;
+    g_state.dirtyValorant = true;
+    stateUnlock();
+}
+
+static void ingestTickersDoc(const JsonDocument &doc) {
+    TickerData td = {};
+    JsonArrayConst arr = doc["items"].as<JsonArrayConst>();
+    bool anyOk = false;
+    for (int i = 0; i < TICKER_COUNT && i < (int)arr.size(); ++i) {
+        JsonObjectConst o = arr[i];
+        TickerItem &it = td.items[i];
+        sanitizeText(o["id"] | "", it.id, sizeof(it.id));
+        it.valid = o["valid"] | false;
+        it.isFiat = o["fiat"] | false;
+        float price = o["price"] | 0.0f;
+        float chg = o["chg"] | 0.0f;
+        it.price = isfinite(price) ? price : 0.0f;
+        it.change24h = isfinite(chg) ? chg : 0.0f;
+        it.hasChange = o["has_chg"] | false;
+        JsonArrayConst h = o["hist"].as<JsonArrayConst>();
+        int hn = min((int)h.size(), TICKER_HIST_LEN);
+        it.histN = (uint8_t)hn;
+        for (int k = 0; k < hn; ++k) {
+            float v = h[k] | it.price;
+            it.hist[k] = isfinite(v) ? v : it.price;
+        }
+        if (it.valid) anyOk = true;
+    }
+    stateLock();
+    if (anyOk) {
+        for (int i = 0; i < TICKER_COUNT; ++i) {
+            if (strcmp(td.items[i].id, g_state.settings.tickers[i]) != 0) continue;
+            if (td.items[i].valid) {
+                if (td.items[i].histN == 0 && g_state.tickers.items[i].histN > 0 &&
+                    strcmp(g_state.tickers.items[i].id, td.items[i].id) == 0) {
+                    memcpy(td.items[i].hist, g_state.tickers.items[i].hist, sizeof(td.items[i].hist));
+                    td.items[i].histN = g_state.tickers.items[i].histN;
+                }
+                g_state.tickers.items[i] = td.items[i];
+            }
+        }
+        g_state.tickers.error = false;
+    } else {
+        g_state.tickers.error = true;
+    }
+    uint32_t now = millis();
+    g_state.tickersPcMs = now ? now : 1;
+    g_state.dirtyTickers = true;
+    stateUnlock();
+}
+
+static void fillSettingsJson(JsonObject js, const UserSettings &s, uint8_t iconMask) {
     js["city"] = s.city;
     js["lat"] = serialized(String(s.lat, 4));
     js["lon"] = serialized(String(s.lon, 4));
     js["tz"] = s.tz;
-    js["region"] = s.region;
-    js["rname"] = s.riotName;
-    js["rtag"] = s.riotTag;
-
-    size_t kl = strlen(s.apiKey);
-    if (kl) {
-        char masked[24];
-        snprintf(masked, sizeof(masked), "\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2%s", kl > 4 ? s.apiKey + kl - 4 : "");
-        js["apikey"] = masked;
-    } else {
-        js["apikey"] = "";
-    }
     js["brightness"] = s.brightness;
     js["autodim"] = s.autoDim;
     js["autoswitch"] = s.autoSwitch;
@@ -904,158 +575,73 @@ static void handleState() {
     JsonArray mcs = js["macros"].to<JsonArray>();
     for (int i = 0; i < MACRO_COUNT; ++i) {
         JsonObject o = mcs.add<JsonObject>();
-        o["label"] = s.macros[i].label;
         o["action"] = s.macros[i].action;
         o["icon"] = s.macros[i].icon;
         o["color"] = s.macros[i].color;
         o["toggle"] = s.macros[i].toggle != 0;
         o["has_icon"] = (iconMask & (1U << i)) != 0;
     }
-    JsonArray pcs = doc["paired"].to<JsonArray>();
-    for (int i = 0; i < MAX_PAIRED; ++i) {
-        if (!s.paired[i].token[0]) continue;
-        JsonObject o = pcs.add<JsonObject>();
-        o["slot"] = i;
-        o["name"] = s.paired[i].name;
-    }
-
-    JsonObject st = doc["status"].to<JsonObject>();
-    st["id"] = boardId();
-    st["ip"] = WiFi.localIP().toString();
-    st["rssi"] = WiFi.RSSI();
-    st["wifi_drops"] = g_state.wifiDrops;
-    if (g_state.wifiDrops) st["wifi_reason"] = WiFi.disconnectReasonName((wifi_err_reason_t)g_state.wifiLastReason);
-    st["uptime"] = millis() / 1000;
-    st["heap"] = ESP.getFreeHeap();
-    st["pc"] = pcOnline;
-    st["ldr"] = ldr;
-    st["val_error"] = valErr;
-    st["fw"] = FW_VERSION;
-    crashLogToJson(st["crash"].to<JsonObject>());
-    st["app_url"] = APP_RELEASES_URL;
-    st["install_cmd"] = APP_INSTALL_CMD;
-    sendJson(doc);
 }
 
-static void copyField(JsonDocument &doc, const char *key, char *dst, size_t cap, bool *changed = nullptr) {
-    if (!doc[key].is<const char *>()) return;
-    char clean[80];
-    sanitizeText(doc[key].as<const char *>(), clean, min(cap, sizeof(clean)));
-    if (strcmp(dst, clean) != 0) {
-        strlcpy(dst, clean, cap);
-        if (changed) *changed = true;
-    }
-}
-
-static bool validMacroAction(const char *a) {
-    if (!a || !a[0]) return true;
-    return strncmp(a, "hotkey:", 7) == 0 ||
-           strncmp(a, "media:", 6) == 0 ||
-           strcmp(a, "sys:mic_mute") == 0 ||
-           strcmp(a, "discord:mute") == 0 ||
-           strcmp(a, "discord:deafen") == 0 ||
-           strncmp(a, "url:https://", 12) == 0 ||
-           strncmp(a, "url:http://", 11) == 0;
-}
-
-static void handleSettings() {
-    if (!sameOriginOk(true)) return;
-    if (contentTooLarge(MAX_SETTINGS_BODY)) {
-        sendErr(413, "too_large");
-        return;
-    }
-    JsonDocument doc;
-    if (s_jsonShort || deserializeJson(doc, (const char *)s_jsonBody, s_jsonLen)) {
-        sendErr(400);
-        return;
-    }
-
+static bool applySettingsDoc(const JsonDocument &doc) {
     bool preview = doc["preview"] | false;
-    bool locChanged = false, valChanged = false;
-
     uint32_t parsedColors[CUSTOM_COLOR_COUNT];
     bool hasColors = false;
-    if (doc["custom_colors"].is<JsonArray>()) {
-        JsonArray arr = doc["custom_colors"].as<JsonArray>();
-        if ((int)arr.size() != CUSTOM_COLOR_COUNT) { sendErr(400, "bad_colors"); return; }
+    if (doc["custom_colors"].is<JsonArrayConst>()) {
+        JsonArrayConst arr = doc["custom_colors"].as<JsonArrayConst>();
+        if ((int)arr.size() != CUSTOM_COLOR_COUNT) return false;
         for (int i = 0; i < CUSTOM_COLOR_COUNT; ++i) {
-            if (!arr[i].is<const char *>() || !parseHexColor(arr[i].as<const char *>(), parsedColors[i])) {
-                sendErr(400, "bad_colors");
-                return;
-            }
+            if (!arr[i].is<const char *>() || !parseHexColor(arr[i].as<const char *>(), parsedColors[i])) return false;
         }
         hasColors = true;
     }
-
     uint8_t parsedOrd[SCREEN_COUNT];
     uint8_t parsedMask = 0;
-    bool hasScreens = false;
-    bool hasTickers = false, hasMacros = false;
+    bool hasScreens = false, hasTickers = false, hasMacros = false, hasLat = false, hasLon = false;
     char parsedTickers[TICKER_COUNT][12];
     MacroSlot parsedMacros[MACRO_COUNT];
-    bool hasLat = false, hasLon = false, hasRegion = false, hasApiKey = false;
     float parsedLat = 0.0f, parsedLon = 0.0f;
-    const char *parsedRegion = nullptr;
-    String parsedKey;
 
     if (!preview) {
-        if (doc["screens"].is<JsonArray>()) {
-            JsonArray arr = doc["screens"].as<JsonArray>();
-            if ((int)arr.size() != SCREEN_COUNT) { sendErr(400, "bad_screens"); return; }
+        if (doc["screens"].is<JsonArrayConst>()) {
+            JsonArrayConst arr = doc["screens"].as<JsonArrayConst>();
+            if ((int)arr.size() != SCREEN_COUNT) return false;
             for (int i = 0; i < SCREEN_COUNT; ++i) {
                 int id = arr[i]["id"] | -1;
                 bool on = arr[i]["on"] | false;
-                if (id < 0 || id >= SCREEN_COUNT) { sendErr(400, "bad_screens"); return; }
+                if (id < 0 || id >= SCREEN_COUNT) return false;
                 parsedOrd[i] = (uint8_t)id;
                 if (on) parsedMask |= (uint8_t)(1U << id);
             }
-            if (!screenOrderValid(parsedOrd) || parsedMask == 0) { sendErr(400, "bad_screens"); return; }
+            if (!screenOrderValid(parsedOrd) || parsedMask == 0) return false;
             hasScreens = true;
         }
         if (doc["lat"].is<float>()) {
             parsedLat = doc["lat"].as<float>();
-            if (!isfinite(parsedLat) || parsedLat < -90.0f || parsedLat > 90.0f) { sendErr(400, "bad_coords"); return; }
+            if (!isfinite(parsedLat) || parsedLat < -90.0f || parsedLat > 90.0f) return false;
             hasLat = true;
         }
         if (doc["lon"].is<float>()) {
             parsedLon = doc["lon"].as<float>();
-            if (!isfinite(parsedLon) || parsedLon < -180.0f || parsedLon > 180.0f) { sendErr(400, "bad_coords"); return; }
+            if (!isfinite(parsedLon) || parsedLon < -180.0f || parsedLon > 180.0f) return false;
             hasLon = true;
         }
-        if (doc["region"].is<const char *>()) {
-            parsedRegion = doc["region"].as<const char *>();
-            if (!validRegion(parsedRegion)) { sendErr(400, "bad_region"); return; }
-            hasRegion = true;
-        }
-        if (doc["apikey"].is<const char *>()) {
-            parsedKey = doc["apikey"].as<const char *>();
-            parsedKey.trim();
-            bool ok = parsedKey.length() > 0 && parsedKey.length() < sizeof(g_state.settings.apiKey);
-            for (size_t i = 0; ok && i < parsedKey.length(); ++i)
-                ok = isalnum((unsigned char)parsedKey[i]) || parsedKey[i] == '-' || parsedKey[i] == '_';
-            if (!ok) { sendErr(400, "bad_apikey"); return; }
-            hasApiKey = true;
-        }
-        if (doc["tickers"].is<JsonArray>()) {
-            JsonArray arr = doc["tickers"].as<JsonArray>();
-            if ((int)arr.size() != TICKER_COUNT) { sendErr(400, "bad_tickers"); return; }
+        if (doc["tickers"].is<JsonArrayConst>()) {
+            JsonArrayConst arr = doc["tickers"].as<JsonArrayConst>();
+            if ((int)arr.size() != TICKER_COUNT) return false;
             for (int i = 0; i < TICKER_COUNT; ++i) {
-                if (!arr[i].is<const char *>() || !validTickerId(arr[i].as<const char *>())) {
-                    sendErr(400, "bad_tickers");
-                    return;
-                }
+                if (!arr[i].is<const char *>() || !validTickerId(arr[i].as<const char *>())) return false;
                 strlcpy(parsedTickers[i], arr[i].as<const char *>(), sizeof(parsedTickers[i]));
             }
             hasTickers = true;
         }
-        if (doc["macros"].is<JsonArray>()) {
-            JsonArray arr = doc["macros"].as<JsonArray>();
-            if ((int)arr.size() != MACRO_COUNT) { sendErr(400, "bad_macros"); return; }
+        if (doc["macros"].is<JsonArrayConst>()) {
+            JsonArrayConst arr = doc["macros"].as<JsonArrayConst>();
+            if ((int)arr.size() != MACRO_COUNT) return false;
             memset(parsedMacros, 0, sizeof(parsedMacros));
             for (int i = 0; i < MACRO_COUNT; ++i) {
-                sanitizeText(arr[i]["label"] | "", parsedMacros[i].label, sizeof(parsedMacros[i].label));
                 sanitizeText(arr[i]["action"] | "", parsedMacros[i].action, sizeof(parsedMacros[i].action));
-                if (!validMacroAction(parsedMacros[i].action)) { sendErr(400, "bad_macros"); return; }
+                if (!validMacroAction(parsedMacros[i].action)) return false;
                 parsedMacros[i].icon = (uint8_t)constrain(arr[i]["icon"] | 0, 0, MACRO_ICON_COUNT - 1);
                 parsedMacros[i].color = (uint8_t)constrain(arr[i]["color"] | (i % MACRO_COLOR_COUNT), 0, MACRO_COLOR_COUNT - 1);
                 parsedMacros[i].toggle = (arr[i]["toggle"] | false) ? 1 : 0;
@@ -1064,6 +650,7 @@ static void handleSettings() {
         }
     }
 
+    bool locChanged = false;
     stateLock();
     UserSettings &s = g_state.settings;
     if (doc["brightness"].is<int>()) s.brightness = constrain(doc["brightness"].as<int>(), BRIGHTNESS_MIN, BRIGHTNESS_MAX);
@@ -1072,48 +659,29 @@ static void handleSettings() {
     if (doc["theme"].is<int>()) s.theme = (uint8_t)constrain(doc["theme"].as<int>(), 0, THEME_COUNT - 1);
     if (hasColors) memcpy(s.customColors, parsedColors, sizeof(parsedColors));
     if (!preview) {
-        copyField(doc, "city", s.city, sizeof(s.city), &locChanged);
+        if (doc["city"].is<const char *>()) {
+            char clean[sizeof(s.city)];
+            sanitizeText(doc["city"].as<const char *>(), clean, sizeof(clean));
+            if (strcmp(s.city, clean) != 0) { strlcpy(s.city, clean, sizeof(s.city)); locChanged = true; }
+        }
         if (hasLat && fabsf(parsedLat - s.lat) > 1e-5f) { s.lat = parsedLat; locChanged = true; }
         if (hasLon && fabsf(parsedLon - s.lon) > 1e-5f) { s.lon = parsedLon; locChanged = true; }
-        copyField(doc, "tz", s.tz, sizeof(s.tz));
-        if (hasRegion && strcmp(s.region, parsedRegion) != 0) {
-            strlcpy(s.region, parsedRegion, sizeof(s.region));
-            valChanged = true;
-        }
-        copyField(doc, "rname", s.riotName, sizeof(s.riotName), &valChanged);
-        copyField(doc, "rtag", s.riotTag, sizeof(s.riotTag), &valChanged);
-        if (hasApiKey && parsedKey != s.apiKey) {
-            strlcpy(s.apiKey, parsedKey.c_str(), sizeof(s.apiKey));
-            valChanged = true;
-        }
+        if (doc["tz"].is<const char *>()) sanitizeText(doc["tz"].as<const char *>(), s.tz, sizeof(s.tz));
         if (doc["autodim"].is<bool>()) s.autoDim = doc["autodim"];
         if (doc["autoswitch"].is<bool>()) s.autoSwitch = doc["autoswitch"];
-        if (doc["lang"].is<const char *>()) {
-            uint8_t nl = strcmp(doc["lang"].as<const char *>(), "uk") == 0 ? 1 : 0;
-            if (nl != s.lang) { s.lang = nl; g_state.agentConfigDirty = true; }
-        }
+        if (doc["lang"].is<const char *>()) s.lang = strcmp(doc["lang"].as<const char *>(), "uk") == 0 ? 1 : 0;
         if (doc["enemy_stats"].is<bool>()) {
-            bool ne = doc["enemy_stats"];
-            if (ne != s.showEnemyStats) { s.showEnemyStats = ne; g_state.agentConfigDirty = true; }
+            s.showEnemyStats = doc["enemy_stats"];
             g_state.dirtyLive = true;
         }
         if (hasScreens) {
-            uint8_t oldMask = s.screenMask;
             bool liveWasOn = screenEnabled(s, SCR_LIVE);
-            bool valWasOn = screenEnabled(s, SCR_VALORANT);
-            bool wxWasOn = screenEnabled(s, SCR_WEATHER);
-            bool tkWasOn = screenEnabled(s, SCR_TICKER);
             memcpy(s.screenOrder, parsedOrd, sizeof(parsedOrd));
             s.screenMask = parsedMask;
-            if (oldMask != s.screenMask) g_state.agentConfigDirty = true;
-            bool liveNowOn = screenEnabled(s, SCR_LIVE);
-            if (liveWasOn != liveNowOn && !liveNowOn) {
+            if (liveWasOn && !screenEnabled(s, SCR_LIVE)) {
                 memset(&g_state.live, 0, sizeof(g_state.live));
                 g_state.dirtyLive = true;
             }
-            if (!valWasOn && screenEnabled(s, SCR_VALORANT)) g_state.forceValorant = true;
-            if (!wxWasOn && screenEnabled(s, SCR_WEATHER)) g_state.forceWeather = true;
-            if (!tkWasOn && screenEnabled(s, SCR_TICKER)) g_state.forceTickers = true;
         }
         if (hasTickers) {
             bool tkDiff = false;
@@ -1130,64 +698,308 @@ static void handleSettings() {
                 g_state.dirtyTickers = true;
             }
         }
-        if (hasMacros) {
-            if (memcmp(s.macros, parsedMacros, sizeof(parsedMacros)) != 0) {
-                memcpy(s.macros, parsedMacros, sizeof(parsedMacros));
-                for (int i = 0; i < MACRO_COUNT; ++i)
-                    if (!s.macros[i].toggle) g_state.macroActiveMask &= (uint8_t)~(1U << i);
-                g_state.dirtyMacroState = true;
-                g_state.agentConfigDirty = true;
-            }
+        if (hasMacros && memcmp(s.macros, parsedMacros, sizeof(parsedMacros)) != 0) {
+            memcpy(s.macros, parsedMacros, sizeof(parsedMacros));
+            for (int i = 0; i < MACRO_COUNT; ++i)
+                if (!s.macros[i].toggle) g_state.macroActiveMask &= (uint8_t)~(1U << i);
+            g_state.dirtyMacroState = true;
         }
         if (doc["rotation"].is<int>()) s.rotation = (uint8_t)constrain(doc["rotation"].as<int>(), 0, ROTATION_COUNT - 1);
         if (doc["night_clock"].is<bool>()) s.nightClock = doc["night_clock"];
         if (locChanged) g_state.forceWeather = true;
-        if (valChanged) {
-            g_state.valGen++;
-            memset(&g_state.val, 0, sizeof(g_state.val));
-            g_state.forceValorant = true;
-            g_state.dirtyValorant = true;
-            g_state.agentConfigDirty = true;
-        }
     }
     g_state.dirtySettings = true;
     UserSettings copy = s;
     stateUnlock();
-
-    if (!preview) storageSave(copy);
-    sendOk();
+    return preview ? true : storageSave(copy);
 }
 
-static void handleRefresh() {
-    if (!sameOriginOk(true)) return;
-    static uint32_t lastRefreshMs = 0;
-    uint32_t now = millis();
-    if (!lastRefreshMs || now - lastRefreshMs >= 10000UL) {
-        lastRefreshMs = now ? now : 1;
+#ifdef CONFIG_HTTPD_WS_SUPPORT
+static void wsSendText(httpd_req_t *req, const char *txt, size_t len) {
+    httpd_ws_frame_t resp = {};
+    resp.type = HTTPD_WS_TYPE_TEXT;
+    resp.payload = (uint8_t *)txt;
+    resp.len = len;
+    httpd_ws_send_frame(req, &resp);
+}
+
+static void wsSendSettings(httpd_req_t *req) {
+    UserSettings s;
+    uint8_t mask;
+    stateLock();
+    s = g_state.settings;
+    mask = g_state.macroIconMask;
+    stateUnlock();
+    JsonDocument out;
+    out["t"] = "settings";
+    char id[13];
+    boardId(id);
+    out["id"] = id;
+    out["fw"] = FW_VERSION;
+    fillSettingsJson(out["settings"].to<JsonObject>(), s, mask);
+    size_t n = serializeJson(out, (char *)s_wsBuf, MAX_WS_FRAME);
+    wsSendText(req, (const char *)s_wsBuf, n);
+}
+
+static void wsFlushCmdsWork(void *) {
+    int fd = s_wsFd;
+    if (!s_httpd || fd < 0) return;
+    char cmd[16];
+    for (;;) {
         stateLock();
-        g_state.forceWeather = true;
-        if (!g_state.valorantBusy && !g_state.forceValorant) g_state.forceValorant = true;
-        g_state.forceTickers = true;
+        bool has = popPendingCmd(cmd, sizeof(cmd));
         stateUnlock();
+        if (!has) break;
+        char payload[48];
+        int n = snprintf(payload, sizeof(payload), "{\"t\":\"cmd\",\"cmd\":\"%s\"}", cmd);
+        if (n <= 0 || n >= (int)sizeof(payload)) continue;
+        httpd_ws_frame_t pkt = {};
+        pkt.type = HTTPD_WS_TYPE_TEXT;
+        pkt.payload = (uint8_t *)payload;
+        pkt.len = (size_t)n;
+        if (httpd_ws_send_frame_async(s_httpd, fd, &pkt) != ESP_OK) break;
     }
-    sendOk();
 }
 
-static void handleWifiReset() {
-    if (!sameOriginOk(true)) return;
-    sendOk();
-    server.client().stop();
-    delay(250);
-    WiFi.disconnect(true, true);
-    delay(250);
-    ESP.restart();
+static esp_err_t handleWs(httpd_req_t *req) {
+    if (req->method == HTTP_GET) {
+        if (tokenSlot(req) < 0) {
+            Serial.println("[ws] rejected unauthorized client");
+            return ESP_FAIL;
+        }
+        int fd = httpd_req_to_sockfd(req);
+        int prev = s_wsFd;
+        if (prev >= 0 && prev != fd) httpd_sess_trigger_close(req->handle, prev);
+        s_wsFd = fd;
+        stateLock();
+        g_state.wsConnected = true;
+        g_state.pc.lastRxMs = millis() ? millis() : 1;
+        g_state.dirtyPc = true;
+        stateUnlock();
+        Serial.printf("[ws] PC connected (fd %d)\n", fd);
+        wsSendSettings(req);
+        return ESP_OK;
+    }
+
+    httpd_ws_frame_t pkt = {};
+    pkt.type = HTTPD_WS_TYPE_TEXT;
+    esp_err_t err = httpd_ws_recv_frame(req, &pkt, 0);
+    if (err != ESP_OK) return err;
+
+    if (pkt.len > MAX_WS_FRAME) {
+        Serial.printf("[ws] frame too large (%u)\n", (unsigned)pkt.len);
+        return ESP_FAIL;
+    }
+    pkt.payload = s_wsBuf;
+    if (pkt.len > 0) {
+        err = httpd_ws_recv_frame(req, &pkt, pkt.len);
+        if (err != ESP_OK) return err;
+    }
+    s_wsBuf[pkt.len] = '\0';
+
+    if (pkt.type == HTTPD_WS_TYPE_PING) {
+        pkt.type = HTTPD_WS_TYPE_PONG;
+        return httpd_ws_send_frame(req, &pkt);
+    }
+    if (pkt.type == HTTPD_WS_TYPE_CLOSE) return ESP_FAIL;
+    if (pkt.type == HTTPD_WS_TYPE_PONG) {
+        stateLock();
+        g_state.pc.lastRxMs = millis() ? millis() : 1;
+        stateUnlock();
+        return ESP_OK;
+    }
+
+    if (pkt.type == HTTPD_WS_TYPE_BINARY) {
+        if (pkt.len < 1) return ESP_OK;
+        uint8_t op = s_wsBuf[0];
+        if (op == 0x01) {
+            if (pkt.len == 1) {
+                stateLock();
+                g_state.mediaArtValid = false;
+                g_state.dirtyMediaArt = true;
+                stateUnlock();
+            } else if (pkt.len == 1 + MEDIA_ART_BYTES) {
+                stateLock();
+                memcpy(g_state.mediaArt, s_wsBuf + 1, MEDIA_ART_BYTES);
+                g_state.mediaArtValid = true;
+                g_state.dirtyMediaArt = true;
+                stateUnlock();
+            }
+        } else if (op == 0x02 && pkt.len >= 2) {
+            uint8_t slot = s_wsBuf[1];
+            if (slot >= MACRO_COUNT) return ESP_OK;
+            if (pkt.len == 2) {
+                storageSaveMacroIcon(slot, nullptr);
+                stateLock();
+                g_state.macroIconMask &= (uint8_t)~(1U << slot);
+                free(g_state.macroIcons[slot]);
+                g_state.macroIcons[slot] = nullptr;
+                g_state.dirtyMacroIcons = true;
+                stateUnlock();
+            } else if (pkt.len == 2 + MACRO_ICON_BYTES) {
+                if (storageSaveMacroIcon(slot, s_wsBuf + 2)) {
+                    stateLock();
+                    if (!g_state.macroIcons[slot]) g_state.macroIcons[slot] = (uint8_t *)malloc(MACRO_ICON_BYTES);
+                    if (g_state.macroIcons[slot]) {
+                        memcpy(g_state.macroIcons[slot], s_wsBuf + 2, MACRO_ICON_BYTES);
+                        g_state.macroIconMask |= (uint8_t)(1U << slot);
+                        g_state.dirtyMacroIcons = true;
+                    }
+                    stateUnlock();
+                }
+            }
+        }
+        return ESP_OK;
+    }
+
+    if (pkt.type == HTTPD_WS_TYPE_TEXT) {
+        JsonDocument doc;
+        if (deserializeJson(doc, (const char *)s_wsBuf, pkt.len)) return ESP_OK;
+        const char *type = doc["t"] | "";
+        if (strcmp(type, "pc") == 0) {
+            pcIngestDoc(doc, false);
+        } else if (strcmp(type, "weather") == 0) {
+            ingestWeatherDoc(doc);
+        } else if (strcmp(type, "val") == 0) {
+            ingestValorantDoc(doc);
+        } else if (strcmp(type, "tickers") == 0) {
+            ingestTickersDoc(doc);
+        } else if (strcmp(type, "settings") == 0) {
+            bool ok = applySettingsDoc(doc);
+            const char *ack = ok ? "{\"t\":\"ack\",\"ok\":true}" : "{\"t\":\"ack\",\"ok\":false}";
+            wsSendText(req, ack, strlen(ack));
+        } else if (strcmp(type, "get_settings") == 0) {
+            wsSendSettings(req);
+        } else if (strcmp(type, "cal") == 0) {
+            g_state.startTouchCal = true;
+        } else if (strcmp(type, "ping") == 0) {
+            stateLock();
+            g_state.pc.lastRxMs = millis() ? millis() : 1;
+            stateUnlock();
+            wsSendText(req, "{\"t\":\"pong\"}", 12);
+        }
+    }
+    return ESP_OK;
+}
+#endif
+
+static void onSessionClose(httpd_handle_t, int sockfd) {
+    if (sockfd == s_wsFd) {
+        s_wsFd = -1;
+        stateLock();
+        g_state.wsConnected = false;
+        g_state.dirtyPc = true;
+        stateUnlock();
+        Serial.printf("[ws] PC disconnected (fd %d)\n", sockfd);
+    }
+    close(sockfd);
 }
 
-static void handlePairStart() {
-    if (!sameOriginOk(false)) return;
+static esp_err_t handleIndex(httpd_req_t *req) {
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(req, "Content-Security-Policy",
+                       "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, (const char *)WEB_INDEX_HTML_GZ, WEB_INDEX_HTML_GZ_LEN);
+}
+
+static esp_err_t handleState(httpd_req_t *req) {
+    if (!validHost(req, nullptr, 0)) return sendErr(req, "403 Forbidden", "host");
+    UserSettings s;
+    bool pcOnline;
+    int ldr;
+    uint8_t iconMask;
+    stateLock();
+    s = g_state.settings;
+    pcOnline = g_state.wsConnected || (g_state.pc.lastRxMs && millis() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
+    ldr = g_state.ldrRaw;
+    iconMask = g_state.macroIconMask;
+    stateUnlock();
+
+    JsonDocument doc;
+    JsonObject st = doc["status"].to<JsonObject>();
+    char id[13];
+    boardId(id);
+    st["id"] = id;
+    st["ap"] = s_apMode;
+    st["ip"] = (s_apMode ? WiFi.softAPIP() : WiFi.localIP()).toString();
+    st["rssi"] = s_apMode ? 0 : WiFi.RSSI();
+    st["wifi_drops"] = g_state.wifiDrops;
+    if (g_state.wifiDrops) st["wifi_reason"] = WiFi.disconnectReasonName((wifi_err_reason_t)g_state.wifiLastReason);
+    st["uptime"] = millis() / 1000;
+    st["heap"] = ESP.getFreeHeap();
+    st["pc"] = pcOnline;
+    st["ldr"] = ldr;
+    st["fw"] = FW_VERSION;
+    st["proto"] = 2;
+    crashLogToJson(st["crash"].to<JsonObject>());
+    st["app_url"] = APP_RELEASES_URL;
+    st["install_cmd"] = APP_INSTALL_CMD;
+
+    if (!s_apMode) {
+        JsonArray pcs = doc["paired"].to<JsonArray>();
+        for (int i = 0; i < MAX_PAIRED; ++i) {
+            if (!s.paired[i].token[0]) continue;
+            JsonObject o = pcs.add<JsonObject>();
+            o["slot"] = i;
+            o["name"] = s.paired[i].name;
+        }
+        fillSettingsJson(doc["settings"].to<JsonObject>(), s, iconMask);
+    }
+    return sendJson(req, doc);
+}
+
+static esp_err_t handleWifiScan(httpd_req_t *req) {
+    if (!s_apMode) return sendErr(req, "403 Forbidden", "not_ap");
+    int n = WiFi.scanNetworks(false, false);
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
+    for (int i = 0; i < n && arr.size() < 16; ++i) {
+        String ssid = WiFi.SSID(i);
+        if (!ssid.length()) continue;
+        bool dup = false;
+        for (JsonObject o : arr) {
+            if (ssid == (o["ssid"] | "")) {
+                if (WiFi.RSSI(i) > (o["rssi"] | -127)) o["rssi"] = WiFi.RSSI(i);
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        JsonObject o = arr.add<JsonObject>();
+        o["ssid"] = ssid;
+        o["rssi"] = WiFi.RSSI(i);
+        o["enc"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+    return sendJson(req, doc);
+}
+
+static esp_err_t handleWifiSave(httpd_req_t *req) {
+    if (!s_apMode || !sameOriginOk(req, true)) return s_apMode ? ESP_OK : sendErr(req, "403 Forbidden", "not_ap");
+    int n = readHttpBody(req, s_httpBuf, 512);
+    if (n <= 0) return sendErr(req, n == -2 ? "413 Payload Too Large" : "400 Bad Request");
+    JsonDocument doc;
+    if (deserializeJson(doc, s_httpBuf, n)) return sendErr(req, "400 Bad Request");
+    const char *ssid = doc["ssid"] | "";
+    const char *pass = doc["pass"] | "";
+    if (!ssid[0] || strlen(ssid) > 32 || strlen(pass) > 64) return sendErr(req, "400 Bad Request", "bad_wifi");
+    stateLock();
+    strlcpy(s_savedSsid, ssid, sizeof(s_savedSsid));
+    strlcpy(s_savedPass, pass, sizeof(s_savedPass));
+    s_wifiSaved = true;
+    stateUnlock();
+    return sendOk(req);
+}
+
+static esp_err_t handlePairStart(httpd_req_t *req) {
+    if (!sameOriginOk(req, false)) return ESP_OK;
     uint32_t now = millis();
     uint32_t ttlSec = PAIR_CODE_TTL_MS / 1000;
-
     stateLock();
     bool active = g_state.pairCode[0] && (int32_t)(g_state.pairUntil - now) > 0;
     if (g_state.pairCooldownUntil && (int32_t)(g_state.pairCooldownUntil - now) > 0) {
@@ -1197,44 +1009,34 @@ static void handlePairStart() {
             JsonDocument doc;
             doc["ok"] = true;
             doc["ttl"] = ttlSec;
-            sendJson(doc);
-            return;
+            return sendJson(req, doc);
         }
         stateUnlock();
-        sendErr(429, "cooldown");
-        return;
+        return sendErr(req, "429 Too Many Requests", "cooldown");
     }
-    char code[PAIR_CODE_LEN + 1];
-    snprintf(code, sizeof(code), "%04u", (unsigned)(esp_random() % 10000));
-    strlcpy(g_state.pairCode, code, sizeof(g_state.pairCode));
+    snprintf(g_state.pairCode, sizeof(g_state.pairCode), "%04u", (unsigned)(esp_random() % 10000));
     g_state.pairUntil = now + PAIR_CODE_TTL_MS;
-    if (g_state.pairUntil == 0) g_state.pairUntil = 1;
+    if (!g_state.pairUntil) g_state.pairUntil = 1;
     g_state.pairCooldownUntil = now + PAIR_COOLDOWN_MS;
-    if (g_state.pairCooldownUntil == 0) g_state.pairCooldownUntil = 1;
+    if (!g_state.pairCooldownUntil) g_state.pairCooldownUntil = 1;
     g_state.pairTries = 0;
     g_state.dirtyPair = true;
     stateUnlock();
-
     JsonDocument doc;
     doc["ok"] = true;
     doc["ttl"] = ttlSec;
-    sendJson(doc);
+    return sendJson(req, doc);
 }
 
-static void handlePair() {
-    if (!sameOriginOk(false)) return;
-    if (contentTooLarge(MAX_PAIR_BODY)) {
-        sendErr(413, "too_large");
-        return;
-    }
-    JsonDocument req;
-    if (s_jsonShort || deserializeJson(req, (const char *)s_jsonBody, s_jsonLen)) {
-        sendErr(400);
-        return;
-    }
-    const char *code = req["code"] | "";
+static esp_err_t handlePair(httpd_req_t *req) {
+    if (!sameOriginOk(req, false)) return ESP_OK;
+    int n = readHttpBody(req, s_httpBuf, 512);
+    if (n <= 0) return sendErr(req, n == -2 ? "413 Payload Too Large" : "400 Bad Request");
+    JsonDocument body;
+    if (deserializeJson(body, s_httpBuf, n)) return sendErr(req, "400 Bad Request");
+    const char *code = body["code"] | "";
     char name[24];
-    sanitizeText(req["name"] | "PC", name, sizeof(name));
+    sanitizeText(body["name"] | "PC", name, sizeof(name));
     if (!name[0]) strlcpy(name, "PC", sizeof(name));
 
     uint32_t now = millis();
@@ -1245,13 +1047,12 @@ static void handlePair() {
     if (active && !match && ++g_state.pairTries >= PAIR_MAX_TRIES) {
         g_state.pairCode[0] = '\0';
         g_state.pairCooldownUntil = now + PAIR_LOCKOUT_MS;
-        if (g_state.pairCooldownUntil == 0) g_state.pairCooldownUntil = 1;
+        if (!g_state.pairCooldownUntil) g_state.pairCooldownUntil = 1;
         g_state.dirtyPair = true;
     }
     if (!match) {
         stateUnlock();
-        sendErr(403, active ? "wrong_code" : "no_code");
-        return;
+        return sendErr(req, "403 Forbidden", active ? "wrong_code" : "no_code");
     }
 
     UserSettings &s = g_state.settings;
@@ -1273,308 +1074,221 @@ static void handlePair() {
     g_state.dirtyPair = true;
     UserSettings copy = s;
     stateUnlock();
-    storageSave(copy);
+    if (!storageSave(copy)) return sendErr(req, "500 Internal Server Error", "nvs");
 
+    char id[13];
+    boardId(id);
     JsonDocument doc;
     doc["ok"] = true;
     doc["token"] = token;
-    doc["id"] = boardId();
+    doc["id"] = id;
     doc["name"] = HOSTNAME;
-    sendJson(doc);
+    return sendJson(req, doc);
 }
 
-static void handleAgentConfig() {
-    if (!requireToken()) return;
-    JsonDocument doc;
-    stateLock();
-    doc["henrik_key"] = g_state.settings.apiKey;
-    doc["region"] = g_state.settings.region;
-    doc["enemy_stats"] = g_state.settings.showEnemyStats;
-    doc["live_enabled"] = screenEnabled(g_state.settings, SCR_LIVE);
-    doc["screen_mask"] = g_state.settings.screenMask;
-    doc["lang"] = g_state.settings.lang == 1 ? "uk" : "en";
-    JsonArray mcs = doc["macros"].to<JsonArray>();
-    for (int i = 0; i < MACRO_COUNT; ++i) mcs.add(g_state.settings.macros[i].action);
-    stateUnlock();
-    doc["id"] = boardId();
-    sendJson(doc);
-}
-
-static void handleUnpair() {
-    if (!sameOriginOk(true)) return;
-    if (contentTooLarge(MAX_UNPAIR_BODY)) {
-        sendErr(413, "too_large");
-        return;
-    }
-    if (s_jsonShort) {  // a cut-off body must not fall through to "unpair all"
-        sendErr(400);
-        return;
-    }
-    JsonDocument req;
-    if (deserializeJson(req, (const char *)s_jsonBody, s_jsonLen)) {
-        sendErr(400);
-        return;
-    }
-    int slot = req["slot"] | -1;
-    if (slot >= MAX_PAIRED) {
-        sendErr(400, "bad_slot");
-        return;
-    }
+static esp_err_t handleUnpair(httpd_req_t *req) {
+    if (!authedOrUi(req)) return ESP_OK;
+    int n = readHttpBody(req, s_httpBuf, 256);
+    if (n <= 0) return sendErr(req, n == -2 ? "413 Payload Too Large" : "400 Bad Request");
+    JsonDocument body;
+    if (deserializeJson(body, s_httpBuf, n)) return sendErr(req, "400 Bad Request");
+    bool all = body["all"] | false;
+    int slot = body["slot"].is<int>() ? body["slot"].as<int>() : -1;
+    if (!all && (slot < 0 || slot >= MAX_PAIRED)) return sendErr(req, "400 Bad Request", "bad_slot");
     stateLock();
     for (int i = 0; i < MAX_PAIRED; ++i)
-        if (slot < 0 || slot == i) memset(&g_state.settings.paired[i], 0, sizeof(PairedPc));
+        if (all || slot == i) memset(&g_state.settings.paired[i], 0, sizeof(PairedPc));
     UserSettings copy = g_state.settings;
     stateUnlock();
-    storageSave(copy);
-    sendOk();
+    if (!storageSave(copy)) return sendErr(req, "500 Internal Server Error", "nvs");
+    if (all && s_wsFd >= 0) httpd_sess_trigger_close(req->handle, s_wsFd);
+    return sendOk(req);
 }
 
-// Wake-ups: the PC app polls /api/pc every 1.5 s, so a button press used to wait up
-// to that long. The app subscribes from its own UDP socket ("CYDHUB+") and we send
-// "CYDHUB!" back to that address when a command is queued; it then polls at once.
-// Answering the subscriber's own address passes Windows Firewall like a discovery
-// reply does. The datagram only triggers a poll: the command itself still travels in
-// the token-checked /api/pc response.
-struct WakeSub {
-    IPAddress ip;
-    uint16_t port = 0;
-    uint32_t seenMs = 0;
-};
-static WakeSub s_wakeSubs[2];
+static esp_err_t handleOta(httpd_req_t *req) {
+    if (!authedOrUi(req)) return ESP_OK;
+    size_t total = req->content_len;
+    if (total == 0 || total > OTA_MAX_SIZE) return sendErr(req, "413 Payload Too Large", "bad_size");
 
-static void wakeSubscribe(IPAddress ip, uint16_t port) {
-    uint32_t now = millis();
-    int slot = 0;
-    for (int i = 0; i < 2; ++i) {
-        if (s_wakeSubs[i].port && s_wakeSubs[i].ip == ip) { slot = i; break; }
-        if (s_wakeSubs[i].seenMs < s_wakeSubs[slot].seenMs) slot = i;
+    g_state.otaBusy = true;
+    g_state.otaPct = 0;
+    uint8_t buf[1024];
+    size_t written = 0;
+    bool started = false;
+    const char *errCode = nullptr;
+
+    while (written < total) {
+        size_t take = min(sizeof(buf), total - written);
+        int r = httpd_req_recv(req, (char *)buf, take);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) { errCode = "recv"; break; }
+        if (!started) {
+            if (buf[0] != 0xE9) { errCode = "bad_magic"; break; }
+            if (!Update.begin(total, U_FLASH)) { errCode = "ota_begin"; break; }
+            started = true;
+        }
+        if (Update.write(buf, (size_t)r) != (size_t)r) { errCode = "ota_write"; break; }
+        written += (size_t)r;
+        g_state.otaPct = (uint8_t)constrain((int)((uint64_t)written * 100ULL / (uint64_t)total), 0, 99);
     }
-    s_wakeSubs[slot].ip = ip;
-    s_wakeSubs[slot].port = port;
-    s_wakeSubs[slot].seenMs = now ? now : 1;
+
+    if (errCode || !started || !Update.end(true)) {
+        if (started) Update.abort();
+        g_state.otaBusy = false;
+        g_state.otaPct = 0;
+        return sendErr(req, "400 Bad Request", errCode ? errCode : "ota_end");
+    }
+    g_state.otaPct = 100;
+    sendOk(req);
+    vTaskDelay(pdMS_TO_TICKS(350));
+    ESP.restart();
+    return ESP_OK;
 }
 
-static void wakeLoop() {
-    stateLock();
-    bool hasCmd = g_state.pendingTail != g_state.pendingHead;
-    stateUnlock();
-    if (!hasCmd) {
-        s_wakeSent = false;
+static esp_err_t handleTouchCal(httpd_req_t *req) {
+    if (!authedOrUi(req)) return ESP_OK;
+    g_state.startTouchCal = true;
+    return sendOk(req);
+}
+
+static esp_err_t handleCrashClear(httpd_req_t *req) {
+    if (!authedOrUi(req)) return ESP_OK;
+    crashLogClear();
+    return sendOk(req);
+}
+
+static esp_err_t handleWifiReset(httpd_req_t *req) {
+    if (!authedOrUi(req)) return ESP_OK;
+    sendOk(req);
+    vTaskDelay(pdMS_TO_TICKS(250));
+    WiFi.disconnect(true, true);
+    vTaskDelay(pdMS_TO_TICKS(250));
+    ESP.restart();
+    return ESP_OK;
+}
+
+static esp_err_t handleNotFound(httpd_req_t *req, httpd_err_code_t) {
+    if (s_apMode) {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "http://" AP_IP "/");
+        return httpd_resp_send(req, nullptr, 0);
+    }
+    httpd_resp_set_status(req, "404 Not Found");
+    return httpd_resp_sendstr(req, "Not found");
+}
+
+static void regRoute(const char *uri, httpd_method_t method, esp_err_t (*fn)(httpd_req_t *), bool isWs = false) {
+    httpd_uri_t u = {};
+    u.uri = uri;
+    u.method = method;
+    u.handler = fn;
+#ifdef CONFIG_HTTPD_WS_SUPPORT
+    u.is_websocket = isWs;
+    u.handle_ws_control_frames = isWs;
+#else
+    (void)isWs;
+#endif
+    httpd_register_uri_handler(s_httpd, &u);
+}
+
+void webBegin(bool apMode) {
+    s_apMode = apMode;
+    if (apMode && !s_dnsStarted) {
+        s_dns.start(53, "*", WiFi.softAPIP());
+        s_dnsStarted = true;
+    }
+    if (!apMode && s_dnsStarted) {
+        s_dns.stop();
+        s_dnsStarted = false;
+    }
+    if (!apMode && !s_udpStarted) {
+        s_udp.begin(DISCOVERY_PORT);
+        s_udpStarted = true;
+    }
+    if (s_httpd) return;
+
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.server_port = HTTP_PORT;
+    cfg.stack_size = 8192;
+    cfg.max_uri_handlers = 16;
+    cfg.max_open_sockets = 5;
+    cfg.lru_purge_enable = true;
+    cfg.recv_wait_timeout = 5;
+    cfg.send_wait_timeout = 5;
+    cfg.core_id = 0;
+    cfg.close_fn = onSessionClose;
+
+    if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
+        Serial.println("[web] httpd_start failed");
         return;
     }
-    if (s_wakeSent) return;
-    s_wakeSent = true;
-    uint32_t now = millis();
-    for (WakeSub &w : s_wakeSubs) {
-        if (!w.port || now - w.seenMs > WAKE_SUB_TTL_MS) continue;
-        s_udp.beginPacket(w.ip, w.port);
-        s_udp.write((const uint8_t *)WAKE_MSG, strlen(WAKE_MSG));
-        s_udp.endPacket();
+
+    regRoute("/", HTTP_GET, handleIndex);
+    regRoute("/api/state", HTTP_GET, handleState);
+    regRoute("/api/wifi/scan", HTTP_GET, handleWifiScan);
+    regRoute("/api/wifi/save", HTTP_POST, handleWifiSave);
+    regRoute("/api/pair/start", HTTP_POST, handlePairStart);
+    regRoute("/api/pair", HTTP_POST, handlePair);
+    regRoute("/api/unpair", HTTP_POST, handleUnpair);
+    regRoute("/api/ota", HTTP_POST, handleOta);
+    regRoute("/api/touch-calibrate", HTTP_POST, handleTouchCal);
+    regRoute("/api/crash-clear", HTTP_POST, handleCrashClear);
+    regRoute("/api/wifi-reset", HTTP_POST, handleWifiReset);
+#ifdef CONFIG_HTTPD_WS_SUPPORT
+    regRoute("/ws", HTTP_GET, handleWs, true);
+#endif
+    httpd_register_err_handler(s_httpd, HTTPD_404_NOT_FOUND, handleNotFound);
+    Serial.printf("[web] esp_http_server started (%s)\n", apMode ? "AP" : WiFi.localIP().toString().c_str());
+}
+
+void webStopApDns() {
+    s_apMode = false;
+    if (s_dnsStarted) {
+        s_dns.stop();
+        s_dnsStarted = false;
     }
 }
 
-static void discoveryLoop() {
+void webNotifyCmd() {
+#ifdef CONFIG_HTTPD_WS_SUPPORT
+    if (s_httpd && s_wsFd >= 0) httpd_queue_work(s_httpd, wsFlushCmdsWork, nullptr);
+#endif
+}
+
+bool webWsConnected() {
+    return s_wsFd >= 0;
+}
+
+bool webTakeWifiSaved(char *ssid, size_t ssidCap, char *pass, size_t passCap) {
+    bool saved = false;
+    stateLock();
+    if (s_wifiSaved) {
+        strlcpy(ssid, s_savedSsid, ssidCap);
+        strlcpy(pass, s_savedPass, passCap);
+        s_wifiSaved = false;
+        saved = true;
+    }
+    stateUnlock();
+    return saved;
+}
+
+void webLoop() {
+    if (s_dnsStarted) s_dns.processNextRequest();
+    if (!s_udpStarted || s_apMode) return;
     int len = s_udp.parsePacket();
     if (len <= 0) return;
     char buf[16] = {0};
     s_udp.read(buf, sizeof(buf) - 1);
-    if (strcmp(buf, WAKE_SUB_MAGIC) == 0) {
-        wakeSubscribe(s_udp.remoteIP(), s_udp.remotePort());
-        return;
-    }
     if (strncmp(buf, DISCOVERY_MAGIC, strlen(DISCOVERY_MAGIC)) != 0) return;
-    JsonDocument doc;
-    doc["cydhub"] = 1;
-    doc["id"] = boardId();
-    doc["name"] = HOSTNAME;
-    doc["ip"] = WiFi.localIP().toString();
-    doc["port"] = HTTP_PORT;
-    doc["fw"] = FW_VERSION;
-    String out;
-    serializeJson(doc, out);
-    s_udp.beginPacket(s_udp.remoteIP(), s_udp.remotePort());
-    s_udp.write((const uint8_t *)out.c_str(), out.length());
-    s_udp.endPacket();
-}
-
-static bool s_otaAuthOk = false;
-static bool s_otaOk = false;
-static bool s_otaStarted = false;
-static size_t s_otaWritten = 0;
-static uint8_t s_otaUiPct = 255;
-static char s_otaErr[32] = "";
-
-static void pumpOtaUi(bool active, uint8_t pct) {
-    if (!active || s_otaUiPct == 255 || pct >= s_otaUiPct + 5 || pct == 100) {
-        s_otaUiPct = active ? pct : 255;
-        uiSetOtaProgress(active, pct);
-        lv_timer_handler();
+    char id[13];
+    boardId(id);
+    char out[160];
+    int n = snprintf(out, sizeof(out),
+                     "{\"cydhub\":1,\"proto\":2,\"id\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"fw\":\"%s\"}",
+                     id, HOSTNAME, WiFi.localIP().toString().c_str(), HTTP_PORT, FW_VERSION);
+    if (n > 0 && n < (int)sizeof(out)) {
+        s_udp.beginPacket(s_udp.remoteIP(), s_udp.remotePort());
+        s_udp.write((const uint8_t *)out, (size_t)n);
+        s_udp.endPacket();
     }
-}
-
-static void handleOtaUpload() {
-    HTTPUpload &up = server.upload();
-    webProgress();  // every 1436-byte chunk, so a slow but moving upload is never cut
-    if (up.status == UPLOAD_FILE_START) {
-        if (s_otaStarted) Update.abort();
-        const char *originErr = sameOriginError(true);
-        s_otaAuthOk = (originErr == nullptr);
-        s_otaOk = false;
-        s_otaStarted = false;
-        s_otaWritten = 0;
-        s_otaUiPct = 255;
-        s_otaErr[0] = '\0';
-        if (!s_otaAuthOk) {
-            strlcpy(s_otaErr, originErr, sizeof(s_otaErr));
-            return;
-        }
-        if (!up.filename.endsWith(".bin")) {
-            strlcpy(s_otaErr, "bad_file", sizeof(s_otaErr));
-            return;
-        }
-        g_state.otaBusy = true;
-        g_state.otaPct = 0;
-        pumpOtaUi(true, 0);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-        if (!s_otaAuthOk || s_otaErr[0]) return;
-        if (!s_otaStarted) {
-            if (up.currentSize < 1 || up.buf[0] != 0xE9) {
-                strlcpy(s_otaErr, "bad_magic", sizeof(s_otaErr));
-                g_state.otaBusy = false;
-                pumpOtaUi(false, 0);
-                return;
-            }
-            if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-                strlcpy(s_otaErr, "ota_begin", sizeof(s_otaErr));
-                g_state.otaBusy = false;
-                pumpOtaUi(false, 0);
-                return;
-            }
-            s_otaStarted = true;
-        }
-        if (s_otaWritten + up.currentSize > OTA_MAX_SIZE) {
-            Update.abort();
-            s_otaStarted = false;
-            strlcpy(s_otaErr, "too_large", sizeof(s_otaErr));
-            g_state.otaBusy = false;
-            pumpOtaUi(false, 0);
-            return;
-        }
-        if (Update.write(up.buf, up.currentSize) != up.currentSize) {
-            Update.abort();
-            s_otaStarted = false;
-            strlcpy(s_otaErr, "ota_write", sizeof(s_otaErr));
-            g_state.otaBusy = false;
-            pumpOtaUi(false, 0);
-            return;
-        }
-        s_otaWritten += up.currentSize;
-        int total = server.clientContentLength();
-        if (total > 0) {
-            int pct = (int)((uint64_t)s_otaWritten * 100ULL / (uint64_t)total);
-            g_state.otaPct = (uint8_t)constrain(pct, 0, 99);
-            pumpOtaUi(true, g_state.otaPct);
-        }
-    } else if (up.status == UPLOAD_FILE_END) {
-        if (s_otaStarted && !s_otaErr[0]) {
-            if (Update.end(true)) {
-                s_otaOk = true;
-                s_otaStarted = false;
-                g_state.otaPct = 100;
-                pumpOtaUi(true, 100);
-            } else {
-                s_otaStarted = false;
-                strlcpy(s_otaErr, "ota_end", sizeof(s_otaErr));
-                g_state.otaBusy = false;
-                pumpOtaUi(false, 0);
-            }
-        }
-    } else if (up.status == UPLOAD_FILE_ABORTED) {
-        if (s_otaStarted) Update.abort();
-        s_otaStarted = false;
-        s_otaOk = false;
-        g_state.otaBusy = false;
-        pumpOtaUi(false, 0);
-    }
-}
-
-static void handleOtaDone() {
-    bool authOk = s_otaAuthOk;
-    bool ok = s_otaOk;
-    char err[32];
-    strlcpy(err, s_otaErr, sizeof(err));
-    s_otaAuthOk = false;
-    s_otaOk = false;
-    s_otaStarted = false;
-    s_otaWritten = 0;
-    s_otaUiPct = 255;
-    s_otaErr[0] = '\0';
-
-    if (!authOk) {
-        sendErr(403, err[0] ? err : "csrf");
-        return;
-    }
-    if (!ok) {
-        g_state.otaBusy = false;
-        pumpOtaUi(false, 0);
-        sendErr(400, err[0] ? err : "ota_failed");
-        return;
-    }
-    sendOk();
-    server.client().stop();
-    delay(300);
-    ESP.restart();
-}
-
-void webBegin() {
-    if (s_started) return;
-    server.on("/", HTTP_GET, handleIndex);
-    server.on("/api/state", HTTP_GET, handleState);
-    server.addHandler(new JsonBodyHandler("/api/settings", MAX_SETTINGS_BODY, handleSettings));
-    server.on("/api/refresh", HTTP_POST, handleRefresh);
-    server.on("/api/wifi-reset", HTTP_POST, handleWifiReset);
-    server.addHandler(new JsonBodyHandler("/api/pc", MAX_PC_BODY, handlePc));
-    server.addHandler(new MediaArtHandler());
-    server.addHandler(new MacroIconHandler());
-    server.on("/api/pair/start", HTTP_POST, handlePairStart);
-    server.addHandler(new JsonBodyHandler("/api/pair", MAX_PAIR_BODY, handlePair));
-    server.on("/api/agent-config", HTTP_GET, handleAgentConfig);
-    server.addHandler(new JsonBodyHandler("/api/unpair", MAX_UNPAIR_BODY, handleUnpair));
-    server.on("/api/ota", HTTP_POST, handleOtaDone, handleOtaUpload);
-    server.on("/api/touch-calibrate", HTTP_POST, [] {
-        if (!sameOriginOk(true)) return;
-        g_state.startTouchCal = true;
-        sendOk();
-    });
-    server.on("/api/crash-clear", HTTP_POST, [] {
-        if (!sameOriginOk(true)) return;
-        crashLogClear();
-        sendOk();
-    });
-    server.on("/favicon.ico", HTTP_GET, [] { server.send(204); });
-    server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
-    static const char *headers[] = {"X-CYD-Token", "X-CYD-UI", "Origin"};
-    server.collectHeaders(headers, 3);
-    server.begin();
-    if (!s_webWdt) {
-        esp_timer_create_args_t args = {};
-        args.callback = webWdtTick;
-        args.name = "web_wdt";
-        if (esp_timer_create(&args, &s_webWdt) == ESP_OK) esp_timer_start_periodic(s_webWdt, 1000 * 1000);
-    }
-    s_udp.begin(DISCOVERY_PORT);
-    s_started = true;
-    Serial.printf("[web] http://%s/\n", WiFi.localIP().toString().c_str());
-}
-
-void webLoop() {
-    if (!s_started) return;
-    s_webShut = false;
-    webProgress();
-    s_webBusy = true;
-    server.dropIdleClient(WEB_IDLE_CLIENT_MS);
-    server.handleClient();
-    s_webBusy = false;
-    discoveryLoop();
-    wakeLoop();
 }

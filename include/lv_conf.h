@@ -12,7 +12,7 @@
 
 #define LV_MEM_CUSTOM           0
 #ifndef LV_MEM_SIZE
-#define LV_MEM_SIZE             (52U * 1024U)  /* lazy tiles: peak ~35 KB, the rest is popups */
+#define LV_MEM_SIZE             (64U * 1024U)  /* extra headroom with WiFiManager/WebServer gone */
 #endif
 #define LV_MEM_ADR              0
 #define LV_MEM_POOL_INCLUDE     <stdlib.h>

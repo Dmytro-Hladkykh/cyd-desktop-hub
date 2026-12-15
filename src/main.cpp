@@ -1,20 +1,20 @@
 #include <Arduino.h>
-#include <SPI.h>
-#include <WiFi.h>
 #include <ESPmDNS.h>
-#include <WiFiManager.h>
+#include <SPI.h>
 #include <TFT_eSPI.h>
-#include <XPT2046_Touchscreen.h>
+#include <WiFi.h>
+#include <esp_ota_ops.h>
+#include <esp_wifi.h>
 #include <lvgl.h>
 
 #include "config.h"
 #include "crash_log.h"
-#include "storage.h"
-#include "network.h"
-#include "web_portal.h"
-#include "ui.h"
 #include "i18n.h"
+#include "network.h"
+#include "storage.h"
 #include "touch_cal.h"
+#include "ui.h"
+#include "web_portal.h"
 
 AppState g_state;
 static SemaphoreHandle_t s_mutex;
@@ -23,15 +23,6 @@ void stateUnlock() { xSemaphoreGive(s_mutex); }
 
 static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
-static XPT2046_Touchscreen ts(TOUCH_CS, TOUCH_IRQ);
-static WiFiManager *s_wm = nullptr;
-
-static void freeWifiManager() {
-    if (!s_wm) return;
-    if (s_wm->getConfigPortalActive()) s_wm->stopConfigPortal();
-    delete s_wm;
-    s_wm = nullptr;
-}
 
 static const uint32_t BUF_PIXELS = SCREEN_W * (LV_BUF_LINES / 2);
 static lv_disp_draw_buf_t s_drawBuf;
@@ -39,8 +30,10 @@ static lv_disp_drv_t s_dispDrv;
 static lv_indev_drv_t s_indevDrv;
 
 static bool s_portalActive = false;
+static bool s_hasSavedWifi = false;
+static uint32_t s_portalStartMs = 0;
 static bool s_netUp = false;
-static volatile uint8_t s_rotation = 0;  // 0=0°, 1=90°(portrait), 2=180°, 3=270°(portrait)
+static volatile uint8_t s_rotation = 0;
 static char s_ip[16] = "0.0.0.0";
 static char s_appliedTz[48] = "";
 
@@ -77,19 +70,11 @@ static void startTouchCalibration(bool firstBoot) {
 static void dispFlush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px) {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
-
     tft.dmaWait();
     tft.pushImageDMA(area->x1, area->y1, w, h, (uint16_t *)&px->full);
     lv_disp_flush_ready(drv);
 }
 
-// Touch sampling. LVGL reads input only between frames, and while a tile scrolls a
-// full-screen redraw takes 60-100 ms, so a swipe reached LVGL as 2-3 points and the
-// tileview often snapped back. A task samples the panel every TOUCH_SAMPLE_MS into
-// a ring buffer and touchRead() hands LVGL every point (continue_reading). A
-// resistive panel also loses pressure for a sample or two mid-swipe, so a release
-// counts only after TOUCH_RELEASE_MISSES misses in a row, and the first sample of a
-// press (often off while the contact settles) is skipped.
 struct TouchSample {
     int16_t x, y;
     bool down;
@@ -100,25 +85,13 @@ static const uint16_t TOUCH_RING = 64;
 static TouchSample s_tRing[TOUCH_RING];
 static volatile uint16_t s_tHead = 0, s_tTail = 0;
 static TouchSample s_tLast = {0, 0, false};
-static SemaphoreHandle_t s_tsMutex = nullptr;  // touch SPI: sampler task vs calibration
+static SemaphoreHandle_t s_tsMutex = nullptr;
 
 static void touchMapPoint(int rawX, int rawY, int16_t &ox, int16_t &oy) {
     int lx = 0, ly = 0;
     if (!touchCalMap(rawX, rawY, lx, ly)) {
-        int rx = rawX, ry = rawY;
-#if TOUCH_SWAP_XY
-        int t = rx; rx = ry; ry = t;
-#endif
-        lx = map(rx, TOUCH_MIN_X, TOUCH_MAX_X, 0, SCREEN_W - 1);
-        ly = map(ry, TOUCH_MIN_Y, TOUCH_MAX_Y, 0, SCREEN_H - 1);
-#if TOUCH_INVERT_X
-        lx = SCREEN_W - 1 - lx;
-#endif
-#if TOUCH_INVERT_Y
-        ly = SCREEN_H - 1 - ly;
-#endif
-        lx = constrain(lx, 0, SCREEN_W - 1);
-        ly = constrain(ly, 0, SCREEN_H - 1);
+        lx = constrain(map(rawX, TOUCH_MIN_X, TOUCH_MAX_X, 0, SCREEN_W - 1), 0, SCREEN_W - 1);
+        ly = constrain(map(rawY, TOUCH_MIN_Y, TOUCH_MAX_Y, 0, SCREEN_H - 1), 0, SCREEN_H - 1);
     }
     int rot = s_rotation;
     int x = lx, y = ly;
@@ -136,15 +109,11 @@ static void touchMapPoint(int rawX, int rawY, int16_t &ox, int16_t &oy) {
     int maxY = isPortraitRot(rot) ? SCREEN_W - 1 : SCREEN_H - 1;
     ox = (int16_t)constrain(x, 0, maxX);
     oy = (int16_t)constrain(y, 0, maxY);
-#if TOUCH_DEBUG
-    Serial.printf("[touch] raw %d,%d -> %d,%d\n", rawX, rawY, ox, oy);
-#endif
 }
 
 static void touchPush(const TouchSample &s) {
     uint16_t next = (uint16_t)((s_tHead + 1) % TOUCH_RING);
     if (next == s_tTail) {
-        // LVGL is far behind. Never lose a release: overwrite the newest sample.
         if (!s.down) {
             s_tRing[(s_tHead + TOUCH_RING - 1) % TOUCH_RING] = s;
             asm volatile("" ::: "memory");
@@ -156,14 +125,9 @@ static void touchPush(const TouchSample &s) {
     s_tHead = next;
 }
 
-// Direct XPT2046 read, polled without the pen IRQ. The library stops sampling for
-// the rest of a press once a single reading falls under its interrupt threshold
-// (isrWake) and ignores anything under z=400; a moving finger on this panel dips
-// under both, so a swipe reached LVGL as 2-6 points. Same command sequence and
-// best-two-of-three averaging as the library (rotation 1: raw x/y as measured).
-static const int TOUCH_Z_PRESS = 300;  // pressure that starts a touch
-static const int TOUCH_Z_HOLD = 120;   // pressure that keeps one going
-static const int TOUCH_Z_POS = 200;    // below this the position is too noisy to use
+static const int TOUCH_Z_PRESS = 300;
+static const int TOUCH_Z_HOLD = 120;
+static const int TOUCH_Z_POS = 200;
 
 static int16_t touchBest2(int16_t a, int16_t b, int16_t c) {
     int16_t ab = abs(a - b), ac = abs(a - c), bc = abs(b - c);
@@ -172,19 +136,20 @@ static int16_t touchBest2(int16_t a, int16_t b, int16_t c) {
     return (b + c) >> 1;
 }
 
+// Direct XPT2046 SPI read shared by runtime sampling and calibration (no external library/ISR).
 static void touchReadRaw(int &x, int &y, int &z) {
     int16_t d[6];
     touchSpi.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
     digitalWrite(TOUCH_CS, LOW);
-    touchSpi.transfer(0xB1);  // Z1
-    int16_t z1 = touchSpi.transfer16(0xC1) >> 3;  // Z2
-    int16_t z2 = touchSpi.transfer16(0x91) >> 3;  // X
-    touchSpi.transfer16(0x91);  // the first X after Z is noisy: measure again
+    touchSpi.transfer(0xB1);
+    int16_t z1 = touchSpi.transfer16(0xC1) >> 3;
+    int16_t z2 = touchSpi.transfer16(0x91) >> 3;
+    touchSpi.transfer16(0x91);
     d[0] = touchSpi.transfer16(0xD1) >> 3;
     d[1] = touchSpi.transfer16(0x91) >> 3;
     d[2] = touchSpi.transfer16(0xD1) >> 3;
     d[3] = touchSpi.transfer16(0x91) >> 3;
-    d[4] = touchSpi.transfer16(0xD0) >> 3;  // last Y, then power down (pen IRQ on)
+    d[4] = touchSpi.transfer16(0xD0) >> 3;
     d[5] = touchSpi.transfer16(0) >> 3;
     digitalWrite(TOUCH_CS, HIGH);
     touchSpi.endTransaction();
@@ -206,7 +171,7 @@ static void touchTask(void *) {
         bool touched = !cal && z >= (cur.down ? TOUCH_Z_HOLD : TOUCH_Z_PRESS);
         if (touched) {
             misses = 0;
-            if (++hits < 2 && !cur.down) continue;  // skip the settling sample
+            if (++hits < 2 && !cur.down) continue;
             if (z >= TOUCH_Z_POS || !cur.down) touchMapPoint(rx, ry, cur.x, cur.y);
             cur.down = true;
             touchPush(cur);
@@ -237,15 +202,14 @@ static void touchRead(lv_indev_drv_t *, lv_indev_data_t *data) {
 static uint8_t pctToDuty(int pct) {
     pct = constrain(pct, 0, 100);
     if (pct == 0) return 0;
-    float f = pct / 100.0f;
-    return (uint8_t)max(1, (int)lroundf(255.0f * powf(f, 1.6f)));
+    return (uint8_t)max(1, (int)lroundf(255.0f * powf(pct / 100.0f, 1.6f)));
 }
 
 static void backlightTask() {
     static uint32_t lastLdr = 0, lastStep = 0;
     static int ldrAvg = -1;
     static bool dark = false;
-    static int curDuty = 0;
+    static int curDuty = -1;
 
     uint32_t now = millis();
     if (now - lastLdr >= LDR_POLL_MS) {
@@ -263,7 +227,7 @@ static void backlightTask() {
         g_state.isDark = dark;
     }
 
-    if (now - lastStep < BL_STEP_MS) return;
+    if (curDuty >= 0 && now - lastStep < BL_STEP_MS) return;
     lastStep = now;
     int pct, nightPct;
     bool autoDim;
@@ -274,7 +238,10 @@ static void backlightTask() {
     stateUnlock();
     if (!touchCalActive() && (uiIsNightActive() || (autoDim && dark))) pct = min(pct, nightPct);
     int target = pctToDuty(pct);
-    if (curDuty != target) {
+    if (curDuty < 0) {
+        curDuty = target;
+        ledcWrite(BL_LEDC_CH, curDuty);
+    } else if (curDuty != target) {
         int step = max(1, abs(target - curDuty) / 8);
         curDuty += (target > curDuty) ? min(step, target - curDuty) : -min(step, curDuty - target);
         ledcWrite(BL_LEDC_CH, curDuty);
@@ -309,14 +276,11 @@ static void serialPoll() {
     }
 }
 
-// Re-applied after every station start: a mode change resets TX power.
 static void wifiApplyRadio() {
     WiFi.setSleep(false);
     WiFi.setTxPower(WIFI_POWER_17dBm);
 }
 
-// Full station restart, as WLED and Tasmota do instead of WiFi.reconnect(), which
-// can be ignored while the driver is still in the middle of its own attempt.
 static void wifiRebegin() {
     WiFi.disconnect(true);
     delay(5);
@@ -327,9 +291,6 @@ static void wifiRebegin() {
     WiFi.begin();
 }
 
-// Logs why the link went down (reason codes tell an AP kick from a lost signal) and
-// counts real drops: the driver retries while down report more disconnects, which
-// are ignored until the link has been up again.
 static volatile bool s_wifiLinked = false;
 static void onWifiEvent(arduino_event_id_t e, arduino_event_info_t info) {
     if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
@@ -344,8 +305,13 @@ static void onWifiEvent(arduino_event_id_t e, arduino_event_info_t info) {
     Serial.printf("[wifi] link lost: reason %u (%s)\n", r, WiFi.disconnectReasonName((wifi_err_reason_t)r));
 }
 
+static void startMdns() {
+    MDNS.end();
+    if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
+}
+
 static void onWifiConnected() {
-    freeWifiManager();
+    webStopApDns();
     if (WiFi.getMode() != WIFI_STA) {
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
@@ -360,8 +326,8 @@ static void onWifiConnected() {
     stateUnlock();
     networkApplyTime(tz);
     strlcpy(s_appliedTz, tz, sizeof(s_appliedTz));
-    if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
-    webBegin();
+    startMdns();
+    webBegin(false);
     uiShowMainScreen();
     s_netUp = true;
     s_portalActive = false;
@@ -376,10 +342,20 @@ static void onWifiConnected() {
     stateUnlock();
 }
 
-static void onPortalStarted(WiFiManager *) {
+static void startApPortal() {
     s_portalActive = true;
+    s_portalStartMs = millis() ? millis() : 1;
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP(AP_NAME);
+    webBegin(true);
     uiShowSetupScreen(AP_NAME, AP_IP);
     lv_timer_handler();
+    Serial.printf("[wifi] setup AP '%s' at %s\n", AP_NAME, WiFi.softAPIP().toString().c_str());
+}
+
+static bool hasSavedWifi() {
+    wifi_config_t conf = {};
+    return esp_wifi_get_config(WIFI_IF_STA, &conf) == ESP_OK && conf.sta.ssid[0] != 0;
 }
 
 static void setupWifi() {
@@ -389,33 +365,37 @@ static void setupWifi() {
     WiFi.setAutoReconnect(true);
     wifiApplyRadio();
 
-    s_wm = new WiFiManager();
-    if (!s_wm) {
-        wifiRebegin();
+    s_hasSavedWifi = hasSavedWifi();
+    if (!s_hasSavedWifi) {
+        startApPortal();
         return;
     }
-    s_wm->setDebugOutput(false);
-    s_wm->setConfigPortalBlocking(false);
-    s_wm->setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
-    s_wm->setConfigPortalTimeout(s_wm->getWiFiIsSaved() ? WIFI_PORTAL_TIMEOUT_S : 0);
-    s_wm->setTitle("CYD Desktop Hub");
-    s_wm->setDarkMode(true);
-    s_wm->setScanDispPerc(true);
-    s_wm->setShowInfoUpdate(false);
-    static const char *menu[] = {"wifi", "wifinoscan", "info"};
-    s_wm->setMenu(menu, 3);
-    s_wm->setAPCallback(onPortalStarted);
 
-    if (s_wm->autoConnect(AP_NAME)) {
+    WiFi.begin();
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < (uint32_t)WIFI_CONNECT_TIMEOUT_S * 1000UL) {
+        lv_timer_handler();
+        backlightTask();
+        if (touchCalActive()) {
+            xSemaphoreTake(s_tsMutex, portMAX_DELAY);
+            touchCalTick();
+            xSemaphoreGive(s_tsMutex);
+        }
+        delay(10);
+    }
+    if (WiFi.status() == WL_CONNECTED) {
         onWifiConnected();
-    } else if (!s_portalActive && !s_wm->getConfigPortalActive()) {
-        freeWifiManager();
-        wifiRebegin();
+    } else {
+        startApPortal();
     }
 }
 
 static bool applySettingsUpdate() {
     if (!g_state.dirtySettings) return false;
+    static char s_lastCity[32] = "";
+    static MacroSlot s_lastMacros[MACRO_COUNT];
+    static bool s_initDone = false;
+
     UserSettings s;
     WeatherData w;
     stateLock();
@@ -445,13 +425,18 @@ static bool applySettingsUpdate() {
         g_state.dirtyMacroState = true;
         g_state.dirtyTickers = true;
         g_state.dirtyPair = true;
+        g_state.dirtyValorant = true;
         stateUnlock();
     }
-    uiSetWeather(w, s.city);
-    uiSetDeckConfig(s.macros);
-    stateLock();
-    g_state.dirtyValorant = true;
-    stateUnlock();
+    if (rebuilt || !s_initDone || strcmp(s_lastCity, s.city) != 0) {
+        strlcpy(s_lastCity, s.city, sizeof(s_lastCity));
+        uiSetWeather(w, s.city);
+    }
+    if (rebuilt || !s_initDone || memcmp(s_lastMacros, s.macros, sizeof(s_lastMacros)) != 0) {
+        memcpy(s_lastMacros, s.macros, sizeof(s_lastMacros));
+        uiSetDeckConfig(s.macros);
+    }
+    s_initDone = true;
     return rebuilt;
 }
 
@@ -468,14 +453,13 @@ static void applyRemoteUpdates() {
     }
     if (g_state.dirtyValorant) {
         ValorantData v;
-        bool busy, cfg;
+        bool busy;
         stateLock();
         g_state.dirtyValorant = false;
         v = g_state.val;
         busy = g_state.valorantBusy;
-        cfg = settingsValConfigured(g_state.settings);
         stateUnlock();
-        uiSetValorant(v, busy, cfg, s_ip);
+        uiSetValorant(v, busy, v.configured, s_ip);
     }
     if (g_state.dirtyTickers) {
         TickerData td;
@@ -492,14 +476,13 @@ static void applyUpdates() {
     static bool lastPcOnline = false, lastWifi = false, lastPcSerial = false;
     static int lastScreen = -1;
 
-    // Tiles are built lazily; a freshly built one needs its data re-sent.
     if (uint8_t need = uiTakeRefreshMask()) {
         stateLock();
         if (need & (1U << SCR_WEATHER)) g_state.dirtyWeather = true;
         if (need & (1U << SCR_VALORANT)) g_state.dirtyValorant = true;
         if (need & (1U << SCR_LIVE)) g_state.dirtyLive = true;
         if (need & (1U << SCR_MEDIA)) g_state.dirtyMedia = true;
-        g_state.dirtyPc = true;  // PC, media and deck overlays follow the PC link
+        g_state.dirtyPc = true;
         stateUnlock();
     }
 
@@ -508,17 +491,17 @@ static void applyUpdates() {
     applyRemoteUpdates();
 
     PcData pc;
-    bool pcDirty;
+    bool pcDirty, wsUp;
     stateLock();
     pc = g_state.pc;
     pcDirty = g_state.dirtyPc;
+    wsUp = g_state.wsConnected;
     g_state.dirtyPc = false;
     stateUnlock();
-    bool pcOnline = pc.lastRxMs && (millis() - pc.lastRxMs < PC_TIMEOUT_MS);
-    bool pcSerial = pc.viaSerial;
+    bool pcOnline = wsUp || (pc.lastRxMs && (millis() - pc.lastRxMs < PC_TIMEOUT_MS));
+    bool pcSerial = pc.viaSerial && !wsUp;
     if (pcDirty || pcOnline != lastPcOnline) uiSetPc(pc, pcOnline, s_ip);
 
-    // PC gone for a while: go home to weather once; the user can still swipe away.
     static uint32_t offlineSince = 0;
     static bool wentHome = false;
     if (pcOnline) {
@@ -603,8 +586,9 @@ static void applyUpdates() {
             if (!lastValAutoMs || now - lastValAutoMs >= 60000UL) {
                 lastValAutoMs = now ? now : 1;
                 stateLock();
-                if (!g_state.valorantBusy) g_state.forceValorant = true;
+                pushPendingCmd("refresh:val");
                 stateUnlock();
+                webNotifyCmd();
             }
         }
         lastScreen = screen;
@@ -667,11 +651,11 @@ void setup() {
     tft.initDMA();
     tft.startWrite();
 
+    pinMode(TOUCH_CS, OUTPUT);
+    digitalWrite(TOUCH_CS, HIGH);
     touchSpi.begin(TOUCH_CLK, TOUCH_MISO, TOUCH_MOSI, TOUCH_CS);
-    ts.begin(touchSpi);
-    touchCalInit(&ts);
+    touchCalInit(touchReadRaw);
     pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
-    ts.setRotation(1);
 
     lv_init();
     lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(BUF_PIXELS * sizeof(lv_color_t), MALLOC_CAP_DMA);
@@ -692,13 +676,9 @@ void setup() {
     lv_indev_drv_init(&s_indevDrv);
     s_indevDrv.type = LV_INDEV_TYPE_POINTER;
     s_indevDrv.read_cb = touchRead;
-    // A finger on a resistive panel drifts 10-25 px during a tap; LVGL's default
-    // 10 px turned taps on the tab bar into scrolls.
     s_indevDrv.scroll_limit = 20;
     lv_indev_drv_register(&s_indevDrv);
     s_tsMutex = xSemaphoreCreateMutex();
-    // Above loopTask (priority 1) on the same core, so sampling keeps going while a
-    // frame is being drawn.
     xTaskCreatePinnedToCore(touchTask, "touch", 2048, nullptr, 2, nullptr, ARDUINO_RUNNING_CORE);
 
     uiInit(g_state.settings, isPortraitRot(s_rotation));
@@ -707,7 +687,7 @@ void setup() {
     Serial.printf("[boot] lvgl mem %u%% used (free %u, max %u)\n",
                   (unsigned)lvMon.used_pct, (unsigned)lvMon.free_size, (unsigned)lvMon.free_biggest_size);
     uiSetWeather(g_state.weather, g_state.settings.city);
-    uiSetValorant(g_state.val, false, settingsValConfigured(g_state.settings), "...");
+    uiSetValorant(g_state.val, false, false, "...");
     uiSetPc(g_state.pc, false, "...");
     uiSetMedia(g_state.media, false);
     for (int i = 0; i < TICKER_COUNT; ++i)
@@ -728,19 +708,21 @@ void setup() {
     uiSetMascotState(false, 0, -1, false, "");
     if (touchCalNeeded()) startTouchCalibration(true);
     lv_timer_handler();
+    backlightTask();  // illuminate display immediately instead of 20 s black screen during Wi-Fi connect
 
     networkStart();
     setupWifi();
+    esp_ota_mark_app_valid_cancel_rollback();
     Serial.printf("[boot] free heap %u, max block %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
 
 void loop() {
     static uint32_t lastTick = 0;
-
     static bool wasCal = false;
     static bool bootPressed = false;
     static bool bootCalFired = false;
     static uint32_t bootDownSince = 0;
+
     if (digitalRead(PIN_BOOT_BTN) == LOW) {
         if (!bootPressed) {
             bootPressed = true;
@@ -759,7 +741,7 @@ void loop() {
         startTouchCalibration(false);
     }
     if (touchCalActive()) {
-        xSemaphoreTake(s_tsMutex, portMAX_DELAY);  // calibration reads the panel directly
+        xSemaphoreTake(s_tsMutex, portMAX_DELAY);
         touchCalTick();
         xSemaphoreGive(s_tsMutex);
     }
@@ -779,11 +761,15 @@ void loop() {
     lv_timer_handler();
 
     if (s_portalActive) {
-        if (s_wm) s_wm->process();
+        char ssid[33], pass[65];
+        if (webTakeWifiSaved(ssid, sizeof(ssid), pass, sizeof(pass))) {
+            s_hasSavedWifi = true;
+            WiFi.begin(ssid, pass);
+        }
         if (WiFi.status() == WL_CONNECTED) {
             onWifiConnected();
-        } else if (!s_wm || !s_wm->getConfigPortalActive()) {
-            freeWifiManager();
+        } else if (s_hasSavedWifi && millis() - s_portalStartMs >= (uint32_t)WIFI_PORTAL_TIMEOUT_S * 1000UL) {
+            webStopApDns();
             s_portalActive = false;
             WiFi.softAPdisconnect(true);
             wifiRebegin();
@@ -794,15 +780,13 @@ void loop() {
     } else {
         static uint32_t lostSince = 0;
         static uint32_t lastBegin = 0;
-        // Per-board stagger (Tasmota) so several boards do not retry in step.
         static const uint32_t stagger = (uint32_t)(ESP.getEfuseMac() & 0xF) * 1000UL;
         uint32_t now = millis();
         if (WiFi.status() == WL_CONNECTED) {
             if (lostSince) {
                 Serial.printf("[wifi] back after %lus, rssi %d\n", (unsigned long)((now - lostSince) / 1000), WiFi.RSSI());
                 wifiApplyRadio();
-                MDNS.end();
-                if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", HTTP_PORT);
+                startMdns();
             }
             lostSince = 0;
             lastBegin = 0;

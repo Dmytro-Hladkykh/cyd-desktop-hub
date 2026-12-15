@@ -25,7 +25,7 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_NO_GAMES,         "#%06lx no games yet#",                                    "#%06lx ще немає ігор#") \
     X(S_SESSION_WL_FMT,   "#%06lx %dW# #%06lx -# #%06lx %dL#",                       "#%06lx %dВ# #%06lx -# #%06lx %dП#") \
     X(S_VAL_NOT_SET,      "Valorant not set up",                                     "Valorant не налаштовано") \
-    X(S_VAL_NOT_SET_HINT, "Set up your Riot ID in the web panel",                    "Налаштуйте Riot ID у веб-панелі") \
+    X(S_VAL_NOT_SET_HINT, "Set up your Riot ID in the PC app",                       "Налаштуйте Riot ID у застосунку на ПК") \
     X(S_OPEN_URL_FMT,     "Open http://%s",                                          "Відкрийте http://%s") \
     X(S_ALLIES,           "ALLIES",                                                  "СОЮЗНИКИ") \
     X(S_ENEMIES,          "ENEMIES",                                                 "ВОРОГИ") \

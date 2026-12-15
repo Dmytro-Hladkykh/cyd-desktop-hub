@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION       "1.0.23"
+#define FW_VERSION       "2.0.0"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
@@ -57,10 +57,6 @@
 #define TOUCH_MAX_X     3700
 #define TOUCH_MIN_Y     240
 #define TOUCH_MAX_Y     3800
-#define TOUCH_SWAP_XY   0
-#define TOUCH_INVERT_X  0
-#define TOUCH_INVERT_Y  0
-#define TOUCH_DEBUG     0
 
 #define PIN_LED_R       4
 #define PIN_LED_G       16
@@ -75,9 +71,7 @@
 
 #define WEATHER_INTERVAL_MS    (20UL * 60UL * 1000UL)
 #define WEATHER_RETRY_MS       (60UL * 1000UL)
-#define VALORANT_INTERVAL_MS   (3UL * 60UL * 1000UL)
-#define VALORANT_RETRY_MS      (90UL * 1000UL)
-#define VAL_REFRESH_COOLDOWN_MS 15000UL
+#define VAL_REFRESH_COOLDOWN_MS 10000UL
 #define TICKER_INTERVAL_MS     (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS        (60UL * 1000UL)
 #define PC_TIMEOUT_MS          10000UL
@@ -146,8 +140,7 @@ enum ScreenId : uint8_t {
 #define SCREEN_MASK_DEFAULT ((uint8_t)(SCREEN_MASK_ALL & ~(1U << SCR_LIVE)))
 
 struct MacroSlot {
-    char label[14];
-    char action[48];   // "hotkey:...", "media:...", "sys:mic_mute", "url:https://..."
+    char action[48];   // "hotkey:...", "media:...", "sys:mic_mute", "discord:...", "url:https://..."
     uint8_t icon;      // 0..MACRO_ICON_COUNT-1
     uint8_t color;     // 0..MACRO_COLOR_COUNT-1
     uint8_t toggle;    // 0=momentary, 1=toggle with ON/OFF & slash indicator
@@ -179,10 +172,6 @@ struct UserSettings {
     float lat;
     float lon;
     char  tz[48];
-    char  region[8];
-    char  riotName[32];
-    char  riotTag[12];
-    char  apiKey[80];
     uint8_t brightness;
     bool  autoDim;
     bool  autoSwitch;
@@ -220,6 +209,7 @@ struct WeatherData {
 };
 
 struct ValorantData {
+    bool    configured;
     bool    valid;
     char    rank[24];
     int     tier;
@@ -319,7 +309,9 @@ struct AppState {
     volatile bool dirtyMacroIcons;
     volatile bool dirtyMacroState;
     volatile bool dirtySettings;
-    volatile bool agentConfigDirty;
+    volatile bool wsConnected;
+    volatile uint32_t weatherPcMs;
+    volatile uint32_t tickersPcMs;
     bool     mediaArtValid;
     uint8_t  mediaArt[MEDIA_ART_BYTES];
     uint8_t  macroIconMask;
@@ -327,14 +319,12 @@ struct AppState {
     uint8_t  macroActiveMask;
     uint32_t macroHoldUntil[MACRO_COUNT];
     volatile bool forceWeather;
-    volatile bool forceValorant;
     volatile bool forceTickers;
     volatile bool valorantBusy;
     volatile bool otaBusy;
     volatile uint8_t otaPct;
     volatile uint16_t wifiDrops;      // link losses since boot (not counting our own)
     volatile uint8_t wifiLastReason;  // wifi_err_reason_t of the last one
-    volatile uint32_t valGen;
     volatile int  ldrRaw;
     volatile bool isDark;
     volatile bool dirtyPair;
@@ -351,10 +341,6 @@ struct AppState {
 extern AppState g_state;
 void stateLock();
 void stateUnlock();
-
-inline bool settingsValConfigured(const UserSettings &s) {
-    return s.riotName[0] != '\0' && s.riotTag[0] != '\0' && s.apiKey[0] != '\0';
-}
 
 // Callers must hold stateLock().
 inline void pushPendingCmd(const char *cmd) {
