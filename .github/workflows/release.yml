@@ -60,7 +60,7 @@ jobs:
         run: |
           $h = (Get-FileHash rel/CYD-Desktop-Hub.exe -Algorithm SHA256).Hash.ToLower()
           Set-Content rel/SHA256SUMS.txt "$h  CYD-Desktop-Hub.exe" -Encoding ASCII
-          (Get-Content installer/install.ps1 -Raw).Replace("https://github.com/__GITHUB_REPO__/releases/latest/download", "http://127.0.0.1:8765") | Set-Content rel/install.ps1 -Encoding ASCII
+          (Get-Content installer/install.ps1 -Raw).Replace("https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest/download", "http://127.0.0.1:8765") | Set-Content rel/install.ps1 -Encoding ASCII
       - name: Parse check (Windows PowerShell 5.1)
         run: |
           $errs = $null
@@ -166,7 +166,7 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          sed "s#__GITHUB_REPO__#${GITHUB_REPO}#g" installer/install.ps1 > out/install.ps1
+          sed "s#Dmytro-Hladkykh/cyd-desktop-hub#${GITHUB_REPO}#g" installer/install.ps1 > out/install.ps1
           python3 -c '
           import json, os
           tag = os.environ["TAG_NAME"]

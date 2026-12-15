@@ -1,5 +1,5 @@
 param(
-    [string]$Source = "https://github.com/__GITHUB_REPO__/releases/latest/download",
+    [string]$Source = "https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest/download",
     [switch]$Uninstall,
     [switch]$NoLaunch
 )
@@ -121,7 +121,11 @@ Remove-Item -LiteralPath '$qDir' -Recurse -Force
     }
 
     Say "CYD Desktop Hub installed to {0}" "Q1lEIERlc2t0b3AgSHViINCy0YHRgtCw0L3QvtCy0LvQtdC90L4g0LIgezB9" "Green" $InstallDir
-    Say "Start menu shortcut created, starts with Windows." "0K/RgNC70LjQuiDRgyDQvNC10L3RjiDCq9Cf0YPRgdC6wrsg0YHRgtCy0L7RgNC10L3Qviwg0LfQsNC/0YPRgdC60LDRlNGC0YzRgdGPINGA0LDQt9C+0Lwg0LcgV2luZG93cy4=" "Green"
+    if ($freshInstall) {
+        Say "Start menu shortcut created, starts with Windows." "0K/RgNC70LjQuiDRgyDQvNC10L3RjiDCq9Cf0YPRgdC6wrsg0YHRgtCy0L7RgNC10L3Qviwg0LfQsNC/0YPRgdC60LDRlNGC0YzRgdGPINGA0LDQt9C+0Lwg0LcgV2luZG93cy4=" "Green"
+    } else {
+        Say "Start menu shortcut updated (autostart setting preserved)." "0K/RgNC70LjQuiDRgyDQvNC10L3RjiDCq9Cf0YPRgdC6wrsg0L7QvdC+0LLQu9C10L3QviAo0LDQstGC0L7Qt9Cw0L/Rg9GB0Log0LfQsdC10YDQtdC20LXQvdC+KS4=" "Green"
+    }
     if (-not $NoLaunch) {
         Start-Process -FilePath $ExePath
         Say "The app is starting - look for its icon in the tray." "0JfQsNGB0YLQvtGB0YPQvdC+0Log0LfQsNC/0YPRgdC60LDRlNGC0YzRgdGPIOKAlCDRiNGD0LrQsNC50YLQtSDQudC+0LPQviDQt9C90LDRh9C+0Log0YMg0YLRgNC10Zcu" "Cyan"

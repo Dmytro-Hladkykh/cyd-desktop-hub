@@ -17,8 +17,9 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 - **Themes & Custom Color Palette:** pick from 4 preset themes (*Catppuccin*, *VALORANT*, *Pure Black*, *Nord*) or create your own **Custom** palette with 5 live color pickers in the web panel.
 - **4-Way Rotation (`0° / 90° / 180° / 270°`):** vertical modes (`90°` / `270°`) automatically adapt every screen, chart, Night Clock, and modal to a crisp `240×320` portrait layout with automatic touch remapping.
 - **Night Clock & Auto-Dim:** uses the onboard light sensor to dim the screen in the evening or switch to a pure-black, large-digit **Night Clock** in a dark room with configurable night brightness (`1%–50%`, tap to wake for 30 s).
-- **Web Panel, Web OTA & Browser Flasher:** guided 4-step browser wizard (`http://cyd-desktop-hub.local/`) with instant **English / Ukrainian** switching, **wireless OTA firmware updates** right from the browser, and a 1-click **ESP Web Tools** USB flasher (`docs/flash/`).
-- **Lightweight Native Windows Companion App (Rust):** single ~5 MB `.exe` dark control center + system tray app with LAN auto-discovery, 4-digit PIN pairing, media controls, optional collapsible Discord RPC & VALORANT Live integrations (both off by default), and driverless telemetry (no admin rights required).
+- **v2 Architecture (Native `esp_http_server` + WebSocket + Hybrid TLS):** persistent WebSocket link between the PC companion and ESP32 gives **<10 ms** button response, binary RGB565 album art & custom icon uploads, and offloads Weather/Tickers/VALORANT HTTPS fetches onto the PC with full TLS (while ESP32 still fetches Weather & Tickers autonomously when your PC is off).
+- **Mini Web Panel & Wireless OTA:** lightweight built-in SoftAP Wi-Fi setup (`CYD-Desktop-Setup`), device diagnostics (RSSI, Wi-Fi drops, Crash Log), touch calibration, and raw-binary **Web OTA** with ESP-IDF rollback protection (`http://cyd-desktop-hub.local/`).
+- **Native Windows Companion App (Rust):** single ~5 MB `.exe` dark control center + system tray app (0% GPU when hidden) with all board settings (location, themes/palette, 4-way rotation, screen order, Macro Pad + custom icon uploader, tickers, Riot ID / HenrikDev key kept strictly on PC), plus collapsible optional Discord RPC & VALORANT Live integrations (both off by default).
 
 ![Portrait Mode](docs/portrait.png)
 ![Charts](docs/charts.png)
@@ -26,21 +27,19 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 ## Quick Start
 
 1. **Flash the firmware.**
-   Use the browser-based **Web Flasher** (`docs/flash/index.html` via ESP Web Tools in Chrome/Edge), flash `cyd-desktop-hub-cyd2usb-full.bin` / `cyd-desktop-hub-cyd-full.bin` at address `0x0`, or build locally with PlatformIO:
+   Download `cyd-desktop-hub-cyd2usb-full.bin` (2-USB board) or `cyd-desktop-hub-cyd-full.bin` (1-USB board) from [Releases](https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest) and flash at address `0x0` via [esptool-js](https://espressif.github.io/esptool-js/), or build locally with PlatformIO:
    ```bash
    pio run -e cyd2usb -t upload
    ```
-   Future updates can be installed wirelessly via **Web OTA** (`*-update.bin`) in Step 4 of the web panel.
+   Future updates can be installed wirelessly via **Web OTA** (`*-update.bin`) from the board's mini web panel.
 2. **Connect to Wi-Fi.**
-   On first boot, join the `CYD-Desktop-Setup` Wi-Fi network from your phone or PC and choose your home Wi-Fi.
-3. **Configure in your browser.**
-   Tap the Wi-Fi icon on the display to see its IP (or open `http://cyd-desktop-hub.local/`) and walk through the 4-step setup wizard.
-4. **Install the Windows Companion App.**
+   On first boot, join the `CYD-Desktop-Setup` Wi-Fi network from your phone or PC, open `http://192.168.4.1`, and choose your home 2.4 GHz Wi-Fi.
+3. **Install & Pair the Windows Companion App.**
    Run in PowerShell (**Win + X → Terminal**):
    ```powershell
    irm https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest/download/install.ps1 | iex
    ```
-   Then click **Show code on display** in the app and enter the 4-digit PIN. To uninstall anytime, use **Settings → Apps** or run:
+   Click **Show code on display** in the app and enter the 4-digit PIN. Configure location, themes, rotation, screens, Macro Pad buttons/icons, tickers, and VALORANT directly in the app. To uninstall anytime, use **Settings → Apps** or run:
    ```powershell
    & ([scriptblock]::Create((irm https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest/download/install.ps1))) -Uninstall
    ```
