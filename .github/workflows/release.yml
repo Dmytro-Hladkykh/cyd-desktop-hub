@@ -17,9 +17,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
-      - name: Run unit tests
+      - name: Run unit tests & console sensor smoke
         working-directory: app
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo run --locked -- --sensor-smoke
       - name: Build release exe
         working-directory: app
         shell: bash
@@ -33,8 +35,11 @@ jobs:
             export APP_VERSION="dev"
           fi
           cargo build --release --locked
-      - name: Sensor smoke test (no driver, no admin)
-        run: ./app/target/release/cyd-desktop-hub.exe --sensor-smoke
+      - name: Release exe sensor smoke test (GUI subsystem, wait for exit code)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "./app/target/release/cyd-desktop-hub.exe" -ArgumentList "--sensor-smoke" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "sensor-smoke failed with exit code $($p.ExitCode)" }
       - name: Stage release exe
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
@@ -116,8 +121,6 @@ jobs:
     strategy:
       matrix:
         env: [cyd2usb, cyd]
-    env:
-      PLATFORMIO_BUILD_FLAGS: -DGITHUB_REPO=\"${{ github.repository }}\" -DFW_VERSION=\"${{ github.ref_name }}\"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -130,7 +133,17 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio==6.1.16
       - name: Build
-        run: pio run -e ${{ matrix.env }}
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            FW_VER="${GITHUB_REF_NAME#v}"
+          else
+            FW_VER="2.0.0-dev"
+          fi
+          PLATFORMIO_BUILD_FLAGS="-DGITHUB_REPO=\"${GITHUB_REPO}\" -DFW_VERSION=\"${FW_VER}\"" pio run -e ${{ matrix.env }}
       - name: Merge into a single flashable image
         run: |
           B=.pio/build/${{ matrix.env }}

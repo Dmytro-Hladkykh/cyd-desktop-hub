@@ -6,7 +6,7 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 
 ## Features
 
-- **Customizable Screens & Order** — show, hide, or reorder any screen directly from the web panel:
+- **Customizable Screens & Order** — show, hide, or reorder any screen directly from the Windows app:
   - **Weather & Clock:** local time, date, current conditions, feels-like, humidity/wind, and a 3-day forecast via Open-Meteo.
   - **PC Telemetry:** live CPU, GPU, RAM usage, temperatures, and network speed over Wi-Fi. **Tap CPU or GPU** to open a live 2-minute temperature chart.
   - **VALORANT Stats:** built-in minimalist rank icons (Iron 1 → Radiant), RR progress, last-match delta, K/D, HS%, winrate, last 5 games, and **daily session stats** (auto-resets at `00:00`). **Tap stats/session** to open the **Act RR History chart**.
@@ -14,7 +14,7 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
   - **Macro Pad (Stream Deck):** 6 customizable touch buttons with a searchable set of 49 preset icons (system, media, and app logos) or **custom uploaded `32×32` PNG/JPG icons**, **Toggle mode where an active button fills with its color and swaps to its "on" icon** (mic → mic-off, play → pause), real Windows CoreAudio sync for **Mic Mute** (`sys:mic_mute`) & **Audio Mute**, plus custom hotkeys (`Win+Shift+S`, `Ctrl+Shift+M`, `Alt+F10`, `Win+L`) and URLs over Wi-Fi.
   - **Market Tickers:** 4 customizable slots supporting **18 crypto coins** (with 24h delta and **tap-to-open 7-day price charts**) or **any world currency pair (`AAA/BBB`)** like `USD/UAH`, `EUR/UAH`, `GBP/UAH`, `CHF/EUR`, `USD/JPY` (works standalone over Wi-Fi).
   - **Bongo Cat Mascot:** animated desktop companion reacting to CPU/GPU load, playing music, and touch taps (tap to pet!).
-- **Themes & Custom Color Palette:** pick from 4 preset themes (*Catppuccin*, *VALORANT*, *Pure Black*, *Nord*) or create your own **Custom** palette with 5 live color pickers in the web panel.
+- **Themes & Custom Color Palette:** pick from 4 preset themes (*Catppuccin*, *VALORANT*, *Pure Black*, *Nord*) or create your own **Custom** palette with 5 colors in the Windows app.
 - **4-Way Rotation (`0° / 90° / 180° / 270°`):** vertical modes (`90°` / `270°`) automatically adapt every screen, chart, Night Clock, and modal to a crisp `240×320` portrait layout with automatic touch remapping.
 - **Night Clock & Auto-Dim:** uses the onboard light sensor to dim the screen in the evening or switch to a pure-black, large-digit **Night Clock** in a dark room with configurable night brightness (`1%–50%`, tap to wake for 30 s).
 - **v2 Architecture (Native `esp_http_server` + WebSocket + Hybrid TLS):** persistent WebSocket link between the PC companion and ESP32 gives **<10 ms** button response, binary RGB565 album art & custom icon uploads, and offloads Weather/Tickers/VALORANT HTTPS fetches onto the PC with full TLS (while ESP32 still fetches Weather & Tickers autonomously when your PC is off).
@@ -54,7 +54,7 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 - **Discord mute/deafen sync (optional):** expand **Integrations (Optional)** in the PC app if you use the Dock *Mute Discord* / *Deafen Discord* presets. One-time setup: create an app at [discord.com/developers/applications](https://discord.com/developers/applications), under OAuth2 copy the Client ID and Client Secret and add the redirect `http://localhost`, paste both into the app and press **Connect**, then allow access in Discord. The secret stays on the PC; without this, Discord RPC stays idle and the buttons fall back to `Ctrl+Shift+M` / `Ctrl+Shift+D`.
 - **Touch calibration:** runs automatically on first boot and survives updates. To recalibrate anytime, hold **BOOT** for 3 seconds or click **Calibrate touch** in the web panel.
 - **Inverted colors:** flash the other board revision binary (`cyd` vs `cyd2usb`).
-- **Building releases:** pushing a version tag (`git tag v1.0.0 && git push --tags`) triggers `.github/workflows/release.yml` to build `CYD-Desktop-Hub.exe`, test `install.ps1`, compile both ESP32 firmwares, generate `SHA256SUMS.txt`, and publish the GitHub Release.
+- **Building releases:** pushing a version tag (`git tag v2.0.0 && git push --tags`) triggers `.github/workflows/release.yml` to build `CYD-Desktop-Hub.exe`, test `install.ps1`, compile both ESP32 firmwares, generate `SHA256SUMS.txt`, and publish the GitHub Release.
 
 ## Project Structure
 
