@@ -117,6 +117,9 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
             setup_fonts_and_style(&cc.egui_ctx);
             let hwnd = extract_hwnd(cc);
             enable_windows_dark_titlebar(hwnd);
+            if !start_visible {
+                set_window_cloaked(hwnd, true);
+            }
             Ok(Box::new(ControlCenterApp::new(cc, agent, start_visible, hwnd)))
         }),
     )
@@ -180,11 +183,29 @@ fn wake_win32_window(_hwnd: isize, _show_win: bool) {
         let h = HWND(_hwnd as *mut _);
         unsafe {
             if _show_win {
+                set_window_cloaked(_hwnd, false);
                 let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(h);
             }
             // Win32 RedrawWindow skips WM_PAINT on SW_HIDE windows; posting WM_PAINT wakes winit even while hidden.
             let _ = PostMessageW(h, WM_PAINT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn set_window_cloaked(_hwnd: isize, _cloaked: bool) {
+    #[cfg(windows)]
+    if _hwnd != 0 {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        let val: i32 = if _cloaked { 1 } else { 0 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(_hwnd as *mut _),
+                DWMWA_CLOAK,
+                &val as *const _ as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
         }
     }
 }
