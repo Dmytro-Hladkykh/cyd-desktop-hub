@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::utils::{parse_iso_ts, USER_AGENT};
 
 const OPEN_METEO_HOST: &str = "https://api.open-meteo.com";
+const GEOCODE_HOST: &str = "https://geocoding-api.open-meteo.com";
 const COINGECKO_HOST: &str = "https://api.coingecko.com";
 const BINANCE_HOST: &str = "https://api.binance.com";
 const FX_HOST: &str = "https://open.er-api.com";
@@ -63,6 +64,30 @@ impl FeedClient {
             Err(ureq::Error::Status(code, _)) => Err((code as i32, format!("HTTP {code}"))),
             Err(e) => Err((-1, e.to_string())),
         }
+    }
+
+    /// City name (any language) -> normalized name, coordinates and a POSIX TZ for the board's NTP clock.
+    pub fn geocode(&self, city: &str, lang: &str) -> Result<Option<GeoHit>, String> {
+        let url = format!("{GEOCODE_HOST}/v1/search?name={}&count=1&language={lang}&format=json", url_encode(city.trim()));
+        let doc = self.get_json(&url, None).map_err(|(_, e)| e)?;
+        let hit = doc.get("results").and_then(|r| r.get(0));
+        let Some(hit) = hit else { return Ok(None) };
+        let s = |k: &str| hit.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let (lat, lon) = match (hit.get("latitude").and_then(|v| v.as_f64()), hit.get("longitude").and_then(|v| v.as_f64())) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return Ok(None),
+        };
+        let iana = s("timezone");
+        let tz = match iana_to_posix(&iana) {
+            Some(p) => p.to_string(),
+            None => {
+                // No DST rule known: use the zone's current UTC offset from the forecast API.
+                let u = format!("{OPEN_METEO_HOST}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&timezone=auto&forecast_days=1");
+                let off = self.get_json(&u, None).ok().and_then(|d| d.get("utc_offset_seconds").and_then(|v| v.as_i64())).unwrap_or(0);
+                posix_fixed(off)
+            }
+        };
+        Ok(Some(GeoHit { name: s("name"), country: s("country"), lat, lon, tz, iana }))
     }
 
     pub fn fetch_weather(&self, lat: f64, lon: f64) -> Value {
@@ -370,6 +395,51 @@ fn crypto_gecko_id(sym: &str) -> Option<&'static str> {
     CRYPTO_MAP.iter().find(|(k, _)| *k == sym).map(|(_, v)| *v)
 }
 
+#[derive(Debug, Clone)]
+pub struct GeoHit {
+    pub name: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub tz: String,
+    pub iana: String,
+}
+
+// ponytail: hand-kept DST table for common zones; anything else gets a fixed offset (no DST switch).
+// Upgrade path: embed a full IANA->POSIX table if users outside these zones report clock drift by 1h.
+fn iana_to_posix(iana: &str) -> Option<&'static str> {
+    const EET: &[&str] = &["Kyiv", "Kiev", "Uzhgorod", "Zaporozhye", "Riga", "Tallinn", "Vilnius", "Helsinki", "Sofia", "Bucharest", "Athens", "Mariehamn"];
+    const CET: &[&str] = &[
+        "Warsaw", "Berlin", "Paris", "Rome", "Madrid", "Vienna", "Prague", "Budapest", "Amsterdam", "Brussels", "Stockholm", "Oslo",
+        "Copenhagen", "Zurich", "Bratislava", "Ljubljana", "Zagreb", "Belgrade", "Luxembourg", "Monaco", "Malta", "Andorra",
+        "Sarajevo", "Skopje", "Podgorica", "Tirane", "Vaduz", "Gibraltar", "San_Marino", "Vatican", "Busingen",
+    ];
+    const UK: &[&str] = &["London", "Dublin", "Guernsey", "Jersey", "Isle_of_Man"];
+    let (region, city) = iana.split_once('/').unwrap_or(("", iana));
+    Some(match (region, city) {
+        ("Europe", c) if EET.contains(&c) => "EET-2EEST,M3.5.0/3,M10.5.0/4",
+        ("Asia", "Nicosia") | ("Asia", "Famagusta") => "EET-2EEST,M3.5.0/3,M10.5.0/4",
+        ("Europe", c) if CET.contains(&c) => "CET-1CEST,M3.5.0,M10.5.0/3",
+        ("Europe", c) if UK.contains(&c) => "GMT0BST,M3.5.0/1,M10.5.0",
+        ("Europe", "Lisbon") | ("Atlantic", "Canary") | ("Atlantic", "Madeira") | ("Atlantic", "Faroe") => "WET0WEST,M3.5.0/1,M10.5.0",
+        ("America", "New_York" | "Detroit" | "Toronto" | "Montreal") => "EST5EDT,M3.2.0,M11.1.0",
+        ("America", "Chicago" | "Winnipeg") => "CST6CDT,M3.2.0,M11.1.0",
+        ("America", "Denver" | "Edmonton" | "Boise") => "MST7MDT,M3.2.0,M11.1.0",
+        ("America", "Los_Angeles" | "Vancouver") => "PST8PDT,M3.2.0,M11.1.0",
+        ("Australia", "Sydney" | "Melbourne" | "Canberra" | "Hobart") => "AEST-10AEDT,M10.1.0,M4.1.0/3",
+        _ => return None,
+    })
+}
+
+/// POSIX TZ with a fixed offset; POSIX inverts the sign (UTC+5:30 -> "<+0530>-5:30").
+fn posix_fixed(off_sec: i64) -> String {
+    let a = off_sec.abs();
+    let (h, m) = (a / 3600, (a % 3600) / 60);
+    let name = format!("<{}{h:02}{m:02}>", if off_sec < 0 { '-' } else { '+' });
+    let sign = if off_sec > 0 { "-" } else { "" };
+    if m == 0 { format!("{name}{sign}{h}") } else { format!("{name}{sign}{h}:{m:02}") }
+}
+
 fn url_encode(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len() * 3);
@@ -490,6 +560,17 @@ fn local_day_start_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_tz_mapping() {
+        assert_eq!(iana_to_posix("Europe/Kyiv"), Some("EET-2EEST,M3.5.0/3,M10.5.0/4"));
+        assert_eq!(iana_to_posix("Europe/Warsaw"), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
+        assert_eq!(iana_to_posix("Asia/Tokyo"), None);
+        assert_eq!(posix_fixed(9 * 3600), "<+0900>-9");
+        assert_eq!(posix_fixed(19800), "<+0530>-5:30");
+        assert_eq!(posix_fixed(-3 * 3600), "<-0300>3");
+        assert_eq!(posix_fixed(0), "<+0000>0");
+    }
 
     #[test]
     fn test_parse_weather_and_fiat() {

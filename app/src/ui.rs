@@ -10,28 +10,32 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Vec2, ViewportCommand};
+use eframe::egui::{self, Color32, CornerRadius, FontDefinitions, FontFamily, Frame, Margin, RichText, Stroke, Vec2, ViewportCommand};
 #[cfg(windows)]
-use eframe::egui::{FontData, FontDefinitions, FontFamily};
+use eframe::egui::FontData;
 
 use crate::agent::{Agent, AgentSnapshot, BoardSettings};
+use crate::feeds::{FeedClient, GeoHit};
 use crate::autostart;
 use crate::board::{discover_boards, BoardClient, BoardError, DiscoveredBoard};
 use crate::config::{log_path, APP_NAME, APP_VERSION};
-use crate::i18n::{current_lang, tr, tr_fmt, Lang};
+use crate::i18n::{current_lang, loc, tr, tr_fmt, Lang};
 use crate::icon::render_rgba;
 use crate::media::encode_album_art;
 use crate::single_instance;
 use crate::tray::{TrayAction, TrayController};
 use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, pc_hostname, PIN_LENGTH};
 
-const BG: Color32 = Color32::from_rgb(0x0b, 0x0d, 0x12);
-const CARD: Color32 = Color32::from_rgb(0x12, 0x15, 0x1e);
-const ELEV: Color32 = Color32::from_rgb(0x19, 0x1d, 0x29);
-const BORDER: Color32 = Color32::from_rgb(0x23, 0x28, 0x3a);
-const TEXT: Color32 = Color32::from_rgb(0xee, 0xf1, 0xf8);
-const SUB: Color32 = Color32::from_rgb(0x9a, 0xa3, 0xb8);
-const MUTED: Color32 = Color32::from_rgb(0x67, 0x70, 0x89);
+// Neutral surfaces, one accent. Every text color is >= 4.5:1 on every surface it is used on.
+const SIDE: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x10);
+const BG: Color32 = Color32::from_rgb(0x11, 0x12, 0x16);
+const CARD: Color32 = Color32::from_rgb(0x19, 0x1a, 0x20);
+const ELEV: Color32 = Color32::from_rgb(0x23, 0x25, 0x2d);
+const BORDER: Color32 = Color32::from_rgb(0x2c, 0x2e, 0x38);
+const SELECT: Color32 = Color32::from_rgb(0x25, 0x2b, 0x42);
+const TEXT: Color32 = Color32::from_rgb(0xec, 0xed, 0xf2);
+const SUB: Color32 = Color32::from_rgb(0xa3, 0xa7, 0xb5);
+const MUTED: Color32 = Color32::from_rgb(0x8f, 0x93, 0xa3);
 const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x9c, 0xff);
 const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x99);
 const AMBER: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
@@ -39,48 +43,116 @@ const RED: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
 const CPU_COL: Color32 = Color32::from_rgb(0x89, 0xdc, 0xeb);
 const GPU_COL: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
 const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
+/// Space between groups.
+const GAP: f32 = 16.0;
 
-const CITY_PRESETS: &[(&str, f64, f64, &str)] = &[
-    ("Kyiv", 50.4501, 30.5234, "EET-2EEST,M3.5.0/3,M10.5.0/4"),
-    ("Lviv", 49.8397, 24.0297, "EET-2EEST,M3.5.0/3,M10.5.0/4"),
-    ("Warsaw", 52.2297, 21.0122, "CET-1CEST,M3.5.0/2,M10.5.0/3"),
-    ("Berlin", 52.5200, 13.4050, "CET-1CEST,M3.5.0/2,M10.5.0/3"),
-    ("London", 51.5074, -0.1278, "GMT0BST,M3.5.0/1,M10.5.0/2"),
-    ("New York", 40.7128, -74.0060, "EST5EDT,M3.2.0,M11.1.0"),
-    ("Tokyo", 35.6762, 139.6503, "JST-9"),
+// UI tables are (EN, UK) pairs, resolved with loc().
+const SCREEN_NAMES: &[(&str, &str)] = &[
+    ("Weather", "Погода"),
+    ("PC Monitor", "Монітор ПК"),
+    ("Valorant", "Valorant"),
+    ("Live Match", "Матч наживо"),
+    ("Media", "Медіа"),
+    ("Macro Deck", "Макроси"),
+    ("Tickers", "Курси"),
+    ("Bongo Cat", "Bongo Cat"),
 ];
 
-const SCREEN_NAMES: &[&str] = &[
-    "Weather", "PC Monitor", "Valorant", "Live Match", "Media", "Macro Deck", "Tickers", "Bongo Cat",
+const THEME_NAMES: &[(&str, &str)] = &[
+    ("Catppuccin", "Catppuccin"),
+    ("VALORANT", "VALORANT"),
+    ("Pure Black", "Чорна"),
+    ("Nord", "Nord"),
+    ("Custom", "Своя"),
 ];
-
-const THEME_NAMES: &[&str] = &["Catppuccin", "VALORANT", "Pure Black", "Nord", "Custom"];
-const COLOR_LABELS: &[&str] = &["Bg", "Card", "Text", "Accent 1", "Accent 2"];
-const MACRO_COLOR_NAMES: &[&str] = &["Blue", "Mauve", "Red", "Green", "Peach", "Teal"];
-const MACRO_ICON_NAMES: &[&str] = &[
-    "Microphone", "Screenshot", "Clip / Movie", "Lock", "Play / Pause", "Bell", "Volume", "Settings",
-    "Refresh", "Keyboard", "Discord", "Spotify", "OBS", "YouTube", "Steam", "Browser",
-    "Headphones", "Camera", "Video", "Next Track", "Prev Track", "Stop", "Desktop", "Broadcast",
-    "Power", "Moon", "Bulb", "Sun", "Terminal", "Folder", "Calculator", "Clipboard",
-    "Copy", "Search", "Home", "Mail", "Message", "Code", "Gamepad", "Eye",
-    "Wi-Fi", "Bolt", "Star", "Heart", "Twitch", "Chrome", "Telegram", "GitHub", "VS Code",
+/// Previews of src/theme.h THEMES: crust, base, text, blue, red.
+const THEME_COLORS: [[u32; 5]; 4] = [
+    [0x11111b, 0x1e1e2e, 0xcdd6f4, 0x89b4fa, 0xf38ba8],
+    [0x0b1219, 0x162330, 0xece8e1, 0x53b9ff, 0xff4655],
+    [0x000000, 0x101218, 0xf4f6fc, 0x6ea8ff, 0xff5c77],
+    [0x1e222a, 0x2e3440, 0xeceff4, 0x81a1c1, 0xd08b92],
+];
+const COLOR_LABELS: &[(&str, &str)] = &[
+    ("Background", "Фон"),
+    ("Card", "Картка"),
+    ("Text", "Текст"),
+    ("Accent 1", "Акцент 1"),
+    ("Accent 2", "Акцент 2"),
+];
+const MACRO_COLOR_NAMES: &[(&str, &str)] = &[
+    ("Blue", "Синій"),
+    ("Mauve", "Бузковий"),
+    ("Red", "Червоний"),
+    ("Green", "Зелений"),
+    ("Peach", "Персиковий"),
+    ("Teal", "Бірюзовий"),
+];
+// Order = MacroSlot.icon (scripts/macro_icons.json).
+const MACRO_ICON_NAMES: &[(&str, &str)] = &[
+    ("Microphone", "Мікрофон"),
+    ("Screenshot", "Знімок екрана"),
+    ("Clip / Movie", "Кліп / Фільм"),
+    ("Lock", "Замок"),
+    ("Play / Pause", "Грати / Пауза"),
+    ("Bell", "Дзвінок"),
+    ("Volume", "Гучність"),
+    ("Settings", "Налаштування"),
+    ("Refresh", "Оновити"),
+    ("Keyboard", "Клавіатура"),
+    ("Discord", "Discord"),
+    ("Spotify", "Spotify"),
+    ("OBS", "OBS"),
+    ("YouTube", "YouTube"),
+    ("Steam", "Steam"),
+    ("Browser", "Браузер"),
+    ("Headphones", "Навушники"),
+    ("Camera", "Камера"),
+    ("Video", "Відео"),
+    ("Next Track", "Наступний трек"),
+    ("Prev Track", "Попередній трек"),
+    ("Stop", "Стоп"),
+    ("Desktop", "Комп'ютер"),
+    ("Broadcast", "Трансляція"),
+    ("Power", "Живлення"),
+    ("Moon", "Місяць"),
+    ("Bulb", "Лампочка"),
+    ("Sun", "Сонце"),
+    ("Terminal", "Термінал"),
+    ("Folder", "Тека"),
+    ("Calculator", "Калькулятор"),
+    ("Clipboard", "Буфер обміну"),
+    ("Copy", "Копіювати"),
+    ("Search", "Пошук"),
+    ("Home", "Дім"),
+    ("Mail", "Пошта"),
+    ("Message", "Повідомлення"),
+    ("Code", "Код"),
+    ("Gamepad", "Геймпад"),
+    ("Eye", "Око"),
+    ("Wi-Fi", "Wi-Fi"),
+    ("Bolt", "Блискавка"),
+    ("Star", "Зірка"),
+    ("Heart", "Серце"),
+    ("Twitch", "Twitch"),
+    ("Chrome", "Chrome"),
+    ("Telegram", "Telegram"),
+    ("GitHub", "GitHub"),
+    ("VS Code", "VS Code"),
 ];
 const MAX_ICON_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const ACTION_PRESETS: &[(&str, &str)] = &[
-    ("Mic Mute", "sys:mic_mute"),
-    ("Audio Mute", "media:mute"),
-    ("Play / Pause", "media:play_pause"),
-    ("Next Track", "media:next"),
-    ("Prev Track", "media:prev"),
-    ("Discord Mute", "discord:mute"),
-    ("Discord Deafen", "discord:deafen"),
-    ("Screenshot", "hotkey:win+shift+s"),
-    ("Save Clip", "hotkey:alt+f10"),
-    ("Lock PC", "hotkey:win+l"),
+const ACTION_PRESETS: &[(&str, &str, &str)] = &[
+    ("Mic Mute", "Вимкнути мікрофон", "sys:mic_mute"),
+    ("Audio Mute", "Вимкнути звук", "media:mute"),
+    ("Play / Pause", "Грати / Пауза", "media:play_pause"),
+    ("Next Track", "Наступний трек", "media:next"),
+    ("Prev Track", "Попередній трек", "media:prev"),
+    ("Discord Mute", "Discord: мікрофон", "discord:mute"),
+    ("Discord Deafen", "Discord: звук", "discord:deafen"),
+    ("Screenshot", "Знімок екрана", "hotkey:win+shift+s"),
+    ("Save Clip", "Зберегти кліп", "hotkey:alt+f10"),
+    ("Lock PC", "Заблокувати ПК", "hotkey:win+l"),
 ];
-const TICKER_PRESETS: &[&str] = &[
-    "BTC", "ETH", "SOL", "TON", "BNB", "XRP", "DOGE", "LTC", "USD/UAH", "EUR/UAH", "EUR/USD", "USD/PLN",
-];
+const TICKER_PRESETS: &[&str] = &["BTC", "ETH", "USD/UAH"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -90,10 +162,12 @@ enum ViewMode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Status,
+    Overview,
     Display,
-    Deck,
+    Macros,
+    Tickers,
     Valorant,
+    Discord,
 }
 
 enum PairOpMsg {
@@ -105,8 +179,8 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
     let icon_rgba = render_rgba(64, None);
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        .with_inner_size([520.0, 620.0])
-        .with_min_inner_size([460.0, 500.0])
+        .with_inner_size([900.0, 680.0])
+        .with_min_inner_size([720.0, 520.0])
         .with_visible(start_visible)
         .with_icon(egui::IconData { rgba: icon_rgba, width: 64, height: 64 });
 
@@ -126,38 +200,62 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
 }
 
 fn setup_fonts_and_style(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
     #[cfg(windows)]
-    {
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-            let mut fonts = FontDefinitions::default();
-            fonts.font_data.insert("segoeui".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "segoeui".to_owned());
-            if let Ok(mono) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
-                fonts.font_data.insert("consola".to_owned(), Arc::new(FontData::from_owned(mono)));
-                fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "consola".to_owned());
-            }
-            ctx.set_fonts(fonts);
+    for (name, path, family) in [
+        ("segoeui", r"C:\Windows\Fonts\segoeui.ttf", FontFamily::Proportional),
+        ("consola", r"C:\Windows\Fonts\consola.ttf", FontFamily::Monospace),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts.families.entry(family).or_default().insert(0, name.to_owned());
         }
     }
+    // Headings use a real semibold face; without it they fall back to the body font.
+    #[allow(unused_mut)]
+    let mut bold = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    #[cfg(windows)]
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
+        fonts.font_data.insert("seguisb".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        bold.insert(0, "seguisb".to_owned());
+    }
+    fonts.families.insert(FontFamily::Name("semibold".into()), bold);
+    ctx.set_fonts(fonts);
 
     let mut vis = egui::Visuals::dark();
     vis.panel_fill = BG;
-    vis.window_fill = BG;
+    vis.window_fill = CARD;
+    vis.window_stroke = Stroke::new(1.0, BORDER);
     vis.faint_bg_color = ELEV;
     vis.extreme_bg_color = ELEV;
-    vis.widgets.noninteractive.bg_fill = CARD;
-    vis.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    vis.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    vis.widgets.inactive.bg_fill = ELEV;
-    vis.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    vis.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    vis.widgets.hovered.bg_fill = Color32::from_rgb(0x23, 0x28, 0x3a);
-    vis.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    vis.widgets.active.bg_fill = ACCENT;
-    vis.widgets.active.fg_stroke = Stroke::new(1.0, BG);
+    let w = &mut vis.widgets;
+    for (v, fill, line) in [
+        (&mut w.noninteractive, CARD, BORDER),
+        (&mut w.inactive, ELEV, BORDER),
+        (&mut w.hovered, rgb(0x2d303a), MUTED),
+        // egui draws keyboard focus with the `active` visuals, so they must stay readable on cards.
+        (&mut w.active, SELECT, ACCENT),
+        (&mut w.open, ELEV, ACCENT),
+    ] {
+        v.bg_fill = fill;
+        v.weak_bg_fill = fill;
+        v.bg_stroke = Stroke::new(1.0, line);
+        v.fg_stroke = Stroke::new(1.0, TEXT);
+        v.corner_radius = CornerRadius::same(8);
+        v.expansion = 0.0;
+    }
     vis.selection.bg_fill = ACCENT.linear_multiply(0.35);
     vis.selection.stroke = Stroke::new(1.0, ACCENT);
     ctx.set_visuals(vis);
+    ctx.all_styles_mut(|st| {
+        use egui::{FontId, TextStyle};
+        st.spacing.interact_size.y = 32.0;
+        st.spacing.button_padding = Vec2::new(12.0, 6.0);
+        st.spacing.item_spacing = Vec2::new(10.0, 6.0);
+        st.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        st.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
+        st.text_styles.insert(TextStyle::Monospace, FontId::monospace(13.0));
+    });
 }
 
 fn extract_hwnd(_cc: &eframe::CreationContext<'_>) -> isize {
@@ -240,7 +338,7 @@ struct ControlCenterApp {
     mode: ViewMode,
     tab: Tab,
     autostart_on: bool,
-    integrations_open: bool,
+    sel_macro: usize,
     quitting: bool,
 
     // Draft board settings synced over WebSocket
@@ -248,9 +346,18 @@ struct ControlCenterApp {
     draft_rev: u64,
     last_rejects: u64,
     draft_dirty: bool,
-    lat_str: String,
-    lon_str: String,
-    icon_paths: [String; 6],
+    pick_icon: Option<usize>,
+    quit_asked: bool,
+    macro_icons: Vec<(egui::TextureHandle, u32)>,
+    /// Tab bar glyphs of the board, indexed by screen id.
+    screen_icons: Vec<egui::TextureHandle>,
+    /// Own images uploaded in this session (the board cannot send them back).
+    own_icons: [Option<egui::TextureHandle>; 6],
+    city_dirty: bool,
+    geo_rx: Option<Receiver<Result<Option<GeoHit>, String>>>,
+    geo_info: String,
+    geo_err: bool,
+    save_after_geo: bool,
     save_toast: Option<(String, bool, Instant)>,
 
     // PC-only VALORANT & Discord credentials
@@ -318,8 +425,7 @@ impl ControlCenterApp {
         let agent_thread = Some(agent.start());
         let mode = if cfg.paired() { ViewMode::Dashboard } else { ViewMode::Pairing };
         let draft = BoardSettings::default();
-        let lat_str = format!("{:.4}", draft.lat);
-        let lon_str = format!("{:.4}", draft.lon);
+        let (macro_icons, screen_icons) = load_icons(&cc.egui_ctx);
 
         let mut app = Self {
             agent,
@@ -330,17 +436,24 @@ impl ControlCenterApp {
             visible: start_visible,
             hide_on_first_frame: !start_visible,
             mode,
-            tab: Tab::Status,
+            tab: Tab::Overview,
             autostart_on,
-            integrations_open: false,
+            sel_macro: 0,
             quitting: false,
             draft,
             draft_rev: 0,
             last_rejects: 0,
             draft_dirty: false,
-            lat_str,
-            lon_str,
-            icon_paths: Default::default(),
+            pick_icon: None,
+            quit_asked: false,
+            macro_icons,
+            screen_icons,
+            own_icons: Default::default(),
+            city_dirty: false,
+            geo_rx: None,
+            geo_info: String::new(),
+            geo_err: false,
+            save_after_geo: false,
             save_toast: None,
             riot_region: cfg.riot_region,
             riot_name: cfg.riot_name,
@@ -496,7 +609,7 @@ impl ControlCenterApp {
                         self.pair_pin.clear();
                         self.pair_msg.clear();
                         self.mode = ViewMode::Dashboard;
-                        self.tab = Tab::Status;
+                        self.tab = Tab::Overview;
                     }
                     PairOpMsg::Paired(Err(e)) => {
                         self.pair_msg = e;
@@ -533,6 +646,14 @@ impl ControlCenterApp {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
+                TrayAction::Quit if self.draft_dirty && !self.quit_asked => {
+                    self.quit_asked = true;
+                    self.visible = true;
+                    self.mode = ViewMode::Dashboard;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
                 TrayAction::Quit => {
                     self.quitting = true;
                     self.agent.stop();
@@ -547,8 +668,7 @@ impl ControlCenterApp {
             if snap.settings_rev != self.draft_rev && !self.draft_dirty {
                 self.draft = bs.clone();
                 self.draft_rev = snap.settings_rev;
-                self.lat_str = format!("{:.4}", self.draft.lat);
-                self.lon_str = format!("{:.4}", self.draft.lon);
+                self.city_dirty = false;
             }
         }
     }
@@ -561,364 +681,388 @@ impl ControlCenterApp {
         }
     }
 
+    fn start_geocode(&mut self, ctx: &egui::Context, then_save: bool) {
+        let city = self.draft.city.trim().to_string();
+        if self.geo_rx.is_some() {
+            return;
+        }
+        if city.is_empty() {
+            self.geo_info = tr("geo_empty").into();
+            self.geo_err = true;
+            return;
+        }
+        self.geo_err = false;
+        self.save_after_geo = then_save;
+        self.geo_info = tr("geo_searching").into();
+        let lang = if current_lang() == Lang::Uk { "uk" } else { "en" };
+        let (tx, rx) = mpsc::channel();
+        self.geo_rx = Some(rx);
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(FeedClient::new().geocode(&city, lang));
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn poll_geocode(&mut self) {
+        let Some(res) = self.geo_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.geo_rx = None;
+        match res {
+            Ok(Some(g)) => {
+                self.draft.city = g.name.clone();
+                self.draft.lat = g.lat;
+                self.draft.lon = g.lon;
+                self.draft.tz = g.tz;
+                self.draft_dirty = true;
+                self.city_dirty = false;
+                self.geo_info = format!("{}, {} · {}", g.name, g.country, g.iana);
+                if std::mem::take(&mut self.save_after_geo) {
+                    self.commit_board_settings();
+                }
+            }
+            res => {
+                if let Err(e) = &res {
+                    log::warn!("geocode failed: {e}");
+                }
+                self.geo_info = tr(if res.is_ok() { "geo_none" } else { "geo_fail" }).into();
+                self.geo_err = true;
+                // The error sits next to the field, so bring a save from another tab back to it.
+                if std::mem::take(&mut self.save_after_geo) {
+                    self.tab = Tab::Display;
+                }
+            }
+        }
+    }
+
+    /// Single save path for every board tab: an edited city is geocoded first so name and coordinates never diverge.
+    fn save_board(&mut self, ctx: &egui::Context) {
+        if self.city_dirty {
+            self.start_geocode(ctx, true);
+            if self.geo_err {
+                self.tab = Tab::Display;
+            }
+        } else {
+            self.commit_board_settings();
+        }
+    }
+
+    fn discard_draft(&mut self, snap: &AgentSnapshot) {
+        if let Some(ref bs) = snap.settings {
+            self.draft = bs.clone();
+            self.draft_rev = snap.settings_rev;
+        }
+        self.draft_dirty = false;
+        self.city_dirty = false;
+        self.quit_asked = false;
+        self.geo_info.clear();
+        // Undo any live brightness preview still shown on the board.
+        self.agent.push_settings(self.draft.clone(), true);
+    }
+
+    fn render_save_bar(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        let busy = self.geo_rx.is_some();
+        ui.horizontal(|ui| {
+            draw_dot(ui, AMBER);
+            ui.label(RichText::new(tr(if self.quit_asked { "save_quit" } else { "save_dirty" })).size(13.5).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if primary_btn(ui, tr("save_btn")).clicked() {
+                        self.save_board(ui.ctx());
+                    }
+                    if confirm_btn(ui, "discard", tr("save_discard")) {
+                        self.discard_draft(snap);
+                    }
+                });
+                if busy {
+                    ui.spinner();
+                }
+            });
+        });
+    }
+
+    fn upload_icon(&mut self, ctx: &egui::Context, i: usize, path: &std::path::Path) {
+        let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_ICON_FILE_BYTES);
+        if too_big {
+            return self.toast_err(tr("ico_big"));
+        }
+        let Ok(raw) = std::fs::read(path) else { return self.toast_err(tr("ico_read")) };
+        let rgb565 = encode_album_art(&raw, 32);
+        if rgb565.len() != 32 * 32 * 2 {
+            return self.toast_err(tr("ico_decode"));
+        }
+        self.draft.macros[i].has_icon = true;
+        let px: Vec<u8> = rgb565
+            .chunks_exact(2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .flat_map(|v| [(v >> 11 << 3) as u8, (v >> 5 << 2) as u8, (v << 3) as u8])
+            .collect();
+        let img = egui::ColorImage::from_rgb([32, 32], &px);
+        self.own_icons[i] = Some(ctx.load_texture(format!("own_ico_{i}"), img, egui::TextureOptions::LINEAR));
+        self.agent.push_macro_icon(i as u8, Some(&rgb565));
+        self.toast(tr_fmt("ico_ok", &[("{n}", &(i + 1).to_string())]));
+    }
+
     fn commit_board_settings(&mut self) {
-        if let Ok(lat) = self.lat_str.trim().parse::<f64>() {
-            if (-90.0..=90.0).contains(&lat) {
-                self.draft.lat = lat;
-            }
-        }
-        if let Ok(lon) = self.lon_str.trim().parse::<f64>() {
-            if (-180.0..=180.0).contains(&lon) {
-                self.draft.lon = lon;
-            }
-        }
+        // Board UI language always follows the app's language switch.
+        self.draft.lang = if current_lang() == Lang::Uk { "uk" } else { "en" }.into();
         if self.agent.push_settings(self.draft.clone(), false) {
             self.draft_dirty = false;
-            self.toast("Saved & pushed to display");
+            self.quit_asked = false;
+            self.toast(tr("save_ok"));
         } else {
-            self.toast_err("Display offline — connect to save settings");
+            self.toast_err(tr("save_offline"));
         }
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn lang_switch(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        let cur = if current_lang() == Lang::Uk { 0 } else { 1 };
+        let Some(i) = segmented(ui, "lang", &["UA", "EN"], Some(cur)) else { return };
+        let code = ["uk", "en"][i];
+        self.agent.set_lang_choice(code);
+        self.draft.lang = code.into();
+        // Push only the language on top of the board's saved settings, so unsaved drafts stay drafts.
+        if let Some(mut bs) = snap.settings.clone() {
+            bs.lang = code.into();
+            self.agent.push_settings(bs, false);
+        }
+    }
+
+    fn render_brand(&self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
         ui.horizontal(|ui| {
-            ui.image((self.logo_tex.id(), Vec2::splat(30.0)));
+            ui.image((self.logo_tex.id(), Vec2::splat(32.0)));
             ui.vertical(|ui| {
-                ui.label(RichText::new(APP_NAME).size(15.0).strong().color(TEXT));
-                let fw_info = if snap.fw.is_empty() {
-                    format!("v{APP_VERSION}")
-                } else {
-                    format!("v{APP_VERSION} · Board v{}", snap.fw.trim_start_matches('v'))
-                };
-                ui.label(RichText::new(fw_info).size(11.0).color(MUTED));
-            });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let lang = current_lang();
-                if seg_btn(ui, "UA", lang == Lang::Uk).clicked() && lang != Lang::Uk {
-                    self.agent.set_lang_choice("uk");
-                }
-                if seg_btn(ui, "EN", lang == Lang::En).clicked() && lang != Lang::En {
-                    self.agent.set_lang_choice("en");
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(APP_NAME).font(semi(13.5)).color(TEXT));
+                let resp = ui.label(RichText::new(format!("v{APP_VERSION}")).size(12.0).color(MUTED));
+                if !snap.fw.is_empty() {
+                    resp.on_hover_text(tr_fmt("fw_ver", &[("{v}", snap.fw.trim_start_matches('v'))]));
                 }
             });
         });
+    }
 
-        if self.mode == ViewMode::Dashboard {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if tab_btn(ui, "Status", self.tab == Tab::Status).clicked() { self.tab = Tab::Status; }
-                if tab_btn(ui, "Display", self.tab == Tab::Display).clicked() { self.tab = Tab::Display; }
-                if tab_btn(ui, "Deck & Tickers", self.tab == Tab::Deck).clicked() { self.tab = Tab::Deck; }
-                if tab_btn(ui, "Valorant", self.tab == Tab::Valorant).clicked() { self.tab = Tab::Valorant; }
-            });
+    fn render_sidebar(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        self.render_brand(ui, snap);
+        ui.add_space(18.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let items = [
+            (Tab::Overview, self.macro_icons.get(34).map(|t| t.0.id()), tr("tab_status")),
+            (Tab::Display, self.screen_icons.get(1).map(|t| t.id()), tr("tab_display")),
+            (Tab::Macros, self.screen_icons.get(5).map(|t| t.id()), tr("sec_macros")),
+            (Tab::Tickers, self.screen_icons.get(6).map(|t| t.id()), tr("sec_tickers")),
+            (Tab::Valorant, self.screen_icons.get(2).map(|t| t.id()), "Valorant"),
+            (Tab::Discord, self.macro_icons.get(10).map(|t| t.0.id()), "Discord"),
+        ];
+        for (tab, icon, label) in items {
+            if nav_item(ui, icon, label, self.tab == tab).clicked() {
+                self.tab = tab;
+            }
         }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            self.lang_switch(ui, snap);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                draw_dot(ui, status_color(&snap.status));
+                let full = format_status(&snap.status, &snap.ip);
+                let short = full.split(" · ").next().unwrap_or("").to_string();
+                ui.add(egui::Label::new(RichText::new(short).size(12.5).color(SUB)).truncate()).on_hover_text(full);
+            });
+        });
     }
 
-    fn render_status_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot, ctx: &egui::Context) {
-        let dot_col = match snap.status.as_str() {
-            "connected" => GREEN,
-            "searching" => AMBER,
-            "offline" => RED,
-            _ => MUTED,
-        };
+    fn render_overview(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot, ctx: &egui::Context) {
+        page_title(ui, tr("tab_status"), tr("sub_status"));
 
-        card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                draw_dot(ui, dot_col);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(format_status(&snap.status, &snap.ip)).size(13.5).strong().color(TEXT));
-                    let sub = if snap.status == "connected" { "WebSocket live (<10 ms)" } else { "Waiting for board" };
-                    ui.label(RichText::new(sub).size(11.0).color(SUB));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost_btn(ui, tr("btn_switch")).clicked() {
-                        self.pair_ip = snap.ip.clone();
-                        self.mode = ViewMode::Pairing;
-                        self.start_scan(ctx);
-                    }
-                    if !snap.ip.is_empty() && ghost_btn(ui, "Web / OTA").clicked() {
-                        open_board_panel(&snap.ip);
-                    }
-                });
+        card(ui, None, |ui| {
+            let sub = if snap.status == "connected" { tr("st_sub_ok") } else { tr("st_sub_wait") };
+            row(ui, &format_status(&snap.status, &snap.ip), Some((sub, SUB)), |ui| {
+                if btn(ui, tr("btn_switch")).clicked() {
+                    self.pair_ip = snap.ip.clone();
+                    self.mode = ViewMode::Pairing;
+                    self.start_scan(ctx);
+                }
+                if !snap.ip.is_empty() && btn(ui, tr("btn_web")).clicked() {
+                    open_board_panel(&snap.ip);
+                }
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ghost_btn(ui, "Refresh Feeds").clicked() {
+        });
+
+        let t = &snap.telemetry;
+        let temp = |v: f64, approx: bool| if v > 0.0 { format!("{}{v:.0} °C", if approx { "~" } else { "" }) } else { "—".into() };
+        section(ui, tr("sec_telemetry"));
+        ui.columns(4, |c| {
+            stat_tile(&mut c[0], "CPU", &format!("{:.0}%", t.cpu), &temp(t.cpu_t, t.cpu_t_approx == Some(true)), Some((t.cpu, CPU_COL)));
+            let gpu = if t.gpu >= 0.0 { format!("{:.0}%", t.gpu) } else { "—".into() };
+            stat_tile(&mut c[1], "GPU", &gpu, &temp(t.gpu_t, false), Some((t.gpu.max(0.0), GPU_COL)));
+            let gb = if t.ram_gb.is_empty() { "—".into() } else { format!("{} GB", t.ram_gb) };
+            stat_tile(&mut c[2], "RAM", &format!("{:.0}%", t.ram), &gb, Some((t.ram, RAM_COL)));
+            stat_tile(&mut c[3], tr("net"), &fmt_rate(t.net_down), &format!("⏶ {}", fmt_rate(t.net_up)), None);
+        });
+        ui.add_space(GAP);
+
+        card(ui, Some(tr("sec_actions")), |ui| {
+            row(ui, tr("act_feeds"), Some((tr("act_feeds_hint"), SUB)), |ui| {
+                if btn(ui, tr("btn_feeds")).clicked() {
                     self.agent.refresh_all_feeds();
-                    self.toast("Refreshing Weather, Tickers & Valorant...");
+                    self.toast(tr("feeds_ok"));
                 }
-                if ghost_btn(ui, "Calibrate Touch").clicked() {
+            });
+            row(ui, tr("act_cal"), Some((tr("act_cal_hint"), SUB)), |ui| {
+                if btn(ui, tr("btn_cal")).clicked() {
                     self.agent.trigger_touch_cal();
-                    self.toast("Touch calibration started on display");
+                    self.toast(tr("cal_ok"));
                 }
             });
         });
 
-        ui.add_space(8.0);
-
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new(tr("sec_telemetry")).size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            let t = &snap.telemetry;
-            let cpu_t = if t.cpu_t > 0.0 {
-                format!("{}{:.0}°C", if t.cpu_t_approx == Some(true) { "~" } else { "" }, t.cpu_t)
-            } else {
-                "--°C".into()
-            };
-            metric_row(ui, "CPU", t.cpu, &format!("{:.0}%  {cpu_t}", t.cpu), CPU_COL);
-            let gpu_pct = if t.gpu >= 0.0 { t.gpu } else { 0.0 };
-            let gpu_txt = if t.gpu >= 0.0 {
-                let gt = if t.gpu_t > 0.0 { format!("{:.0}°C", t.gpu_t) } else { "--°C".into() };
-                format!("{:.0}%  {gt}", t.gpu)
-            } else {
-                "N/A".into()
-            };
-            metric_row(ui, "GPU", gpu_pct, &gpu_txt, GPU_COL);
-            metric_row(ui, "RAM", t.ram, &format!("{:.0}%  {} GB", t.ram, t.ram_gb), RAM_COL);
-
-            ui.add_space(4.0);
-            let net_txt = format!("↓ {}   ↑ {}", fmt_rate(t.net_down), fmt_rate(t.net_up));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("NET").size(11.0).strong().color(SUB));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(net_txt).size(11.5).monospace().color(SUB));
-                });
-            });
-        });
-
-        ui.add_space(8.0);
-
-        card_frame().show(ui, |ui| {
+        card(ui, Some(tr("sec_app")), |ui| {
             if cfg!(windows) {
-                let mut auto = self.autostart_on;
-                if ui.checkbox(&mut auto, RichText::new(tr("m_autostart")).color(TEXT)).changed() {
-                    self.agent.set_autostart(auto);
-                    self.autostart_on = self.agent.cfg.snapshot().autostart;
-                }
-            }
-            ui.add_space(4.0);
-            let arrow = if self.integrations_open { "v" } else { ">" };
-            let has_active = snap.live_enabled || snap.discord.status == "ok";
-            ui.horizontal(|ui| {
-                let btn = egui::Button::new(RichText::new(format!("{arrow}  {}", tr("sec_integrations"))).size(12.5).strong().color(TEXT))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE);
-                if ui.add(btn).clicked() {
-                    self.integrations_open = !self.integrations_open;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(if has_active { tr("int_active") } else { tr("int_optional") })
-                            .size(11.0)
-                            .color(if has_active { GREEN } else { MUTED }),
-                    );
+                row(ui, tr("m_autostart"), None, |ui| {
+                    let mut auto = self.autostart_on;
+                    if toggle(ui, &mut auto).changed() {
+                        self.agent.set_autostart(auto);
+                        self.autostart_on = self.agent.cfg.snapshot().autostart;
+                    }
                 });
+            }
+            row(ui, tr("act_tray"), Some((tr("act_tray_hint"), SUB)), |ui| {
+                if btn(ui, tr("btn_hide")).clicked() {
+                    self.visible = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                }
             });
-
-            if self.integrations_open {
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("VALORANT LIVE").size(10.5).strong().color(MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format_game(&snap.game_kind, snap.game_score)).size(11.5).color(SUB));
-                    });
-                });
-                let mut live_on = snap.live_enabled;
-                if ui.checkbox(&mut live_on, RichText::new(tr("m_live")).color(TEXT)).changed() {
-                    self.agent.set_live_enabled(live_on);
-                }
-                if live_on && !snap.board_live_enabled {
-                    ui.label(RichText::new(tr("live_disabled_board")).size(11.0).color(AMBER));
-                }
-
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                let (dc_txt, dc_col) = match snap.discord.status.as_str() {
-                    "ok" => (
-                        tr_fmt("dc_ok", &[
-                            ("{mute}", if snap.discord.mute == Some(true) { tr("dc_on") } else { tr("dc_live") }),
-                            ("{deaf}", if snap.discord.deaf == Some(true) { tr("dc_on") } else { tr("dc_live") }),
-                        ]),
-                        GREEN,
-                    ),
-                    "need_auth" => (tr("dc_need_auth").to_string(), AMBER),
-                    "authorizing" => (tr("dc_authorizing").to_string(), AMBER),
-                    "no_discord" => (tr("dc_no_discord").to_string(), SUB),
-                    "error" => (tr_fmt("dc_error", &[("{err}", &snap.discord.error)]), RED),
-                    _ => (tr("dc_off").to_string(), MUTED),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("DISCORD RPC").size(10.5).strong().color(MUTED));
-                    ui.label(RichText::new(dc_txt).size(11.5).color(dc_col));
-                });
-                ui.add_space(4.0);
-                egui::Grid::new("dc_creds").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                    ui.label(RichText::new(tr("dc_id")).size(11.5).color(SUB));
-                    ui.add(egui::TextEdit::singleline(&mut self.dc_id).desired_width(240.0));
-                    ui.end_row();
-                    ui.label(RichText::new(tr("dc_secret")).size(11.5).color(SUB));
-                    ui.add(egui::TextEdit::singleline(&mut self.dc_secret).password(true).desired_width(240.0));
-                    ui.end_row();
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if accent_btn(ui, tr("dc_connect")).clicked() {
-                        let id = self.dc_id.trim().to_string();
-                        let sec = self.dc_secret.trim().to_string();
-                        if id.chars().all(|c| c.is_ascii_digit()) && id.len() >= 15 && !sec.is_empty() {
-                            self.agent.discord.request_auth(id, sec);
-                        } else {
-                            self.toast("Invalid Discord Client ID / Secret");
-                        }
+            row(ui, tr("btn_logs"), Some((tr("act_logs_hint"), SUB)), |ui| {
+                if btn(ui, tr("btn_open")).clicked() {
+                    if let Some(p) = log_path().parent() {
+                        open_folder(p);
                     }
-                    if self.agent.cfg.snapshot().discord_configured() && ghost_btn(ui, tr("dc_disconnect")).clicked() {
-                        self.agent.discord.disconnect();
-                        self.dc_id.clear();
-                        self.dc_secret.clear();
-                    }
-                });
-            }
+                }
+            });
         });
     }
 
-    fn render_display_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
-        if snap.settings.is_none() {
-            card_frame().show(ui, |ui| {
-                ui.label(RichText::new("Connect to display over Wi-Fi to load & edit board settings.").color(SUB));
+    /// Board pages need the board's settings; until they arrive show one clear next step.
+    fn need_display(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) -> bool {
+        if snap.settings.is_some() {
+            return false;
+        }
+        card(ui, None, |ui| {
+            row(ui, &format_status(&snap.status, &snap.ip), Some((tr("need_display"), SUB)), |ui| {
+                if primary_btn(ui, tr("btn_pair")).clicked() {
+                    self.pair_ip = snap.ip.clone();
+                    self.mode = ViewMode::Pairing;
+                    self.start_scan(ui.ctx());
+                }
             });
+        });
+        true
+    }
+
+    fn render_display(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        page_title(ui, tr("tab_display"), tr("sub_display"));
+        if self.need_display(ui, snap) {
             return;
         }
 
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("LOCATION & TIME").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for &(name, lat, lon, tz) in CITY_PRESETS {
-                    if seg_btn(ui, name, self.draft.city == name).clicked() {
-                        self.draft.city = name.into();
-                        self.draft.lat = lat;
-                        self.draft.lon = lon;
-                        self.draft.tz = tz.into();
-                        self.lat_str = format!("{lat:.4}");
-                        self.lon_str = format!("{lon:.4}");
-                        self.draft_dirty = true;
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("City").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.draft.city).desired_width(110.0)).changed() {
+        card(ui, Some(tr("sec_location")), |ui| {
+            let info = self.geo_info.clone();
+            let hint = if info.is_empty() { (tr("geo_about"), SUB) } else { (info.as_str(), if self.geo_err { RED } else { SUB }) };
+            row(ui, tr("geo_city"), Some(hint), |ui| {
+                let busy = self.geo_rx.is_some();
+                let find = if busy {
+                    ui.spinner();
+                    false
+                } else {
+                    btn(ui, tr("geo_find")).clicked()
+                };
+                let resp = ui.add_enabled(!busy, field(&mut self.draft.city, 170.0).hint_text(RichText::new(tr("geo_hint")).color(MUTED)));
+                if resp.changed() {
                     self.draft_dirty = true;
+                    self.city_dirty = true;
+                    self.geo_info.clear();
                 }
-                ui.label(RichText::new("Lat").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.lat_str).desired_width(66.0)).changed() {
-                    self.draft_dirty = true;
-                }
-                ui.label(RichText::new("Lon").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.lon_str).desired_width(66.0)).changed() {
-                    self.draft_dirty = true;
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("POSIX TZ").size(11.5).color(SUB));
-                if ui.add(egui::TextEdit::singleline(&mut self.draft.tz).desired_width(250.0)).changed() {
-                    self.draft_dirty = true;
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if find || (enter && !busy) {
+                    self.start_geocode(ui.ctx(), false);
                 }
             });
         });
 
-        ui.add_space(8.0);
-
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("BRIGHTNESS, ROTATION & THEME").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            let mut br = self.draft.brightness as i32;
-            if ui.add(egui::Slider::new(&mut br, 10..=100).text("Brightness %")).changed() {
-                self.draft.brightness = br as u8;
+        card(ui, Some(tr("sec_bright")), |ui| {
+            let mut preview = false;
+            row(ui, tr("br_day"), None, |ui| preview |= percent_slider(ui, &mut self.draft.brightness, 10..=100));
+            row(ui, tr("autodim"), Some((tr("autodim_hint"), SUB)), |ui| {
+                self.draft_dirty |= toggle(ui, &mut self.draft.autodim).changed();
+            });
+            row(ui, tr("night_clock"), Some((tr("night_hint"), SUB)), |ui| {
+                self.draft_dirty |= toggle(ui, &mut self.draft.night_clock).changed();
+            });
+            if self.draft.night_clock || self.draft.autodim {
+                row(ui, tr("br_night"), None, |ui| preview |= percent_slider(ui, &mut self.draft.night_brightness, 1..=50));
+            }
+            if preview {
                 self.draft_dirty = true;
                 self.send_preview_throttled();
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut self.draft.autodim, "Auto-dim (LDR)").changed() { self.draft_dirty = true; }
-                if ui.checkbox(&mut self.draft.night_clock, "Night Clock").changed() { self.draft_dirty = true; }
-                ui.label(RichText::new("Board Lang:").size(11.5).color(SUB));
-                if seg_btn(ui, "EN", self.draft.lang != "uk").clicked() { self.draft.lang = "en".into(); self.draft_dirty = true; }
-                if seg_btn(ui, "UA", self.draft.lang == "uk").clicked() { self.draft.lang = "uk".into(); self.draft_dirty = true; }
-            });
-            if self.draft.night_clock || self.draft.autodim {
-                let mut nbr = self.draft.night_brightness as i32;
-                if ui.add(egui::Slider::new(&mut nbr, 1..=50).text("Night %")).changed() {
-                    self.draft.night_brightness = nbr as u8;
-                    self.draft_dirty = true;
-                    self.send_preview_throttled();
-                }
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Rotation:").size(11.5).color(SUB));
-                for (r, lbl) in [(0u8, "0°"), (1, "90°"), (2, "180°"), (3, "270°")] {
-                    if seg_btn(ui, lbl, self.draft.rotation == r).clicked() {
-                        self.draft.rotation = r;
-                        self.draft_dirty = true;
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Theme:").size(11.5).color(SUB));
-                for (i, &name) in THEME_NAMES.iter().enumerate() {
-                    if seg_btn(ui, name, self.draft.theme == i as u8).clicked() {
-                        self.draft.theme = i as u8;
-                        self.draft_dirty = true;
-                    }
-                }
-            });
-            if self.draft.theme == 4 && self.draft.custom_colors.len() == 5 {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for i in 0..5 {
-                        ui.label(RichText::new(COLOR_LABELS[i]).size(11.0).color(SUB));
-                        if ui.add(egui::TextEdit::singleline(&mut self.draft.custom_colors[i]).desired_width(64.0)).changed() {
-                            self.draft_dirty = true;
-                        }
-                    }
-                });
-            }
         });
 
-        ui.add_space(8.0);
+        section(ui, tr("theme"));
+        ui.columns(THEME_NAMES.len(), |cols| {
+            for (i, ui) in cols.iter_mut().enumerate() {
+                let colors = match THEME_COLORS.get(i) {
+                    Some(c) => c.map(rgb),
+                    None => std::array::from_fn(|k| {
+                        self.draft.custom_colors.get(k).and_then(|h| Color32::from_hex(h).ok()).unwrap_or(Color32::BLACK)
+                    }),
+                };
+                if theme_tile(ui, loc(THEME_NAMES[i]), colors, self.draft.theme as usize == i).clicked() {
+                    self.draft.theme = i as u8;
+                    self.draft_dirty = true;
+                }
+            }
+        });
+        ui.add_space(GAP);
 
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("SCREENS & ORDER").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
+        card(ui, None, |ui| {
+            if self.draft.theme == 4 && self.draft.custom_colors.len() == 5 {
+                for i in 0..5 {
+                    row(ui, loc(COLOR_LABELS[i]), None, |ui| {
+                        let mut c = Color32::from_hex(&self.draft.custom_colors[i]).unwrap_or(Color32::BLACK);
+                        if ui.color_edit_button_srgba(&mut c).changed() {
+                            self.draft.custom_colors[i] = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+                            self.draft_dirty = true;
+                        }
+                    });
+                }
+            }
+            row(ui, tr("rotation"), None, |ui| {
+                if let Some(r) = segmented(ui, "rot", &["0°", "90°", "180°", "270°"], Some(self.draft.rotation as usize)) {
+                    self.draft.rotation = r as u8;
+                    self.draft_dirty = true;
+                }
+            });
+        });
+
+        card(ui, Some(tr("sec_screens")), |ui| {
             let mut swap: Option<(usize, usize)> = None;
             let len = self.draft.screens.len();
             let on_count = self.draft.screens.iter().filter(|s| s.on).count();
             for i in 0..len {
                 let id = self.draft.screens[i].id as usize;
-                let name = SCREEN_NAMES.get(id).copied().unwrap_or("Screen");
-                ui.horizontal(|ui| {
-                    let mut on = self.draft.screens[i].on;
-                    let can_toggle = !on || on_count > 1;
-                    if ui.add_enabled(can_toggle, egui::Checkbox::new(&mut on, name)).changed() {
-                        self.draft.screens[i].on = on;
-                        self.draft_dirty = true;
+                let name = SCREEN_NAMES.get(id).map_or("?", |&n| loc(n));
+                let icon = self.screen_icons.get(id).map(|t| t.id());
+                icon_row(ui, icon, name, None, |ui| {
+                    let on = &mut self.draft.screens[i].on;
+                    // The board needs at least one screen.
+                    let can_toggle = !*on || on_count > 1;
+                    self.draft_dirty |= ui.add_enabled_ui(can_toggle, |ui| toggle(ui, on).changed()).inner;
+                    ui.add_space(8.0);
+                    for (to, glyph, tip) in [(i + 1, "⏷", "move_down"), (i.wrapping_sub(1), "⏶", "move_up")] {
+                        let b = egui::Button::new(glyph).min_size(Vec2::splat(28.0));
+                        if ui.add_enabled(to < len, b).on_hover_text(tr(tip)).clicked() {
+                            swap = Some((i, to));
+                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(i + 1 < len, egui::Button::new("v").min_size(Vec2::new(22.0, 20.0))).clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        if ui.add_enabled(i > 0, egui::Button::new("^").min_size(Vec2::new(22.0, 20.0))).clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                    });
                 });
             }
             if let Some((a, b)) = swap {
@@ -926,167 +1070,145 @@ impl ControlCenterApp {
                 self.draft_dirty = true;
             }
         });
-
-        ui.add_space(8.0);
-        if accent_btn(ui, "Apply & Save to Display").clicked() {
-            self.commit_board_settings();
-        }
     }
 
-    fn render_deck_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
-        if snap.settings.is_none() {
-            card_frame().show(ui, |ui| {
-                ui.label(RichText::new("Connect to display to configure Macro Pad & Tickers.").color(SUB));
-            });
+    fn render_macros(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        page_title(ui, tr("sec_macros"), tr("sub_macros"));
+        if self.need_display(ui, snap) {
             return;
         }
+        let n = self.draft.macros.len().min(6);
+        if n == 0 {
+            return;
+        }
+        self.sel_macro = self.sel_macro.min(n - 1);
 
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("CURRENCY & CRYPTO TICKERS (4 SLOTS)").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for i in 0..self.draft.tickers.len().min(4) {
-                    if ui.add(egui::TextEdit::singleline(&mut self.draft.tickers[i]).desired_width(88.0)).changed() {
-                        self.draft.tickers[i] = self.draft.tickers[i].to_ascii_uppercase();
-                        self.draft_dirty = true;
+        for first in (0..n).step_by(3) {
+            ui.columns(3, |cols| {
+                for (k, ui) in cols.iter_mut().enumerate().take(n - first) {
+                    let i = first + k;
+                    let (rect, resp) = tile(ui, 92.0, self.sel_macro == i);
+                    let name = action_name(&self.draft.macros[i].action);
+                    let icon = egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 34.0), Vec2::splat(40.0));
+                    self.paint_macro(ui, icon, i);
+                    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(12.5), TEXT);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 16.0);
+                    let g = ui.fonts(|f| f.layout_job(job));
+                    ui.painter().galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - 28.0), g, TEXT);
+                    if resp.clicked() {
+                        self.sel_macro = i;
                     }
                 }
             });
-            ui.label(RichText::new(format!("Examples: {}", TICKER_PRESETS.join(", "))).size(10.5).color(MUTED));
-        });
+        }
+        ui.add_space(GAP);
 
-        ui.add_space(8.0);
-
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("MACRO PAD (6 BUTTONS)").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            for i in 0..self.draft.macros.len().min(6) {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("#{}", i + 1)).strong().color(ACCENT));
-                        if ui.add(egui::TextEdit::singleline(&mut self.draft.macros[i].action).desired_width(175.0)).changed() {
-                            self.draft_dirty = true;
-                        }
-                        egui::ComboBox::from_id_salt(("preset", i))
-                            .width(82.0)
-                            .selected_text("Preset")
-                            .show_ui(ui, |ui| {
-                                for &(lbl, act) in ACTION_PRESETS {
-                                    if ui.selectable_label(self.draft.macros[i].action == act, lbl).clicked() {
-                                        self.draft.macros[i].action = act.into();
-                                        self.draft_dirty = true;
-                                    }
-                                }
-                            });
-                        if ui.checkbox(&mut self.draft.macros[i].toggle, "Toggle").changed() {
-                            self.draft_dirty = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let ico_idx = (self.draft.macros[i].icon as usize).min(MACRO_ICON_NAMES.len() - 1);
-                        let ico_name = MACRO_ICON_NAMES[ico_idx];
-                        ui.label(RichText::new("Icon").size(11.0).color(SUB));
-                        egui::ComboBox::from_id_salt(("ico", i))
-                            .width(120.0)
-                            .selected_text(ico_name)
-                            .show_ui(ui, |ui| {
-                                for (ii, &name) in MACRO_ICON_NAMES.iter().enumerate() {
-                                    if ui.selectable_label(ico_idx == ii, name).clicked() {
-                                        self.draft.macros[i].icon = ii as u8;
-                                        self.draft_dirty = true;
-                                    }
-                                }
-                            });
-                        ui.label(RichText::new("Color").size(11.0).color(SUB));
-                        let col_name = MACRO_COLOR_NAMES.get(self.draft.macros[i].color as usize).copied().unwrap_or("Blue");
-                        egui::ComboBox::from_id_salt(("col", i))
-                            .width(72.0)
-                            .selected_text(col_name)
-                            .show_ui(ui, |ui| {
-                                for (ci, &cn) in MACRO_COLOR_NAMES.iter().enumerate() {
-                                    if ui.selectable_label(self.draft.macros[i].color == ci as u8, cn).clicked() {
-                                        self.draft.macros[i].color = ci as u8;
-                                        self.draft_dirty = true;
-                                    }
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.icon_paths[i]).hint_text("Custom PNG/JPG path...").desired_width(210.0));
-                        if ghost_btn(ui, "Upload 32px").clicked() {
-                            let p = self.icon_paths[i].trim().trim_matches('"');
-                            match std::fs::metadata(p) {
-                                Ok(meta) if meta.len() > MAX_ICON_FILE_BYTES => {
-                                    self.toast("Image too large (max 4 MB)");
-                                }
-                                Ok(_) => match std::fs::read(p) {
-                                    Ok(raw) => {
-                                        let rgb565 = encode_album_art(&raw, 32);
-                                        if rgb565.len() == 32 * 32 * 2 {
-                                            self.draft.macros[i].has_icon = true;
-                                            self.agent.push_macro_icon(i as u8, Some(&rgb565));
-                                            self.toast(format!("Uploaded custom icon #{}", i + 1));
-                                        } else {
-                                            self.toast("Could not decode image");
-                                        }
-                                    }
-                                    Err(_) => self.toast("Could not read file"),
-                                },
-                                Err(_) => self.toast("File not found"),
+        let i = self.sel_macro;
+        let title = tr_fmt("mac_title", &[("{n}", &(i + 1).to_string())]);
+        ui.push_id(("macro", i), |ui| {
+            card(ui, Some(&title), |ui| {
+                row(ui, tr("mac_action"), None, |ui| {
+                    egui::ComboBox::from_id_salt("act").width(220.0).selected_text(action_name(&self.draft.macros[i].action)).show_ui(ui, |ui| {
+                        for &(en, uk, act) in ACTION_PRESETS {
+                            if ui.selectable_label(self.draft.macros[i].action == act, loc((en, uk))).clicked() {
+                                self.draft.macros[i].action = act.into();
+                                self.draft_dirty = true;
                             }
                         }
-                        if self.draft.macros[i].has_icon && ghost_btn(ui, "Clear").clicked() {
-                            self.draft.macros[i].has_icon = false;
-                            self.agent.push_macro_icon(i as u8, None);
-                            self.toast(format!("Cleared custom icon #{}", i + 1));
+                    });
+                });
+                row(ui, tr("mac_cmd"), Some((tr("mac_cmd_hint"), SUB)), |ui| {
+                    self.draft_dirty |= ui.add(field(&mut self.draft.macros[i].action, 200.0).font(egui::TextStyle::Monospace)).changed();
+                });
+                row(ui, tr("mac_toggle"), Some((tr("mac_toggle_hint"), SUB)), |ui| {
+                    self.draft_dirty |= toggle(ui, &mut self.draft.macros[i].toggle).changed();
+                });
+                let ico = (self.draft.macros[i].icon as usize).min(MACRO_ICON_NAMES.len() - 1);
+                row(ui, tr("mac_icon"), None, |ui| {
+                    egui::ComboBox::from_id_salt("ico").width(220.0).selected_text(loc(MACRO_ICON_NAMES[ico])).show_ui(ui, |ui| {
+                        for (k, &name) in MACRO_ICON_NAMES.iter().enumerate() {
+                            let b = match self.macro_icons.get(k) {
+                                Some((tex, _)) => egui::Button::image_and_text(
+                                    egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(TEXT),
+                                    loc(name),
+                                ),
+                                None => egui::Button::new(loc(name)),
+                            };
+                            if ui.add(b.selected(ico == k).frame(ico == k)).clicked() {
+                                self.draft.macros[i].icon = k as u8;
+                                self.draft_dirty = true;
+                                ui.close_menu();
+                            }
                         }
                     });
-                    ui.separator();
+                });
+                if self.macro_icons.get(ico).is_some_and(|t| t.1 == 0) {
+                    // Brand logos carry their own tile color on the board, so color only applies to plain icons.
+                    row(ui, tr("mac_color"), None, |ui| {
+                        for (c, &col) in MACRO_COLORS.iter().enumerate().rev() {
+                            if swatch(ui, col, self.draft.macros[i].color as usize == c).on_hover_text(loc(MACRO_COLOR_NAMES[c])).clicked() {
+                                self.draft.macros[i].color = c as u8;
+                                self.draft_dirty = true;
+                            }
+                        }
+                    });
+                }
+                let has = self.draft.macros[i].has_icon;
+                row(ui, tr("mac_image"), Some((tr(if has { "mac_image_on" } else { "mac_image_hint" }), SUB)), |ui| {
+                    if btn(ui, tr("ico_pick")).clicked() {
+                        self.pick_icon = Some(i);
+                    }
+                    if has && confirm_btn(ui, "ico_clear", tr("ico_clear")) {
+                        self.draft.macros[i].has_icon = false;
+                        self.own_icons[i] = None;
+                        self.agent.push_macro_icon(i as u8, None);
+                        self.toast(tr_fmt("ico_cleared", &[("{n}", &(i + 1).to_string())]));
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_tickers(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        page_title(ui, tr("sec_tickers"), tr("sub_tickers"));
+        if self.need_display(ui, snap) {
+            return;
+        }
+        card(ui, None, |ui| {
+            for (i, t) in self.draft.tickers.iter_mut().take(4).enumerate() {
+                row(ui, &tr_fmt("tick_slot", &[("{n}", &(i + 1).to_string())]), None, |ui| {
+                    if ui.add(field(t, 160.0)).changed() {
+                        *t = t.to_ascii_uppercase();
+                        self.draft_dirty = true;
+                    }
                 });
             }
         });
-
-        ui.add_space(8.0);
-        if accent_btn(ui, "Apply & Save to Display").clicked() {
-            self.commit_board_settings();
-        }
+        ui.label(RichText::new(format!("{} {}", tr("tick_examples"), TICKER_PRESETS.join(", "))).size(12.5).color(MUTED));
     }
 
-    fn render_valorant_tab(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_valorant(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        page_title(ui, "Valorant", tr("sub_val"));
         let cfg = self.agent.cfg.snapshot();
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new("VALORANT ACCOUNT (FETCHED ON PC OVER TLS)").size(10.5).strong().color(MUTED));
-            ui.add_space(4.0);
-            ui.label(RichText::new("API key stays strictly on this PC and is never sent to the board over LAN.").size(11.0).color(SUB));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Region").size(11.5).color(SUB));
-                for reg in ["eu", "na", "ap", "kr", "latam", "br"] {
-                    if seg_btn(ui, &reg.to_ascii_uppercase(), self.riot_region == reg).clicked() {
-                        self.riot_region = reg.into();
-                    }
+        card(ui, Some(tr("sec_val_acc")), |ui| {
+            const REGIONS: [&str; 6] = ["eu", "na", "ap", "kr", "latam", "br"];
+            row(ui, tr("val_region"), None, |ui| {
+                let cur = REGIONS.iter().position(|r| *r == self.riot_region);
+                if let Some(i) = segmented(ui, "region", &["EU", "NA", "AP", "KR", "LATAM", "BR"], cur) {
+                    self.riot_region = REGIONS[i].into();
                 }
             });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Riot ID").size(11.5).color(SUB));
-                ui.add(egui::TextEdit::singleline(&mut self.riot_name).hint_text("Name").desired_width(155.0));
+            row(ui, "Riot ID", None, |ui| {
+                ui.add(field(&mut self.riot_tag, 60.0).hint_text(RichText::new("TAG").color(MUTED)));
                 ui.label(RichText::new("#").color(MUTED));
-                ui.add(egui::TextEdit::singleline(&mut self.riot_tag).hint_text("TAG").desired_width(82.0));
+                ui.add(field(&mut self.riot_name, 124.0).hint_text(RichText::new(tr("val_name")).color(MUTED)));
             });
-            ui.add_space(4.0);
-            let key_hint = if cfg.henrik_key.is_empty() {
-                "HDEV-xxxxxxxx-..."
-            } else {
-                "Saved (leave blank to keep)"
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("HenrikDev Key").size(11.5).color(SUB));
-                ui.add(egui::TextEdit::singleline(&mut self.henrik_key_input).password(true).hint_text(key_hint).desired_width(220.0));
+            row(ui, tr("val_key"), None, |ui| {
+                let hint = if cfg.henrik_key.is_empty() { "HDEV-xxxxxxxx-..." } else { tr("val_key_kept") };
+                ui.add(field(&mut self.henrik_key_input, 232.0).password(true).hint_text(RichText::new(hint).color(MUTED)));
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if accent_btn(ui, "Save & Refresh Stats").clicked() {
+            row(ui, "", None, |ui| {
+                if primary_btn(ui, tr("val_save")).clicked() {
                     let key = self.henrik_key_input.trim().to_string();
                     self.agent.save_riot_config(
                         self.riot_region.clone(),
@@ -1095,107 +1217,159 @@ impl ControlCenterApp {
                         key,
                     );
                     self.henrik_key_input.clear();
-                    self.toast("Valorant credentials saved & refreshing...");
+                    self.toast(tr("val_saved"));
                 }
-                if !cfg.henrik_key.is_empty() && ghost_btn(ui, "Clear Key").clicked() {
+                if !cfg.henrik_key.is_empty() && confirm_btn(ui, "key_clear", tr("val_key_clear")) {
                     self.agent.clear_riot_key();
-                    self.toast("HenrikDev key cleared");
+                    self.toast(tr("val_key_cleared"));
                 }
             });
         });
 
-        ui.add_space(8.0);
-
-        if snap.settings.is_some() {
-            card_frame().show(ui, |ui| {
-                ui.label(RichText::new("BOARD VALORANT BEHAVIOR").size(10.5).strong().color(MUTED));
-                ui.add_space(4.0);
-                if ui.checkbox(&mut self.draft.autoswitch, "Auto-switch screen when VALORANT opens").changed() {
-                    self.draft_dirty = true;
-                }
-                if ui.checkbox(&mut self.draft.enemy_stats, "Show enemy ranks & K/D on Live screen").changed() {
-                    self.draft_dirty = true;
-                }
-                ui.add_space(4.0);
-                if accent_btn(ui, "Save Board Options").clicked() {
-                    self.commit_board_settings();
+        card(ui, Some(tr("sec_val_board")), |ui| {
+            let game = format_game(&snap.game_kind, snap.game_score);
+            let hint = if snap.live_enabled && !snap.board_live_enabled { (tr("live_disabled_board"), AMBER) } else { (game.as_str(), SUB) };
+            row(ui, tr("m_live"), Some(hint), |ui| {
+                let mut live_on = snap.live_enabled;
+                if toggle(ui, &mut live_on).changed() {
+                    self.agent.set_live_enabled(live_on);
                 }
             });
-        }
+            if snap.settings.is_some() {
+                row(ui, tr("val_auto"), Some((tr("val_auto_hint"), SUB)), |ui| {
+                    self.draft_dirty |= toggle(ui, &mut self.draft.autoswitch).changed();
+                });
+                row(ui, tr("val_enemy"), Some((tr("val_enemy_hint"), SUB)), |ui| {
+                    self.draft_dirty |= toggle(ui, &mut self.draft.enemy_stats).changed();
+                });
+            }
+        });
     }
 
-    fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let can_cancel = self.agent.cfg.snapshot().paired();
-        card_frame().show(ui, |ui| {
-            ui.label(RichText::new(tr("d_pair_title")).size(15.0).strong().color(TEXT));
-            ui.add_space(2.0);
-            ui.label(RichText::new(tr("d_intro")).size(12.0).color(SUB));
-            ui.add_space(8.0);
+    fn render_discord(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+        page_title(ui, "Discord", tr("sub_dc"));
+        let on_off = |v: Option<bool>| if v == Some(true) { tr("dc_on") } else { tr("dc_live") };
+        let (txt, col) = match snap.discord.status.as_str() {
+            "ok" => (tr_fmt("dc_ok", &[("{mute}", on_off(snap.discord.mute)), ("{deaf}", on_off(snap.discord.deaf))]), GREEN),
+            "need_auth" => (tr("dc_need_auth").to_string(), AMBER),
+            "authorizing" => (tr("dc_authorizing").to_string(), AMBER),
+            "no_discord" => (tr("dc_no_discord").to_string(), SUB),
+            "error" => (tr_fmt("dc_error", &[("{err}", &snap.discord.error)]), RED),
+            _ => (tr("dc_off").to_string(), SUB),
+        };
+        card(ui, None, |ui| {
+            row(ui, tr("dc_state"), Some((&txt, col)), |ui| {
+                if self.agent.cfg.snapshot().discord_configured() && confirm_btn(ui, "dc_off", tr("dc_disconnect")) {
+                    self.agent.discord.disconnect();
+                    self.dc_id.clear();
+                    self.dc_secret.clear();
+                }
+            });
+            row(ui, tr("dc_id"), None, |ui| {
+                ui.add(field(&mut self.dc_id, 232.0));
+            });
+            row(ui, tr("dc_secret"), None, |ui| {
+                ui.add(field(&mut self.dc_secret, 232.0).password(true));
+            });
+            row(ui, "", None, |ui| {
+                if primary_btn(ui, tr("dc_connect")).clicked() {
+                    let id = self.dc_id.trim().to_string();
+                    let sec = self.dc_secret.trim().to_string();
+                    if id.chars().all(|c| c.is_ascii_digit()) && id.len() >= 15 && !sec.is_empty() {
+                        self.agent.discord.request_auth(id, sec);
+                    } else {
+                        self.toast_err(tr("dc_invalid"));
+                    }
+                }
+            });
+        });
+    }
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_step1")).size(11.0).strong().color(ACCENT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.scanning, egui::Button::new(tr("d_search"))).clicked() {
-                        self.start_scan(ctx);
+    /// Macro slot as the board draws it: own image, or the preset glyph on its slot/brand color.
+    fn paint_macro(&self, ui: &egui::Ui, rect: egui::Rect, i: usize) {
+        let m = &self.draft.macros[i];
+        if let (true, Some(tex)) = (m.has_icon, &self.own_icons[i]) {
+            egui::Image::new((tex.id(), rect.size())).corner_radius(CornerRadius::same(10)).paint_at(ui, rect);
+            return;
+        }
+        let Some((tex, brand)) = self.macro_icons.get(m.icon as usize).or_else(|| self.macro_icons.first()) else { return };
+        let (bg, fg) = if *brand != 0 {
+            (rgb(*brand), Color32::WHITE)
+        } else {
+            (MACRO_COLORS.get(m.color as usize).copied().unwrap_or(MACRO_COLORS[0]), BG)
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+        egui::Image::new((tex.id(), Vec2::splat(24.0))).tint(fg).paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(24.0)));
+    }
+
+    fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, snap: &AgentSnapshot) {
+        ui.horizontal(|ui| {
+            self.render_brand(ui, snap);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.lang_switch(ui, snap);
+                if self.agent.cfg.snapshot().paired() && btn(ui, tr("btn_back")).clicked() {
+                    self.mode = ViewMode::Dashboard;
+                }
+            });
+        });
+        ui.add_space(20.0);
+        page_title(ui, tr("d_pair_title"), tr("d_intro"));
+
+        card(ui, Some(tr("d_step1")), |ui| {
+            for b in self.boards.clone() {
+                let sub = format!("{} · v{}", b.ip, b.fw.trim_start_matches('v'));
+                row(ui, &b.name, Some((&sub, SUB)), |ui| {
+                    if self.pair_ip == b.ip {
+                        ui.label(RichText::new(tr("d_selected")).color(GREEN));
+                    } else if btn(ui, tr("d_select")).clicked() {
+                        self.pair_ip = b.ip.clone();
+                    }
+                });
+            }
+            row(ui, tr("d_manual"), None, |ui| {
+                if self.scanning {
+                    ui.spinner();
+                } else if btn(ui, tr("d_search")).clicked() {
+                    self.start_scan(ctx);
+                }
+                ui.add(field(&mut self.pair_ip, 130.0).hint_text(RichText::new("192.168.1.50").color(MUTED)));
+            });
+        });
+
+        card(ui, Some(tr("d_step2")), |ui| {
+            row(ui, tr("d_code"), None, |ui| {
+                ui.add(field(&mut self.pair_pin, 60.0).hint_text(RichText::new("0000").color(MUTED)).char_limit(PIN_LENGTH).font(egui::TextStyle::Monospace));
+                ui.add_enabled_ui(!self.pair_busy, |ui| {
+                    if btn(ui, tr("d_show")).clicked() {
+                        self.start_show_code(ctx);
                     }
                 });
             });
-            ui.add_space(4.0);
-
-            for b in self.boards.clone() {
-                let selected = self.pair_ip == b.ip;
-                let lbl = format!("{}  —  {}  (v{})", b.name, b.ip, b.fw.trim_start_matches('v'));
-                if ui.selectable_label(selected, RichText::new(lbl).color(TEXT)).clicked() {
-                    self.pair_ip = b.ip;
-                }
-            }
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("d_manual")).size(11.5).color(SUB));
-                ui.add(egui::TextEdit::singleline(&mut self.pair_ip).hint_text("192.168.1.50").desired_width(170.0));
-            });
-
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr("d_step2")).size(11.0).strong().color(ACCENT));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.pair_busy, egui::Button::new(tr("d_show"))).clicked() {
-                    self.start_show_code(ctx);
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.pair_pin)
-                        .hint_text("0000")
-                        .char_limit(PIN_LENGTH)
-                        .desired_width(70.0),
-                );
-            });
-
             if cfg!(windows) {
-                ui.add_space(6.0);
-                ui.checkbox(&mut self.pair_autostart, RichText::new(tr("d_autostart")).color(SUB));
+                row(ui, tr("d_autostart"), None, |ui| {
+                    toggle(ui, &mut self.pair_autostart);
+                });
             }
+        });
 
-            if !self.pair_msg.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(&self.pair_msg).size(11.5).color(if self.pair_err { RED } else { SUB }));
-            }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!self.pair_busy, egui::Button::new(RichText::new(tr("d_connect")).color(BG)).fill(ACCENT)).clicked() {
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled_ui(!self.pair_busy, |ui| {
+                if primary_btn(ui, tr("d_connect")).clicked() {
                     self.start_pair(ctx);
                 }
-                if can_cancel && ghost_btn(ui, tr("btn_back")).clicked() {
-                    self.mode = ViewMode::Dashboard;
-                }
+            });
+            if self.pair_busy {
+                ui.spinner();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(&self.pair_msg).color(if self.pair_err { RED } else { SUB })).wrap());
             });
         });
     }
 }
 
 impl eframe::App for ControlCenterApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Override eframe 0.31's unconditional window.set_visible(true) on frame 1 when launched with --background.
         if std::mem::take(&mut self.hide_on_first_frame) && !self.visible {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -1203,6 +1377,7 @@ impl eframe::App for ControlCenterApp {
 
         self.drain_tray_actions(ctx);
         self.poll_bg();
+        self.poll_geocode();
 
         // Hide to tray on X button unless quitting
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
@@ -1214,8 +1389,9 @@ impl eframe::App for ControlCenterApp {
         let snap = self.agent.snapshot();
         if snap.settings_rejects != self.last_rejects {
             self.last_rejects = snap.settings_rejects;
-            self.draft_dirty = false;
-            self.toast_err("Board rejected settings (check ticker/color/action)");
+            // Keep what the user typed so it can be corrected; Discard returns to the board's copy.
+            self.draft_dirty = true;
+            self.toast_err(tr("save_reject"));
         }
         self.sync_draft_from_board(&snap);
         self.autostart_on = self.agent.cfg.snapshot().autostart;
@@ -1228,47 +1404,57 @@ impl eframe::App for ControlCenterApp {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
-        egui::TopBottomPanel::bottom("footer")
-            .frame(Frame::NONE.fill(BG).inner_margin(Margin::symmetric(14, 8)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some((ref msg, is_err, until)) = self.save_toast {
-                        if Instant::now() < until {
-                            ui.label(RichText::new(msg).size(11.5).color(if is_err { RED } else { GREEN }));
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ghost_btn(ui, tr("btn_hide")).clicked() {
-                            self.visible = false;
-                            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                        }
-                        if ghost_btn(ui, tr("btn_logs")).clicked() {
-                            if let Some(p) = log_path().parent() {
-                                open_folder(p);
-                            }
-                        }
+        if self.mode == ViewMode::Dashboard {
+            egui::SidePanel::left("nav")
+                .exact_width(196.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(SIDE).inner_margin(Margin::symmetric(12, 16)))
+                .show(ctx, |ui| self.render_sidebar(ui, &snap));
+            if self.draft_dirty {
+                egui::TopBottomPanel::bottom("save_bar")
+                    .frame(Frame::NONE.fill(CARD).inner_margin(Margin::symmetric(24, 10)))
+                    .show(ctx, |ui| self.render_save_bar(ui, &snap));
+            }
+        }
+
+        egui::CentralPanel::default().frame(Frame::NONE.fill(BG)).show(ctx, |ui| {
+            let key = if self.mode == ViewMode::Pairing { 99 } else { self.tab as u8 };
+            egui::ScrollArea::vertical().id_salt(key).auto_shrink([false; 2]).show(ui, |ui| {
+                // Keep lines short on wide windows: cap the column and center it.
+                let max_w = if self.mode == ViewMode::Pairing { 560.0 } else { 720.0 };
+                let side = ((ui.available_width() - max_w) / 2.0).max(24.0);
+                let col = ui.available_rect_before_wrap().shrink2(Vec2::new(side, 20.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| match (self.mode, self.tab) {
+                    (ViewMode::Pairing, _) => self.render_pairing(ui, ctx, &snap),
+                    (_, Tab::Overview) => self.render_overview(ui, &snap, ctx),
+                    (_, Tab::Display) => self.render_display(ui, &snap),
+                    (_, Tab::Macros) => self.render_macros(ui, &snap),
+                    (_, Tab::Tickers) => self.render_tickers(ui, &snap),
+                    (_, Tab::Valorant) => self.render_valorant(ui, &snap),
+                    (_, Tab::Discord) => self.render_discord(ui, &snap),
+                });
+            });
+        });
+
+        if let Some((msg, is_err, _)) = self.save_toast.as_ref().filter(|t| Instant::now() < t.2) {
+            egui::Area::new("toast".into()).order(egui::Order::Foreground).interactable(false).anchor(egui::Align2::RIGHT_TOP, [-24.0, 20.0]).show(ctx, |ui| {
+                Frame::popup(ui.style()).fill(ELEV).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        draw_dot(ui, if *is_err { RED } else { GREEN });
+                        ui.label(RichText::new(msg).color(TEXT));
                     });
                 });
             });
+        }
 
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(BG).inner_margin(Margin { left: 14, right: 14, top: 14, bottom: 4 }))
-            .show(ctx, |ui| {
-                self.render_header(ui, &snap);
-                ui.add_space(10.0);
-
-                egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                    match self.mode {
-                        ViewMode::Dashboard => match self.tab {
-                            Tab::Status => self.render_status_tab(ui, &snap, ctx),
-                            Tab::Display => self.render_display_tab(ui, &snap),
-                            Tab::Deck => self.render_deck_tab(ui, &snap),
-                            Tab::Valorant => self.render_valorant_tab(ui, &snap),
-                        },
-                        ViewMode::Pairing => self.render_pairing(ui, ctx),
-                    }
-                });
-            });
+        // Modal native dialog: opened outside the layout closures, owned by our window.
+        if let Some(i) = self.pick_icon.take() {
+            let dlg = rfd::FileDialog::new().set_parent(&*frame).add_filter("PNG, JPG, BMP, WebP", &["png", "jpg", "jpeg", "bmp", "webp"]);
+            if let Some(path) = dlg.pick_file() {
+                self.upload_icon(ctx, i, &path);
+            }
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1279,72 +1465,342 @@ impl eframe::App for ControlCenterApp {
     }
 }
 
-fn card_frame() -> Frame {
+/// Catppuccin defaults of the board's macro slot palette (Blue, Mauve, Red, Green, Peach, Teal).
+const MACRO_COLORS: &[Color32] = &[
+    Color32::from_rgb(0x89, 0xb4, 0xfa),
+    Color32::from_rgb(0xcb, 0xa6, 0xf7),
+    Color32::from_rgb(0xf3, 0x8b, 0xa8),
+    Color32::from_rgb(0xa6, 0xe3, 0xa1),
+    Color32::from_rgb(0xfa, 0xb3, 0x87),
+    Color32::from_rgb(0x94, 0xe2, 0xd5),
+];
+
+/// Reuses the firmware's generated 4-bit bitmaps, so the PC preview never drifts from the board.
+/// -> (macro presets with brand color, screen tab glyphs)
+fn load_icons(ctx: &egui::Context) -> (Vec<(egui::TextureHandle, u32)>, Vec<egui::TextureHandle>) {
+    let (bmps, table, tabs) = parse_macro_icons(include_str!("../../src/macro_icons.cpp"));
+    let load = |name: String, a4: &[u8], px: usize| {
+        let rgba: Vec<u8> = a4.iter().flat_map(|b| [b >> 4, b & 15]).flat_map(|n| [255, 255, 255, n * 17]).collect();
+        ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([px, px], &rgba), egui::TextureOptions::LINEAR)
+    };
+    let macros = table
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(bi, brand))| Some((load(format!("macro_ico_{i}"), bmps.get(bi)?, 24), brand)))
+        .collect();
+    let screens = tabs.iter().enumerate().map(|(i, b)| load(format!("screen_ico_{i}"), b, 22)).collect();
+    (macros, screens)
+}
+
+type IconData = (Vec<Vec<u8>>, Vec<(usize, u32)>, Vec<Vec<u8>>);
+
+/// -> (24 px bitmaps, preset table of (bitmap index, brand color), 22 px screen bitmaps).
+fn parse_macro_icons(src: &str) -> IconData {
+    let tbl_start = src.find("MACRO_PRESET_ICONS[").unwrap_or(src.len());
+    let tab_start = src.find("TAB_ICONS[").unwrap_or(src.len());
+    let chunks = |part: &str, len: usize| -> Vec<Vec<u8>> {
+        let bytes: Vec<u8> = part
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|t| t.strip_prefix("0x").and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect();
+        bytes.chunks_exact(len).map(<[u8]>::to_vec).collect()
+    };
+    let bmps = chunks(&src[..tbl_start], 288);
+    let tabs = chunks(&src[tab_start..], 242);
+    let table_src = &src[tbl_start..];
+    let table_src = &table_src[..table_src.find("};").unwrap_or(table_src.len())];
+    let table = table_src
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim().strip_prefix("{BMP[")?;
+            let idx = l[..l.find(']')?].parse().ok()?;
+            let brand = l.split(',').nth(2).map(|t| t.trim().trim_end_matches('}')).and_then(|t| {
+                t.strip_prefix("0x").map_or(t.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
+            })?;
+            Some((idx, brand))
+        })
+        .collect();
+    (bmps, table, tabs)
+}
+
+// ---- Design system: one spacing scale, one accent, label-left / control-right rows ----
+
+fn semi(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+fn status_color(status: &str) -> Color32 {
+    match status {
+        "connected" => GREEN,
+        "searching" => AMBER,
+        "offline" => RED,
+        _ => MUTED,
+    }
+}
+
+fn action_name(action: &str) -> &str {
+    ACTION_PRESETS.iter().find(|p| p.2 == action).map_or(action, |&(en, uk, _)| loc((en, uk)))
+}
+
+fn page_title(ui: &mut egui::Ui, title: &str, sub: &str) {
+    ui.label(RichText::new(title).font(semi(22.0)).color(TEXT));
+    ui.label(RichText::new(sub).size(13.0).color(SUB));
+    ui.add_space(14.0);
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).font(semi(13.5)).color(TEXT));
+    ui.add_space(2.0);
+}
+
+/// Full-width group of rows with an optional heading above it.
+fn card(ui: &mut egui::Ui, title: Option<&str>, body: impl FnOnce(&mut egui::Ui)) {
+    if let Some(t) = title {
+        section(ui, t);
+    }
     Frame::NONE
         .fill(CARD)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            body(ui);
+        });
+    ui.add_space(GAP);
 }
 
-fn seg_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let fill = if active { ACCENT } else { ELEV };
-    let fg = if active { BG } else { SUB };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(11.0).strong().color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(1.0, if active { ACCENT } else { BORDER }))
-            .corner_radius(CornerRadius::same(7)),
-    )
+fn row(ui: &mut egui::Ui, label: &str, hint: Option<(&str, Color32)>, control: impl FnOnce(&mut egui::Ui)) {
+    icon_row(ui, None, label, hint, control);
 }
 
-fn tab_btn(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let fill = if active { ACCENT.linear_multiply(0.2) } else { ELEV };
-    let fg = if active { ACCENT } else { SUB };
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.0).strong().color(fg))
-            .fill(fill)
-            .stroke(Stroke::new(1.0, if active { ACCENT } else { BORDER }))
-            .corner_radius(CornerRadius::same(8)),
-    )
+fn icon_row(ui: &mut egui::Ui, icon: Option<egui::TextureId>, label: &str, hint: Option<(&str, Color32)>, control: impl FnOnce(&mut egui::Ui)) {
+    // Anything already in the card: separate this row from it.
+    if ui.min_rect().height() > 1.0 {
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, BORDER));
+    }
+    let size = Vec2::new(ui.available_width(), if hint.is_some() { 58.0 } else { 48.0 });
+    ui.push_id(label, |ui| {
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            control(ui);
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(id) = icon {
+                    ui.add(egui::Image::new((id, Vec2::splat(20.0))).tint(SUB));
+                    ui.add_space(4.0);
+                }
+                let fmt = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
+                let mut job = egui::text::LayoutJob::single_section(label.to_string(), fmt(13.5, TEXT));
+                if let Some((h, color)) = hint {
+                    job.append(&format!("\n{h}"), 0.0, fmt(12.5, color));
+                }
+                ui.add(egui::Label::new(job).wrap().selectable(false));
+            });
+        });
+    });
 }
 
-fn accent_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.0).strong().color(BG))
-            .fill(ACCENT)
-            .corner_radius(CornerRadius::same(8)),
-    )
+fn focus_ring(ui: &egui::Ui, r: &egui::Response, radius: u8) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, CornerRadius::same(radius), Stroke::new(2.0, TEXT), egui::StrokeKind::Outside);
+    }
 }
 
-fn ghost_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(TEXT))
-            .fill(ELEV)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(8)),
-    )
+fn nav_item(ui: &mut egui::Ui, icon: Option<egui::TextureId>, label: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label));
+    let hover = ui.ctx().animate_bool(resp.id, resp.hovered());
+    let fill = if active { SELECT } else { Color32::TRANSPARENT.lerp_to_gamma(ELEV, hover) };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    let fg = if active { TEXT } else { SUB };
+    if let Some(id) = icon {
+        let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(22.0, 0.0), Vec2::splat(20.0));
+        egui::Image::new((id, r.size())).tint(if active { ACCENT } else { SUB }).paint_at(ui, r);
+    }
+    let font = if active { semi(13.5) } else { egui::FontId::proportional(13.5) };
+    ui.painter().text(rect.left_center() + Vec2::new(42.0, 0.0), egui::Align2::LEFT_CENTER, label, font, fg);
+    focus_ring(ui, &resp, 8);
+    resp
+}
+
+/// Selectable surface shared by the macro grid and theme previews.
+fn tile(ui: &mut egui::Ui, height: f32, active: bool) -> (egui::Rect, egui::Response) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::click());
+    let fill = if resp.hovered() { ELEV } else { CARD };
+    let stroke = if active { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, BORDER) };
+    ui.painter().rect(rect, CornerRadius::same(10), fill, stroke, egui::StrokeKind::Inside);
+    focus_ring(ui, &resp, 10);
+    (rect, resp)
+}
+
+/// `c` = background, card, text, accent 1, accent 2.
+fn theme_tile(ui: &mut egui::Ui, name: &str, c: [Color32; 5], active: bool) -> egui::Response {
+    let (rect, resp) = tile(ui, 92.0, active);
+    let p = ui.painter();
+    let scr = egui::Rect::from_min_max(rect.min + Vec2::splat(8.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 30.0));
+    p.rect(scr, CornerRadius::same(6), c[0], Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let inner = scr.shrink(8.0);
+    p.rect_filled(inner, CornerRadius::same(4), c[1]);
+    let line = |y: f32, w: f32, col| {
+        let r = egui::Rect::from_min_size(inner.min + Vec2::new(6.0, y), Vec2::new((inner.width() - 12.0) * w, 4.0));
+        p.rect_filled(r, CornerRadius::same(2), col);
+    };
+    line(7.0, 0.9, c[2]);
+    line(15.0, 0.65, c[3]);
+    line(23.0, 0.4, c[4]);
+    p.text(egui::pos2(rect.center().x, rect.bottom() - 15.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.5), TEXT);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, name));
+    resp
+}
+
+fn swatch(ui: &mut egui::Ui, col: Color32, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    ui.painter().circle_filled(rect.center(), 10.0, col);
+    if active || resp.has_focus() || resp.hovered() {
+        ui.painter().circle_stroke(rect.center(), 13.0, Stroke::new(2.0, if active || resp.has_focus() { TEXT } else { MUTED }));
+    }
+    resp
+}
+
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(40.0, 24.0), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, ""));
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let track = rect.shrink2(Vec2::new(0.0, 1.0));
+    ui.painter().rect(track, CornerRadius::same(11), ELEV.lerp_to_gamma(ACCENT, t), Stroke::new(1.0, MUTED.lerp_to_gamma(ACCENT, t)), egui::StrokeKind::Inside);
+    let x = egui::lerp(track.left() + 11.0..=track.right() - 11.0, t);
+    ui.painter().circle_filled(egui::pos2(x, track.center().y), 7.0, SUB.lerp_to_gamma(BG, t));
+    focus_ring(ui, &resp, 12);
+    resp
+}
+
+/// Returns the newly picked segment, if any.
+fn segmented(ui: &mut egui::Ui, key: &str, labels: &[&str], cur: Option<usize>) -> Option<usize> {
+    let galleys: Vec<_> = labels
+        .iter()
+        .map(|l| ui.painter().layout_no_wrap(l.to_string(), egui::FontId::proportional(12.5), Color32::PLACEHOLDER))
+        .collect();
+    let total: f32 = galleys.iter().map(|g| g.size().x + 22.0).sum::<f32>() + 6.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 32.0), egui::Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(8), ELEV, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 3.0;
+    let mut picked = None;
+    for (i, g) in galleys.into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 3.0), Vec2::new(g.size().x + 22.0, 26.0));
+        x = r.right();
+        let active = cur == Some(i);
+        let resp = ui.interact(r, ui.id().with((key, i)), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, active, labels[i]));
+        if active {
+            ui.painter().rect_filled(r, CornerRadius::same(6), ACCENT);
+        }
+        let fg = if active { BG } else if resp.hovered() { TEXT } else { SUB };
+        ui.painter().galley(r.center() - g.size() / 2.0, g, fg);
+        focus_ring(ui, &resp, 6);
+        if resp.clicked() && !active {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+fn percent_slider(ui: &mut egui::Ui, v: &mut u8, range: std::ops::RangeInclusive<u8>) -> bool {
+    ui.allocate_ui_with_layout(Vec2::new(40.0, 20.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_min_width(40.0);
+        ui.label(RichText::new(format!("{v}%")).color(TEXT));
+    });
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = 180.0;
+        ui.spacing_mut().interact_size.y = 18.0;
+        let vis = ui.visuals_mut();
+        vis.selection.bg_fill = ACCENT;
+        vis.widgets.inactive.bg_fill = BORDER;
+        for w in [&mut vis.widgets.inactive, &mut vis.widgets.hovered, &mut vis.widgets.active] {
+            w.fg_stroke = Stroke::new(2.0, TEXT);
+        }
+        ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true)).changed()
+    })
+    .inner
+}
+
+fn field(text: &mut String, width: f32) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .margin(Margin::symmetric(10, 7))
+        .vertical_align(egui::Align::Center)
+}
+
+fn styled_btn(ui: &mut egui::Ui, label: &str, font: egui::FontId, fg: Color32, fill: Color32, hover: Color32, line: Color32) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        (w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (fill, Stroke::new(1.0, line));
+        (w.hovered.weak_bg_fill, w.hovered.bg_stroke) = (hover, Stroke::new(1.0, line));
+        (w.active.weak_bg_fill, w.active.bg_stroke) = (hover, Stroke::new(1.0, line));
+        let r = ui.add(egui::Button::new(RichText::new(label).font(font).color(fg)).min_size(Vec2::new(0.0, 32.0)));
+        focus_ring(ui, &r, 8);
+        r
+    })
+    .inner
+}
+
+fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    styled_btn(ui, label, semi(13.0), BG, ACCENT, rgb(0x93adff), ACCENT)
+}
+
+fn btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    styled_btn(ui, label, egui::FontId::proportional(13.0), TEXT, ELEV, rgb(0x2d303a), BORDER)
+}
+
+/// Destructive action: the first click arms the button for 3 s, the second one confirms.
+fn confirm_btn(ui: &mut egui::Ui, key: &str, label: &str) -> bool {
+    let id = ui.id().with(key);
+    let now = ui.input(|i| i.time);
+    let armed = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|until| now < until);
+    let clicked = if armed {
+        styled_btn(ui, tr("confirm"), semi(13.0), RED, ELEV, rgb(0x2d303a), RED).clicked()
+    } else {
+        btn(ui, label).clicked()
+    };
+    if clicked {
+        ui.data_mut(|d| d.insert_temp(id, if armed { 0.0 } else { now + 3.0 }));
+    }
+    clicked && armed
 }
 
 fn draw_dot(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 4.5, color);
+    ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-fn metric_row(ui: &mut egui::Ui, label: &str, pct: f64, right: &str, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.5).strong().color(SUB));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(right).size(11.5).monospace().color(TEXT));
-        });
-    });
-    let frac = (pct / 100.0).clamp(0.0, 1.0) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, ELEV);
-    let mut fill = rect;
-    fill.set_right(rect.left() + rect.width() * frac);
-    ui.painter().rect_filled(fill, 3.0, color);
-    ui.add_space(4.0);
+fn stat_tile(ui: &mut egui::Ui, name: &str, value: &str, detail: &str, bar: Option<(f64, Color32)>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 104.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(10), CARD, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let left = rect.min + Vec2::new(14.0, 0.0);
+    let at = |y: f32, text: &str, font, col| {
+        p.text(left + Vec2::new(0.0, y), egui::Align2::LEFT_CENTER, text, font, col);
+    };
+    at(20.0, name, egui::FontId::proportional(12.5), SUB);
+    // Rates are long; percentages get the headline size.
+    at(46.0, value, semi(if bar.is_some() { 24.0 } else { 17.0 }), TEXT);
+    at(72.0, detail, egui::FontId::proportional(12.5), SUB);
+    if let Some((pct, color)) = bar {
+        let track = egui::Rect::from_min_size(left + Vec2::new(0.0, 87.0), Vec2::new(rect.width() - 28.0, 4.0));
+        p.rect_filled(track, 2.0, BORDER);
+        let mut fill = track;
+        fill.set_width(track.width() * (pct / 100.0).clamp(0.0, 1.0) as f32);
+        p.rect_filled(fill, 2.0, color);
+    }
 }
 
 fn fmt_rate(kbs: f64) -> String {
@@ -1354,5 +1810,17 @@ fn fmt_rate(kbs: f64) -> String {
         format!("{:.1} MB/s", kbs / 1024.0)
     } else {
         format!("{:.0} KB/s", kbs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_parse_macro_icons_matches_firmware() {
+        let (bmps, table, tabs) = super::parse_macro_icons(include_str!("../../src/macro_icons.cpp"));
+        assert_eq!(table.len(), super::MACRO_ICON_NAMES.len(), "preset count drifted from MACRO_ICON_NAMES");
+        assert_eq!(tabs.len(), super::SCREEN_NAMES.len());
+        assert!(table.iter().all(|&(i, _)| i < bmps.len()));
+        assert_eq!(table[10].1, 0x5865F2, "discord brand color");
     }
 }
