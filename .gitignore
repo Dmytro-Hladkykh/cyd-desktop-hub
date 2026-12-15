@@ -6,7 +6,5 @@ __pycache__/
 dist/
 build/
 *.spec
-app/icon.ico
-app/cyd_hub/_version.py
-
+app/target/
 include/web_page_gz.h
