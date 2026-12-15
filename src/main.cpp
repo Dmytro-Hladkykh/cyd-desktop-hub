@@ -527,7 +527,8 @@ static void applyUpdates() {
     bool showEnemy, liveEn, valEn, autoSw, nightEn;
     bool pcOffEn, paired = false;
     stateLock();
-    if (!pcOnline && g_state.live.active) {
+    // A short dropout says nothing about the game: keep the match until the PC is really gone.
+    if (wentHome && g_state.live.active) {
         memset(&g_state.live, 0, sizeof(g_state.live));
         g_state.dirtyLive = true;
     }
@@ -600,7 +601,7 @@ static void applyUpdates() {
     stateUnlock();
     if (pairDirty) uiShowPairCode(pairCode);
 
-    int screen = (liveEn && live.active) ? SCR_LIVE : (valEn && pcOnline && pc.gameValorant) ? SCR_VALORANT : -1;
+    int screen = (liveEn && live.active) ? SCR_LIVE : (valEn && !wentHome && pc.gameValorant) ? SCR_VALORANT : -1;
     if (screen != lastScreen) {
         static uint32_t lastValAutoMs = 0;
         if (pcOnline && valEn && (lastScreen == SCR_LIVE || screen == SCR_VALORANT)) {
