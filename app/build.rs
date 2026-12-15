@@ -1,5 +1,9 @@
 use std::env;
 
+#[cfg(windows)]
+#[path = "src/icon.rs"]
+mod icon;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=APP_VERSION");
     let raw_ver = env::var("APP_VERSION").unwrap_or_else(|_| "dev".to_string());
@@ -80,7 +84,7 @@ fn write_ico(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn make_ico_bmp(size: u32) -> Vec<u8> {
-    let rgba = render_icon_rgba(size);
+    let rgba = icon::render_rgba(size, None);
     let mask_stride = ((size + 31) / 32) * 4;
     let mask_size = (mask_stride * size) as usize;
     let pixel_size = (size * size * 4) as usize;
@@ -109,53 +113,4 @@ fn make_ico_bmp(size: u32) -> Vec<u8> {
     // AND mask (all 0 since alpha channel controls transparency)
     buf.resize(buf.len() + mask_size, 0);
     buf
-}
-
-#[cfg(windows)]
-fn render_icon_rgba(size: u32) -> Vec<u8> {
-    let s = size as f32;
-    let r_outer = s * 0.25;
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let inside = in_rounded_rect(fx, fy, 0.0, 0.0, s, s, r_outer);
-            if !inside {
-                continue;
-            }
-            let k = (fy / s).clamp(0.0, 1.0);
-            let mut col = [
-                (203.0 + (137.0 - 203.0) * k) as u8,
-                (166.0 + (180.0 - 166.0) * k) as u8,
-                (247.0 + (250.0 - 247.0) * k) as u8,
-                255u8,
-            ];
-            let m = s * 0.20;
-            if in_rounded_rect(fx, fy, m, m + s * 0.05, s - m, s - m - s * 0.10, s * 0.07)
-                || (fx >= s * 0.4375 && fx <= s * 0.5625 && fy >= s - m - s * 0.10 && fy <= s - m + s * 0.05)
-            {
-                col = [17, 17, 27, 255];
-            }
-            if in_rounded_rect(fx, fy, m + s * 0.07, m + s * 0.125, s * 0.50, m + s * 0.196, s * 0.025) {
-                col = [249, 226, 175, 255];
-            }
-            if in_rounded_rect(fx, fy, m + s * 0.07, s * 0.475, s - m - s * 0.07, s * 0.525, s * 0.017) {
-                col = [166, 227, 161, 255];
-            }
-            let i = ((y * size + x) * 4) as usize;
-            out[i..i + 4].copy_from_slice(&col);
-        }
-    }
-    out
-}
-
-#[cfg(windows)]
-fn in_rounded_rect(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
-    if x < x0 || x > x1 || y < y0 || y > y1 {
-        return false;
-    }
-    let rx = (x0 + r - x).max(0.0).max(x - (x1 - r));
-    let ry = (y0 + r - y).max(0.0).max(y - (y1 - r));
-    rx * rx + ry * ry <= r * r
 }

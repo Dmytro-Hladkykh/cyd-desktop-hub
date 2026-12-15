@@ -43,6 +43,9 @@ const RED: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
 const CPU_COL: Color32 = Color32::from_rgb(0x89, 0xdc, 0xeb);
 const GPU_COL: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
 const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
+/// Icon edge in points: the native Tabler grid, so strokes land on whole pixels at 100% scale.
+const ICON: f32 = 24.0;
+const LOGO: f32 = 32.0;
 /// Space between groups.
 const GAP: f32 = 16.0;
 
@@ -351,6 +354,8 @@ struct ControlCenterApp {
     macro_icons: Vec<(egui::TextureHandle, u32)>,
     /// Tab bar glyphs of the board, indexed by screen id.
     screen_icons: Vec<egui::TextureHandle>,
+    /// Display scale the icon textures were made for.
+    icon_ppp: f32,
     /// Own images uploaded in this session (the board cannot send them back).
     own_icons: [Option<egui::TextureHandle>; 6],
     city_dirty: bool,
@@ -387,9 +392,7 @@ impl ControlCenterApp {
         let cfg = agent.cfg.snapshot();
         let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { cfg.autostart };
 
-        let logo_rgba = render_rgba(48, None);
-        let logo_img = egui::ColorImage::from_rgba_unmultiplied([48, 48], &logo_rgba);
-        let logo_tex = cc.egui_ctx.load_texture("cyd_logo", logo_img, egui::TextureOptions::LINEAR);
+        let logo_tex = load_logo(&cc.egui_ctx);
 
         let tray_actions = Arc::new(Mutex::new(VecDeque::new()));
         let ctx_wake = cc.egui_ctx.clone();
@@ -448,6 +451,7 @@ impl ControlCenterApp {
             quit_asked: false,
             macro_icons,
             screen_icons,
+            icon_ppp: cc.egui_ctx.pixels_per_point(),
             own_icons: Default::default(),
             city_dirty: false,
             geo_rx: None,
@@ -829,7 +833,7 @@ impl ControlCenterApp {
 
     fn render_brand(&self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
         ui.horizontal(|ui| {
-            ui.image((self.logo_tex.id(), Vec2::splat(32.0)));
+            ui.image((self.logo_tex.id(), Vec2::splat(LOGO)));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(APP_NAME).font(semi(13.5)).color(TEXT));
@@ -1129,7 +1133,7 @@ impl ControlCenterApp {
                         for (k, &name) in MACRO_ICON_NAMES.iter().enumerate() {
                             let b = match self.macro_icons.get(k) {
                                 Some((tex, _)) => egui::Button::image_and_text(
-                                    egui::Image::new((tex.id(), Vec2::splat(18.0))).tint(TEXT),
+                                    egui::Image::new((tex.id(), Vec2::splat(ICON))).tint(TEXT),
                                     loc(name),
                                 ),
                                 None => egui::Button::new(loc(name)),
@@ -1299,7 +1303,7 @@ impl ControlCenterApp {
             (MACRO_COLORS.get(m.color as usize).copied().unwrap_or(MACRO_COLORS[0]), BG)
         };
         ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
-        egui::Image::new((tex.id(), Vec2::splat(24.0))).tint(fg).paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(24.0)));
+        egui::Image::new((tex.id(), Vec2::splat(ICON))).tint(fg).paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON)));
     }
 
     fn render_pairing(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, snap: &AgentSnapshot) {
@@ -1373,6 +1377,13 @@ impl eframe::App for ControlCenterApp {
         // Override eframe 0.31's unconditional window.set_visible(true) on frame 1 when launched with --background.
         if std::mem::take(&mut self.hide_on_first_frame) && !self.visible {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+
+        // Moved to a monitor with another scale: redraw icons for it instead of stretching them.
+        if self.icon_ppp != ctx.pixels_per_point() {
+            self.icon_ppp = ctx.pixels_per_point();
+            self.logo_tex = load_logo(ctx);
+            (self.macro_icons, self.screen_icons) = load_icons(ctx);
         }
 
         self.drain_tray_actions(ctx);
@@ -1475,52 +1486,54 @@ const MACRO_COLORS: &[Color32] = &[
     Color32::from_rgb(0x94, 0xe2, 0xd5),
 ];
 
-/// Reuses the firmware's generated 4-bit bitmaps, so the PC preview never drifts from the board.
-/// -> (macro presets with brand color, screen tab glyphs)
-fn load_icons(ctx: &egui::Context) -> (Vec<(egui::TextureHandle, u32)>, Vec<egui::TextureHandle>) {
-    let (bmps, table, tabs) = parse_macro_icons(include_str!("../../src/macro_icons.cpp"));
-    let load = |name: String, a4: &[u8], px: usize| {
-        let rgba: Vec<u8> = a4.iter().flat_map(|b| [b >> 4, b & 15]).flat_map(|n| [255, 255, 255, n * 17]).collect();
-        ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([px, px], &rgba), egui::TextureOptions::LINEAR)
-    };
-    let macros = table
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &(bi, brand))| Some((load(format!("macro_ico_{i}"), bmps.get(bi)?, 24), brand)))
-        .collect();
-    let screens = tabs.iter().enumerate().map(|(i, b)| load(format!("screen_ico_{i}"), b, 22)).collect();
-    (macros, screens)
+const SHEET_CELL: u32 = 96;
+const SHEET_COLS: u32 = 8;
+
+/// 8-bit masks of the board's icons, made by scripts/gen_macro_icons.py next to the firmware bitmaps:
+/// macro presets first, then one glyph per screen.
+fn icon_sheet() -> image::GrayImage {
+    image::load_from_memory(include_bytes!("../assets/icons.png")).expect("icons.png is embedded").into_luma8()
 }
 
-type IconData = (Vec<Vec<u8>>, Vec<(usize, u32)>, Vec<Vec<u8>>);
-
-/// -> (24 px bitmaps, preset table of (bitmap index, brand color), 22 px screen bitmaps).
-fn parse_macro_icons(src: &str) -> IconData {
-    let tbl_start = src.find("MACRO_PRESET_ICONS[").unwrap_or(src.len());
-    let tab_start = src.find("TAB_ICONS[").unwrap_or(src.len());
-    let chunks = |part: &str, len: usize| -> Vec<Vec<u8>> {
-        let bytes: Vec<u8> = part
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter_map(|t| t.strip_prefix("0x").and_then(|h| u8::from_str_radix(h, 16).ok()))
-            .collect();
-        bytes.chunks_exact(len).map(<[u8]>::to_vec).collect()
+/// -> (macro presets with brand color, screen tab glyphs), rasterized for the current display scale.
+fn load_icons(ctx: &egui::Context) -> (Vec<(egui::TextureHandle, u32)>, Vec<egui::TextureHandle>) {
+    let sheet = icon_sheet();
+    let px = (ICON * ctx.pixels_per_point()).round().clamp(16.0, SHEET_CELL as f32) as u32;
+    let load = |i: usize| {
+        let (col, row) = (i as u32 % SHEET_COLS, i as u32 / SHEET_COLS);
+        let cell = image::imageops::crop_imm(&sheet, col * SHEET_CELL, row * SHEET_CELL, SHEET_CELL, SHEET_CELL).to_image();
+        // Whole ratios average exact pixel blocks and stay on the icon grid; the rest need a real filter.
+        let mask = if SHEET_CELL % px == 0 {
+            image::imageops::thumbnail(&cell, px, px)
+        } else {
+            image::imageops::resize(&cell, px, px, image::imageops::FilterType::Lanczos3)
+        };
+        let rgba: Vec<u8> = mask.as_raw().iter().flat_map(|&a| [255, 255, 255, a]).collect();
+        let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
+        ctx.load_texture(format!("icon_{i}"), img, egui::TextureOptions::LINEAR)
     };
-    let bmps = chunks(&src[..tbl_start], 288);
-    let tabs = chunks(&src[tab_start..], 242);
-    let table_src = &src[tbl_start..];
-    let table_src = &table_src[..table_src.find("};").unwrap_or(table_src.len())];
-    let table = table_src
+    let brands = parse_brands(include_str!("../../src/macro_icons.cpp"));
+    let presets = brands.len();
+    let macros = brands.into_iter().enumerate().map(|(i, brand)| (load(i), brand)).collect();
+    (macros, (0..SCREEN_NAMES.len()).map(|i| load(presets + i)).collect())
+}
+
+fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let px = (LOGO * ctx.pixels_per_point()).round().max(16.0) as u32;
+    let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &render_rgba(px, None));
+    ctx.load_texture("cyd_logo", img, egui::TextureOptions::LINEAR)
+}
+
+/// Brand color (0 = none) of each macro preset, read from the firmware table so both always match.
+fn parse_brands(src: &str) -> Vec<u32> {
+    let table = &src[src.find("MACRO_PRESET_ICONS[").unwrap_or(src.len())..];
+    table[..table.find("};").unwrap_or(table.len())]
         .lines()
         .filter_map(|l| {
-            let l = l.trim().strip_prefix("{BMP[")?;
-            let idx = l[..l.find(']')?].parse().ok()?;
-            let brand = l.split(',').nth(2).map(|t| t.trim().trim_end_matches('}')).and_then(|t| {
-                t.strip_prefix("0x").map_or(t.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
-            })?;
-            Some((idx, brand))
+            let brand = l.trim().strip_prefix("{BMP[")?.split(',').nth(2)?.trim().trim_end_matches('}');
+            brand.strip_prefix("0x").map_or(brand.parse().ok(), |h| u32::from_str_radix(h, 16).ok())
         })
-        .collect();
-    (bmps, table, tabs)
+        .collect()
 }
 
 // ---- Design system: one spacing scale, one accent, label-left / control-right rows ----
@@ -1592,7 +1605,7 @@ fn icon_row(ui: &mut egui::Ui, icon: Option<egui::TextureId>, label: &str, hint:
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(id) = icon {
-                    ui.add(egui::Image::new((id, Vec2::splat(20.0))).tint(SUB));
+                    ui.add(egui::Image::new((id, Vec2::splat(ICON))).tint(SUB));
                     ui.add_space(4.0);
                 }
                 let fmt = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
@@ -1620,11 +1633,11 @@ fn nav_item(ui: &mut egui::Ui, icon: Option<egui::TextureId>, label: &str, activ
     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
     let fg = if active { TEXT } else { SUB };
     if let Some(id) = icon {
-        let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(22.0, 0.0), Vec2::splat(20.0));
+        let r = egui::Rect::from_center_size(rect.left_center() + Vec2::new(24.0, 0.0), Vec2::splat(ICON));
         egui::Image::new((id, r.size())).tint(if active { ACCENT } else { SUB }).paint_at(ui, r);
     }
     let font = if active { semi(13.5) } else { egui::FontId::proportional(13.5) };
-    ui.painter().text(rect.left_center() + Vec2::new(42.0, 0.0), egui::Align2::LEFT_CENTER, label, font, fg);
+    ui.painter().text(rect.left_center() + Vec2::new(46.0, 0.0), egui::Align2::LEFT_CENTER, label, font, fg);
     focus_ring(ui, &resp, 8);
     resp
 }
@@ -1816,11 +1829,19 @@ fn fmt_rate(kbs: f64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn test_parse_macro_icons_matches_firmware() {
-        let (bmps, table, tabs) = super::parse_macro_icons(include_str!("../../src/macro_icons.cpp"));
-        assert_eq!(table.len(), super::MACRO_ICON_NAMES.len(), "preset count drifted from MACRO_ICON_NAMES");
-        assert_eq!(tabs.len(), super::SCREEN_NAMES.len());
-        assert!(table.iter().all(|&(i, _)| i < bmps.len()));
-        assert_eq!(table[10].1, 0x5865F2, "discord brand color");
+    fn test_icons_match_firmware() {
+        let brands = super::parse_brands(include_str!("../../src/macro_icons.cpp"));
+        assert_eq!(brands.len(), super::MACRO_ICON_NAMES.len(), "preset count drifted from MACRO_ICON_NAMES");
+        assert_eq!(brands[10], 0x5865F2, "discord brand color");
+
+        let sheet = super::icon_sheet();
+        let cells = (brands.len() + super::SCREEN_NAMES.len()) as u32;
+        assert_eq!(sheet.width(), super::SHEET_COLS * super::SHEET_CELL);
+        assert_eq!(sheet.height(), cells.div_ceil(super::SHEET_COLS) * super::SHEET_CELL, "re-run gen_macro_icons.py");
+        for i in 0..cells {
+            let (x, y) = (i % super::SHEET_COLS * super::SHEET_CELL, i / super::SHEET_COLS * super::SHEET_CELL);
+            let cell = image::imageops::crop_imm(&sheet, x, y, super::SHEET_CELL, super::SHEET_CELL).to_image();
+            assert!(cell.pixels().any(|p| p.0[0] > 200), "icon {i} is empty");
+        }
     }
 }

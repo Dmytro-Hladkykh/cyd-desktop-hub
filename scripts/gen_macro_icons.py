@@ -1,17 +1,16 @@
 """Generate the Dock preset icons from Tabler Icons (MIT, https://tabler.io/icons).
 
-Usage: python scripts/gen_macro_icons.py <tabler-icons.ttf> <icons.json> <svg-dir>
+Usage: python scripts/gen_macro_icons.py <tabler-icons.ttf> <icons.json>
   tabler-icons.ttf  from @tabler/icons-webfont (dist/fonts), same version as the manifest
   icons.json        from @tabler/icons (codepoints)
-  svg-dir           outline SVGs from @tabler/icons (icons/outline/<name>.svg)
 
 Writes src/macro_icons.cpp (4-bit alpha bitmaps the firmware tints at draw time:
-Dock presets and the tab bar icons) and the PRESET_ICONS block in web/index.html (SVG paths for the panel picker).
+Dock presets and the tab bar icons) and app/assets/icons.png (large 8-bit masks of the same
+icons for the PC app: presets in MacroSlot.icon order, then one per ScreenId).
 Needs Pillow. Re-run after editing scripts/macro_icons.json.
 """
 import json
 import os
-import re
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -20,6 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIZE = 24        # Dock bitmap edge in px; Tabler draws on a 24 grid
 TAB_SIZE = 22    # tab bar icons
 OVERSAMPLE = 8   # render big, then box-filter down
+APP_SIZE = 96    # cell edge in app/assets/icons.png
+APP_COLS = 8
 
 
 def load_manifest():
@@ -56,16 +57,18 @@ def pack_a4(img):
     return bytes(out)
 
 
-def svg_body(path):
-    with open(path, encoding="utf-8") as f:
-        s = f.read()
-    inner = s[s.index(">", s.index("<svg")) + 1:s.rindex("</svg>")]
-    inner = re.sub(r'<path stroke="none" d="M0 0h24v24H0z" fill="none"\s*/>', "", inner)
-    return re.sub(r"\s+", " ", inner).strip()
+def write_app_sheet(names, render):
+    rows = (len(names) + APP_COLS - 1) // APP_COLS
+    sheet = Image.new("L", (APP_COLS * APP_SIZE, rows * APP_SIZE), 0)
+    for i, n in enumerate(names):
+        sheet.paste(render(n, APP_SIZE), (i % APP_COLS * APP_SIZE, i // APP_COLS * APP_SIZE))
+    out = os.path.join(ROOT, "app", "assets")
+    os.makedirs(out, exist_ok=True)
+    sheet.save(os.path.join(out, "icons.png"), optimize=True)
 
 
 def main():
-    ttf, icons_json, svg_dir = sys.argv[1:4]
+    ttf, icons_json = sys.argv[1:3]
     man = load_manifest()
     with open(icons_json, encoding="utf-8") as f:
         meta = json.load(f)
@@ -109,11 +112,13 @@ def main():
             c.append("        " + ", ".join(rows[i:i + TAB_SIZE]) + ",")
         c.append("    },")
     c.append("};")
+    c.append("")
     c.append("static_assert(MACRO_ICON_COUNT == %d, \"MACRO_ICON_COUNT mismatch\");" % len(man["icons"]))
     c.append("static_assert(SCREEN_COUNT == %d, \"SCREEN_COUNT mismatch\");" % len(man["tabs"]))
     c.append("")
     with open(os.path.join(ROOT, "src", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(c))
+    write_app_sheet([ic["name"] for ic in man["icons"]] + man["tabs"], render)
     print("icons: %d presets, %d bitmaps (%d bytes)" % (
         len(man["icons"]), len(names), len(names) * SIZE * SIZE // 2))
 

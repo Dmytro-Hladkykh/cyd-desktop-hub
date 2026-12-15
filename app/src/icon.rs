@@ -1,6 +1,36 @@
 /// Procedural RGBA icon matching the CYD Desktop Hub lavender->blue monitor logo + optional status dot.
+/// Also compiled into build.rs, which draws the .exe icon with it.
 pub fn render_rgba(size: u32, status: Option<&str>) -> Vec<u8> {
+    let big = render_raw(size * SS, status);
+    let row = (size * SS) as usize;
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            // Colors are weighted by alpha so transparent corners don't darken the edge.
+            let mut sum = [0u32; 4];
+            for sy in 0..SS as usize {
+                for sx in 0..SS as usize {
+                    let i = ((y * SS as usize + sy) * row + x * SS as usize + sx) * 4;
+                    let a = big[i + 3] as u32;
+                    for c in 0..3 {
+                        sum[c] += big[i + c] as u32 * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let a = sum[3].max(1);
+            out.extend([(sum[0] / a) as u8, (sum[1] / a) as u8, (sum[2] / a) as u8, (sum[3] / (SS * SS)) as u8]);
+        }
+    }
+    out
+}
+
+/// Supersampling factor: shapes are drawn hard-edged this many times larger, then averaged down.
+const SS: u32 = 4;
+
+fn render_raw(size: u32, status: Option<&str>) -> Vec<u8> {
     let s = size as f32;
+    let px = SS as f32;
     let r_outer = s * 0.25;
     let dot_col = status.and_then(|st| match st {
         "connected" => Some([166u8, 227, 161, 255]),
@@ -10,9 +40,9 @@ pub fn render_rgba(size: u32, status: Option<&str>) -> Vec<u8> {
         _ => None,
     });
     let dot_r = s * 0.20;
-    let dot_cx = s - dot_r - 1.5;
-    let dot_cy = s - dot_r - 1.5;
-    let border_w = (s * 0.04).max(1.2);
+    let dot_cx = s - dot_r - 1.5 * px;
+    let dot_cy = s - dot_r - 1.5 * px;
+    let border_w = (s * 0.04).max(1.2 * px);
 
     let mut out = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
@@ -48,7 +78,7 @@ pub fn render_rgba(size: u32, status: Option<&str>) -> Vec<u8> {
                 let dy = fy - dot_cy;
                 let d2 = dx * dx + dy * dy;
                 if d2 <= dot_r * dot_r {
-                    col = if d2 <= (dot_r - border_w).max(1.0).powi(2) {
+                    col = if d2 <= (dot_r - border_w).max(px).powi(2) {
                         dc
                     } else {
                         [17, 17, 27, 255]
