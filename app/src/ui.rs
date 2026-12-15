@@ -24,7 +24,7 @@ use crate::icon::render_rgba;
 use crate::media::encode_album_art;
 use crate::single_instance;
 use crate::tray::{TrayAction, TrayController};
-use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, pc_hostname, PIN_LENGTH};
+use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, open_url_safe, pc_hostname, PIN_LENGTH};
 
 // Neutral surfaces, one accent. Every text color is >= 4.5:1 on every surface it is used on.
 const SIDE: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x10);
@@ -46,6 +46,9 @@ const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
 /// Icon edge in points: the native Tabler grid, so strokes land on whole pixels at 100% scale.
 const ICON: f32 = 24.0;
 const LOGO: f32 = 32.0;
+/// Keys are issued on the dashboard, only to members of the API's Discord server.
+const HENRIK_DISCORD: &str = "https://discord.gg/X3GaVkX2YN";
+const HENRIK_DASHBOARD: &str = "https://api.henrikdev.xyz/dashboard/";
 /// Space between groups.
 const GAP: f32 = 16.0;
 
@@ -370,6 +373,7 @@ struct ControlCenterApp {
     riot_name: String,
     riot_tag: String,
     henrik_key_input: String,
+    key_guide: bool,
     dc_id: String,
     dc_secret: String,
 
@@ -463,6 +467,7 @@ impl ControlCenterApp {
             riot_name: cfg.riot_name,
             riot_tag: cfg.riot_tag,
             henrik_key_input: String::new(),
+            key_guide: false,
             dc_id: cfg.discord_id,
             dc_secret: cfg.discord_secret,
             scanning: false,
@@ -1215,6 +1220,11 @@ impl ControlCenterApp {
                 ui.add(field(&mut self.henrik_key_input, 232.0).password(true).hint_text(RichText::new(hint).color(MUTED)));
             });
             row(ui, "", None, |ui| {
+                let link = egui::Link::new(RichText::new(tr("key_how")).color(ACCENT));
+                if ui.add(link).clicked() {
+                    self.key_guide = true;
+                }
+                ui.add_space(8.0);
                 if primary_btn(ui, tr("val_save")).clicked() {
                     let key = self.henrik_key_input.trim().to_string();
                     self.agent.save_riot_config(
@@ -1251,6 +1261,33 @@ impl ControlCenterApp {
                 });
             }
         });
+    }
+
+    /// Steps to get a HenrikDev API key, in a small window over the Valorant tab.
+    fn render_key_guide(&mut self, ctx: &egui::Context) {
+        egui::Window::new(tr("key_how"))
+            .open(&mut self.key_guide)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(Frame::window(&ctx.style()).fill(BG).inner_margin(Margin::same(16)))
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                card(ui, None, |ui| {
+                    row(ui, tr("key_1"), Some((tr("key_1_hint"), SUB)), |ui| {
+                        if btn(ui, tr("key_1_btn")).clicked() {
+                            open_url_safe(HENRIK_DISCORD);
+                        }
+                    });
+                    row(ui, tr("key_2"), Some((tr("key_2_hint"), SUB)), |ui| {
+                        if primary_btn(ui, tr("key_2_btn")).clicked() {
+                            open_url_safe(HENRIK_DASHBOARD);
+                        }
+                    });
+                    row(ui, tr("key_3"), Some((tr("key_3_hint"), SUB)), |_| {});
+                    row(ui, tr("key_4"), Some((tr("key_4_hint"), SUB)), |_| {});
+                });
+            });
     }
 
     fn render_discord(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
@@ -1450,6 +1487,10 @@ impl eframe::App for ControlCenterApp {
                 });
             });
         });
+
+        if self.mode == ViewMode::Dashboard && self.tab == Tab::Valorant {
+            self.render_key_guide(ctx);
+        }
 
         if let Some((msg, is_err, _)) = self.save_toast.as_ref().filter(|t| Instant::now() < t.2) {
             egui::Area::new("toast".into()).order(egui::Order::Foreground).interactable(false).anchor(egui::Align2::RIGHT_TOP, [-24.0, 20.0]).show(ctx, |ui| {

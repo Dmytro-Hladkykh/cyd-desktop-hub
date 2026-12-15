@@ -50,6 +50,7 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 
 ## Tips & Troubleshooting
 
+- **VALORANT stats key:** join the [HenrikDev Discord server](https://discord.gg/X3GaVkX2YN), sign in to the [dashboard](https://api.henrikdev.xyz/dashboard/) with the same Discord account, create a **Basic** key and paste it into the **Valorant** tab of the app (**How to get a key** there shows the same steps).
 - **Exact CPU temperature:** works out of the box with no kernel drivers (exact GPU load/temp via Windows/NVML + approximate CPU ACPI fallback shown with `~`). For exact CPU package temp, run **LibreHardwareMonitor** (*Options → Remote Web Server*) or **HWiNFO64** (*Shared Memory Support*) — detected automatically.
 - **Discord mute/deafen sync (optional):** expand **Integrations (Optional)** in the PC app if you use the Dock *Mute Discord* / *Deafen Discord* presets. One-time setup: create an app at [discord.com/developers/applications](https://discord.com/developers/applications), under OAuth2 copy the Client ID and Client Secret and add the redirect `http://localhost`, paste both into the app and press **Connect**, then allow access in Discord. The secret stays on the PC; without this, Discord RPC stays idle and the buttons fall back to `Ctrl+Shift+M` / `Ctrl+Shift+D`.
 - **Touch calibration:** runs automatically on first boot and survives updates. To recalibrate anytime, hold **BOOT** for 3 seconds or click **Calibrate touch** in the web panel.
