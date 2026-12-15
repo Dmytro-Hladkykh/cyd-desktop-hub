@@ -44,9 +44,12 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
    & ([scriptblock]::Create((irm https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest/download/install.ps1))) -Uninstall
    ```
 
-![Web Settings](docs/web_admin.png)
-![Pairing](docs/pairing.png)
 ![Windows App](docs/app_pairing.png)
+![Pairing](docs/pairing.png)
+
+Mini web panel on the board:
+
+<img src="docs/web_admin.png" alt="Web Panel" width="480">
 
 ## Tips & Troubleshooting
 
