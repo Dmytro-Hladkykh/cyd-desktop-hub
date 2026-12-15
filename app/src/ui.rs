@@ -1001,7 +1001,10 @@ impl ControlCenterApp {
             row(ui, tr("night_clock"), Some((tr("night_hint"), SUB)), |ui| {
                 self.draft_dirty |= toggle(ui, &mut self.draft.night_clock).changed();
             });
-            if self.draft.night_clock || self.draft.autodim {
+            row(ui, tr("pc_off_clock"), Some((tr("pc_off_hint"), SUB)), |ui| {
+                self.draft_dirty |= toggle(ui, &mut self.draft.pc_off_clock).changed();
+            });
+            if self.draft.night_clock || self.draft.pc_off_clock || self.draft.autodim {
                 row(ui, tr("br_night"), None, |ui| preview |= percent_slider(ui, &mut self.draft.night_brightness, 1..=50));
             }
             if preview {

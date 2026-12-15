@@ -77,6 +77,7 @@ pub struct BoardSettings {
     pub enemy_stats: bool,
     pub rotation: u8,
     pub night_clock: bool,
+    pub pc_off_clock: bool,
     pub night_brightness: u8,
     pub theme: u8,
     pub custom_colors: Vec<String>,
@@ -99,6 +100,7 @@ impl Default for BoardSettings {
             enemy_stats: false,
             rotation: 0,
             night_clock: false,
+            pc_off_clock: true,
             night_brightness: 8,
             theme: 0,
             custom_colors: vec![
@@ -146,6 +148,7 @@ impl BoardSettings {
         if let Some(b) = v.get("enemy_stats").and_then(|x| x.as_bool()) { d.enemy_stats = b; }
         if let Some(n) = v.get("rotation").and_then(|x| x.as_u64()) { d.rotation = (n as u8) & 3; }
         if let Some(b) = v.get("night_clock").and_then(|x| x.as_bool()) { d.night_clock = b; }
+        if let Some(b) = v.get("pc_off_clock").and_then(|x| x.as_bool()) { d.pc_off_clock = b; }
         if let Some(n) = v.get("night_brightness").and_then(|x| x.as_u64()) { d.night_brightness = n.clamp(1, 50) as u8; }
         if let Some(n) = v.get("theme").and_then(|x| x.as_u64()) { d.theme = n.min(4) as u8; }
         if let Some(arr) = v.get("custom_colors").and_then(|x| x.as_array()) {
@@ -212,6 +215,7 @@ impl BoardSettings {
             "enemy_stats": self.enemy_stats,
             "rotation": self.rotation,
             "night_clock": self.night_clock,
+            "pc_off_clock": self.pc_off_clock,
             "night_brightness": self.night_brightness,
             "theme": self.theme,
             "custom_colors": self.custom_colors,
@@ -636,7 +640,7 @@ impl Agent {
             let mask = s.screen_mask();
             let now = Instant::now();
 
-            if (mask & BIT_WEATHER != 0 || s.night_clock) && (fw || next_wx.map_or(true, |t| now >= t)) {
+            if (mask & BIT_WEATHER != 0 || s.night_clock || s.pc_off_clock) && (fw || next_wx.map_or(true, |t| now >= t)) {
                 let doc = feeds.fetch_weather(s.lat, s.lon);
                 let ok = doc.get("valid").and_then(|v| v.as_bool()) == Some(true);
                 self.push_outbox(OutMsg::Text(doc.to_string()));
