@@ -9,6 +9,7 @@
 #include <WiFiUdp.h>
 #include <esp_http_server.h>
 #include <esp_random.h>
+#include <lwip/sockets.h>
 #include <math.h>
 #include <unistd.h>
 #include "web_page_gz.h"
@@ -926,6 +927,16 @@ static esp_err_t handleWs(httpd_req_t *req) {
 }
 #endif
 
+// TCP keep-alive drops dead peers; httpd_config_t has no keep_alive_* fields in this ESP-IDF (4.4).
+static esp_err_t onSessionOpen(httpd_handle_t, int fd) {
+    int on = 1, idle = 15, interval = 5, count = 3;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+    return ESP_OK;
+}
+
 static void onSessionClose(httpd_handle_t, int sockfd) {
     if (sockfd == s_wsFd) {
         s_wsFd = -1;
@@ -1285,11 +1296,8 @@ void webBegin(bool apMode) {
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 5;
     cfg.send_wait_timeout = 5;
-    cfg.keep_alive_enable = true;
-    cfg.keep_alive_idle = 15;
-    cfg.keep_alive_interval = 5;
-    cfg.keep_alive_count = 3;
     cfg.core_id = 0;
+    cfg.open_fn = onSessionOpen;
     cfg.close_fn = onSessionClose;
 
     if (httpd_start(&s_httpd, &cfg) != ESP_OK) {
