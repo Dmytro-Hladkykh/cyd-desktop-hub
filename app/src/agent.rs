@@ -45,6 +45,8 @@ const WS_POLL_SLICE: Duration = Duration::from_millis(40);
 const WEATHER_EVERY: Duration = Duration::from_secs(20 * 60);
 const TICKERS_EVERY: Duration = Duration::from_secs(5 * 60);
 const VAL_EVERY: Duration = Duration::from_secs(3 * 60);
+const FEED_RETRY: Duration = Duration::from_secs(60);
+const MAX_OUTBOX: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ScreenEntry {
@@ -238,6 +240,7 @@ pub struct AgentSnapshot {
     pub discord: DiscordSnapshot,
     pub settings: Option<BoardSettings>,
     pub settings_rev: u64,
+    pub settings_rejects: u64,
 }
 
 enum OutMsg {
@@ -260,6 +263,7 @@ struct AgentInner {
     board_fw: String,
     settings: Option<BoardSettings>,
     settings_rev: u64,
+    settings_rejects: u64,
     telemetry: PcTelemetry,
     game_running: bool,
     outbox: VecDeque<OutMsg>,
@@ -289,6 +293,7 @@ impl Agent {
             board_fw: String::new(),
             settings: None,
             settings_rev: 0,
+            settings_rejects: 0,
             telemetry: PcTelemetry::default(),
             game_running: false,
             outbox: VecDeque::new(),
@@ -365,7 +370,16 @@ impl Agent {
             discord: self.discord.snapshot(),
             settings: g.settings.clone(),
             settings_rev: g.settings_rev,
+            settings_rejects: g.settings_rejects,
         }
+    }
+
+    fn push_outbox(&self, msg: OutMsg) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.outbox.len() >= MAX_OUTBOX {
+            g.outbox.pop_front();
+        }
+        g.outbox.push_back(msg);
     }
 
     pub fn set_live_enabled(&self, enabled: bool) {
@@ -410,12 +424,12 @@ impl Agent {
         self.fire_change();
     }
 
-    pub fn push_settings(&self, s: BoardSettings, preview: bool) {
+    pub fn push_settings(&self, s: BoardSettings, preview: bool) -> bool {
         let payload = s.to_ws_payload(preview).to_string();
         let (loc_ch, tk_ch, val_ch) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if preview && g.status != "connected" {
-                return;
+            if g.status != "connected" {
+                return false;
             }
             let (lc, tc, vc) = if let Some(ref prev) = g.settings {
                 let pm = prev.screen_mask();
@@ -432,7 +446,7 @@ impl Agent {
                 g.settings = Some(s);
                 g.settings_rev += 1;
             }
-            if g.outbox.len() >= 32 {
+            if g.outbox.len() >= MAX_OUTBOX {
                 g.outbox.pop_front();
             }
             g.outbox.push_back(OutMsg::Text(payload));
@@ -446,6 +460,7 @@ impl Agent {
             }
             self.fire_change();
         }
+        true
     }
 
     pub fn push_macro_icon(&self, slot: u8, rgb565: Option<&[u8]>) {
@@ -466,7 +481,7 @@ impl Agent {
                     g.settings_rev += 1;
                 }
             }
-            if g.outbox.len() >= 32 {
+            if g.outbox.len() >= MAX_OUTBOX {
                 g.outbox.pop_front();
             }
             g.outbox.push_back(OutMsg::Binary(frame));
@@ -475,11 +490,7 @@ impl Agent {
     }
 
     pub fn trigger_touch_cal(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .outbox
-            .push_back(OutMsg::Text(r#"{"t":"cal"}"#.into()));
+        self.push_outbox(OutMsg::Text(r#"{"t":"cal"}"#.into()));
     }
 
     pub fn refresh_all_feeds(&self) {
@@ -595,9 +606,9 @@ impl Agent {
 
     fn feeds_loop(&self) {
         let feeds = FeedClient::new();
-        let mut last_wx: Option<Instant> = None;
-        let mut last_tk: Option<Instant> = None;
-        let mut last_val: Option<Instant> = None;
+        let mut next_wx: Option<Instant> = None;
+        let mut next_tk: Option<Instant> = None;
+        let mut next_val: Option<Instant> = None;
 
         while !self.stop.load(Ordering::Relaxed) {
             let (connected, fw, ft, fv) = {
@@ -625,38 +636,41 @@ impl Agent {
             let mask = s.screen_mask();
             let now = Instant::now();
 
-            if (mask & BIT_WEATHER != 0 || s.night_clock) && (fw || last_wx.map_or(true, |t| now.duration_since(t) >= WEATHER_EVERY)) {
-                let msg = feeds.fetch_weather(s.lat, s.lon).to_string();
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
-                last_wx = Some(Instant::now());
+            if (mask & BIT_WEATHER != 0 || s.night_clock) && (fw || next_wx.map_or(true, |t| now >= t)) {
+                let doc = feeds.fetch_weather(s.lat, s.lon);
+                let ok = doc.get("valid").and_then(|v| v.as_bool()) == Some(true);
+                self.push_outbox(OutMsg::Text(doc.to_string()));
+                next_wx = Some(Instant::now() + if ok { WEATHER_EVERY } else { FEED_RETRY });
             }
 
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
 
-            if (mask & BIT_TICKER != 0) && (ft || last_tk.map_or(true, |t| Instant::now().duration_since(t) >= TICKERS_EVERY)) {
-                let msg = feeds.fetch_tickers(&s.tickers).to_string();
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
-                last_tk = Some(Instant::now());
+            if (mask & BIT_TICKER != 0) && (ft || next_tk.map_or(true, |t| Instant::now() >= t)) {
+                let doc = feeds.fetch_tickers(&s.tickers);
+                let ok = doc
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .map_or(false, |arr| arr.iter().any(|it| it.get("valid").and_then(|v| v.as_bool()) == Some(true)));
+                self.push_outbox(OutMsg::Text(doc.to_string()));
+                next_tk = Some(Instant::now() + if ok { TICKERS_EVERY } else { FEED_RETRY });
             }
 
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
 
-            if (mask & BIT_VALORANT != 0) && (fv || last_val.map_or(true, |t| Instant::now().duration_since(t) >= VAL_EVERY)) {
+            if (mask & BIT_VALORANT != 0) && (fv || next_val.map_or(true, |t| Instant::now() >= t)) {
                 let c = self.cfg.snapshot();
                 if c.valorant_configured() {
-                    self.inner
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .outbox
-                        .push_back(OutMsg::Text(r#"{"t":"val","busy":true}"#.into()));
+                    self.push_outbox(OutMsg::Text(r#"{"t":"val","busy":true}"#.into()));
                 }
-                let msg = feeds.fetch_valorant(&c.riot_region, &c.riot_name, &c.riot_tag, &c.henrik_key).to_string();
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_back(OutMsg::Text(msg));
-                last_val = Some(Instant::now());
+                let doc = feeds.fetch_valorant(&c.riot_region, &c.riot_name, &c.riot_tag, &c.henrik_key);
+                let ok = doc.get("valid").and_then(|v| v.as_bool()) == Some(true)
+                    || doc.get("cfg").and_then(|v| v.as_bool()) == Some(false);
+                self.push_outbox(OutMsg::Text(doc.to_string()));
+                next_val = Some(Instant::now() + if ok { VAL_EVERY } else { FEED_RETRY });
             }
 
             let (l, cv) = &*self.feed_sig;
@@ -699,11 +713,9 @@ impl Agent {
             "ack" => {
                 if doc.get("ok").and_then(|v| v.as_bool()) == Some(false) {
                     log::warn!("board rejected settings update; re-syncing from board");
-                    self.inner
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .outbox
-                        .push_back(OutMsg::Text(r#"{"t":"get_settings"}"#.into()));
+                    self.inner.lock().unwrap_or_else(|e| e.into_inner()).settings_rejects += 1;
+                    self.push_outbox(OutMsg::Text(r#"{"t":"get_settings"}"#.into()));
+                    self.fire_change();
                 }
             }
             "cmd" => {

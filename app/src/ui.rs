@@ -115,8 +115,9 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
         eframe::NativeOptions { viewport, ..Default::default() },
         Box::new(move |cc| {
             setup_fonts_and_style(&cc.egui_ctx);
-            enable_windows_dark_titlebar(cc);
-            Ok(Box::new(ControlCenterApp::new(cc, agent, start_visible)))
+            let hwnd = extract_hwnd(cc);
+            enable_windows_dark_titlebar(hwnd);
+            Ok(Box::new(ControlCenterApp::new(cc, agent, start_visible, hwnd)))
         }),
     )
 }
@@ -156,26 +157,52 @@ fn setup_fonts_and_style(ctx: &egui::Context) {
     ctx.set_visuals(vis);
 }
 
-fn enable_windows_dark_titlebar(_cc: &eframe::CreationContext<'_>) {
+fn extract_hwnd(_cc: &eframe::CreationContext<'_>) -> isize {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-
         if let Ok(handle) = _cc.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                let hwnd = HWND(h.hwnd.get() as *mut _);
-                let val: i32 = 1;
-                unsafe {
-                    let _ = DwmSetWindowAttribute(
-                        hwnd,
-                        DWMWA_USE_IMMERSIVE_DARK_MODE,
-                        &val as *const _ as *const _,
-                        std::mem::size_of::<i32>() as u32,
-                    );
-                }
+                return h.hwnd.get();
             }
+        }
+    }
+    0
+}
+
+fn wake_win32_window(_hwnd: isize, _show_win: bool) {
+    #[cfg(windows)]
+    if _hwnd != 0 {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            PostMessageW, SetForegroundWindow, ShowWindowAsync, SW_SHOWNORMAL, WM_PAINT,
+        };
+        let h = HWND(_hwnd as *mut _);
+        unsafe {
+            if _show_win {
+                let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
+                let _ = SetForegroundWindow(h);
+            }
+            // Win32 RedrawWindow skips WM_PAINT on SW_HIDE windows; posting WM_PAINT wakes winit even while hidden.
+            let _ = PostMessageW(h, WM_PAINT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn enable_windows_dark_titlebar(_hwnd: isize) {
+    #[cfg(windows)]
+    if _hwnd != 0 {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        let hwnd = HWND(_hwnd as *mut _);
+        let val: i32 = 1;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &val as *const _ as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
         }
     }
 }
@@ -188,6 +215,7 @@ struct ControlCenterApp {
     logo_tex: egui::TextureHandle,
 
     visible: bool,
+    hide_on_first_frame: bool,
     mode: ViewMode,
     tab: Tab,
     autostart_on: bool,
@@ -197,11 +225,12 @@ struct ControlCenterApp {
     // Draft board settings synced over WebSocket
     draft: BoardSettings,
     draft_rev: u64,
+    last_rejects: u64,
     draft_dirty: bool,
     lat_str: String,
     lon_str: String,
     icon_paths: [String; 6],
-    save_toast: Option<(String, Instant)>,
+    save_toast: Option<(String, bool, Instant)>,
 
     // PC-only VALORANT & Discord credentials
     riot_region: String,
@@ -226,7 +255,7 @@ struct ControlCenterApp {
 }
 
 impl ControlCenterApp {
-    fn new(cc: &eframe::CreationContext<'_>, agent: Agent, start_visible: bool) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, agent: Agent, start_visible: bool, hwnd: isize) -> Self {
         let cfg = agent.cfg.snapshot();
         let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { cfg.autostart };
 
@@ -243,11 +272,12 @@ impl ControlCenterApp {
                 ctx_wake.send_viewport_cmd(ViewportCommand::Focus);
             }
             ctx_wake.request_repaint();
+            wake_win32_window(hwnd, show_win);
         });
 
-        // Wire agent status/settings changes directly to UI wakeup (tray sync + live refresh)
-        let ctx_agent = cc.egui_ctx.clone();
-        agent.add_on_change(Arc::new(move || ctx_agent.request_repaint()));
+        // Wire agent status/settings changes directly to UI wakeup (tray sync + live refresh, even while hidden)
+        let wake_agent = wake_ui.clone();
+        agent.add_on_change(Arc::new(move || wake_agent(false)));
 
         let act_s = tray_actions.clone();
         let wake_s = wake_ui.clone();
@@ -277,6 +307,7 @@ impl ControlCenterApp {
             tray_actions,
             logo_tex,
             visible: start_visible,
+            hide_on_first_frame: !start_visible,
             mode,
             tab: Tab::Status,
             autostart_on,
@@ -284,6 +315,7 @@ impl ControlCenterApp {
             quitting: false,
             draft,
             draft_rev: 0,
+            last_rejects: 0,
             draft_dirty: false,
             lat_str,
             lon_str,
@@ -314,7 +346,11 @@ impl ControlCenterApp {
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
-        self.save_toast = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+        self.save_toast = Some((msg.into(), false, Instant::now() + Duration::from_secs(3)));
+    }
+
+    fn toast_err(&mut self, msg: impl Into<String>) {
+        self.save_toast = Some((msg.into(), true, Instant::now() + Duration::from_secs(4)));
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
@@ -515,9 +551,12 @@ impl ControlCenterApp {
                 self.draft.lon = lon;
             }
         }
-        self.draft_dirty = false;
-        self.agent.push_settings(self.draft.clone(), false);
-        self.toast("Saved & pushed to display");
+        if self.agent.push_settings(self.draft.clone(), false) {
+            self.draft_dirty = false;
+            self.toast("Saved & pushed to display");
+        } else {
+            self.toast_err("Display offline — connect to save settings");
+        }
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
@@ -1136,6 +1175,11 @@ impl ControlCenterApp {
 
 impl eframe::App for ControlCenterApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Override eframe 0.31's unconditional window.set_visible(true) on frame 1 when launched with --background.
+        if std::mem::take(&mut self.hide_on_first_frame) && !self.visible {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+
         self.drain_tray_actions(ctx);
         self.poll_bg();
 
@@ -1147,6 +1191,11 @@ impl eframe::App for ControlCenterApp {
         }
 
         let snap = self.agent.snapshot();
+        if snap.settings_rejects != self.last_rejects {
+            self.last_rejects = snap.settings_rejects;
+            self.draft_dirty = false;
+            self.toast_err("Board rejected settings (check ticker/color/action)");
+        }
         self.sync_draft_from_board(&snap);
         self.autostart_on = self.agent.cfg.snapshot().autostart;
         if let Some(ref mut tray) = self.tray {
@@ -1162,9 +1211,9 @@ impl eframe::App for ControlCenterApp {
             .frame(Frame::NONE.fill(BG).inner_margin(Margin::symmetric(14, 8)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some((ref msg, until)) = self.save_toast {
+                    if let Some((ref msg, is_err, until)) = self.save_toast {
                         if Instant::now() < until {
-                            ui.label(RichText::new(msg).size(11.5).color(GREEN));
+                            ui.label(RichText::new(msg).size(11.5).color(if is_err { RED } else { GREEN }));
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

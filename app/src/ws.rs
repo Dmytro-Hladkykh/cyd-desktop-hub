@@ -260,6 +260,7 @@ impl WsClient {
             match self.stream.read(&mut tmp) {
                 Ok(0) => return Err(WsError::Closed),
                 Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e)
                     if (e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut)
                         && allow_timeout_at_zero

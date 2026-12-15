@@ -429,7 +429,7 @@ impl DiscordLink {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| code.to_string());
-                return Err(format!("token exchange failed: {why}"));
+                return Err(format!("token exchange failed ({code}): {why}"));
             }
             Err(e) => return Err(format!("token request failed: {e}")),
         };

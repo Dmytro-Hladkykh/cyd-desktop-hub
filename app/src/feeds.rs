@@ -74,7 +74,7 @@ impl FeedClient {
         );
         match self.get_json(&url, None) {
             Ok(doc) => parse_weather(&doc),
-            Err((code, _)) => json!({"t": "weather", "valid": false, "error": format!("Weather error {code}")}),
+            Err((code, _)) => json!({"t": "weather", "valid": false, "error": http_err_text(code, "Weather")}),
         }
     }
 
@@ -215,10 +215,10 @@ impl FeedClient {
             }
         };
         let Some(cur) = mmr_doc.get("data").and_then(|d| d.get("current_data")) else {
-            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR error 200"});
+            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR parse error"});
         };
         if cur.is_null() {
-            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR error 200"});
+            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR parse error"});
         }
 
         let rank = cur.get("currenttierpatched").and_then(|v| v.as_str()).unwrap_or("Unrated").to_ascii_uppercase();
@@ -412,7 +412,7 @@ fn weekday_from_iso(iso: &str) -> i32 {
 
 pub fn parse_weather(doc: &Value) -> Value {
     let Some(cur) = doc.get("current").and_then(|v| v.as_object()) else {
-        return json!({"t": "weather", "valid": false, "error": "Weather error 200"});
+        return json!({"t": "weather", "valid": false, "error": "Weather parse error"});
     };
     let daily = doc.get("daily");
     let mut days = Vec::with_capacity(3);
