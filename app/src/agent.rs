@@ -550,7 +550,8 @@ impl Agent {
                             }
                         }
                     }
-                    self.wait_for_wake(RETRY_BACKOFF);
+                    let backoff = if fails == 1 { Duration::from_secs(1) } else { RETRY_BACKOFF };
+                    self.wait_for_wake(backoff);
                 }
             }
         }

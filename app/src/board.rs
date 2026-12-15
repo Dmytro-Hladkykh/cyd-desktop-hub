@@ -167,7 +167,12 @@ impl BoardClient {
     }
 
     pub fn pair_start(&self) -> Result<Value, BoardError> {
-        Self::handle_resp(self.http.post(&self.url("/api/pair/start")).call())
+        Self::handle_resp(
+            self.http
+                .post(&self.url("/api/pair/start"))
+                .set("Connection", "close")
+                .call(),
+        )
     }
 
     pub fn pair(&mut self, code: &str, name: &str) -> Result<Value, BoardError> {
@@ -176,6 +181,7 @@ impl BoardClient {
         let res = self
             .http
             .post(&self.url("/api/pair"))
+            .set("Connection", "close")
             .set("Content-Type", "application/json")
             .send_string(&body.to_string());
         match res {
@@ -198,7 +204,7 @@ impl BoardClient {
     }
 
     pub fn agent_config(&self) -> Result<Value, BoardError> {
-        let mut req = self.http.get(&self.url("/api/agent-config"));
+        let mut req = self.http.get(&self.url("/api/agent-config")).set("Connection", "close");
         if !self.token.is_empty() {
             req = req.set("X-CYD-Token", &self.token);
         }
@@ -209,7 +215,8 @@ impl BoardClient {
         let mut req = self
             .http
             .post(&self.url("/api/pc"))
-            .timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(3))
+            .set("Connection", "close")
             .set("Content-Type", "application/json");
         if !self.token.is_empty() {
             req = req.set("X-CYD-Token", &self.token);
@@ -227,6 +234,7 @@ impl BoardClient {
             .http
             .post(&self.url("/api/media-art"))
             .timeout(Duration::from_secs(4))
+            .set("Connection", "close")
             .set("Content-Type", "text/plain");
         if !self.token.is_empty() {
             req = req.set("X-CYD-Token", &self.token);
