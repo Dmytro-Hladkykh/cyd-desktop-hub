@@ -8,7 +8,6 @@ namespace {
 
 struct Widgets {
     lv_obj_t *btns[MACRO_COUNT], *icoBg[MACRO_COUNT], *img[MACRO_COUNT];
-    lv_obj_t *togDot[MACRO_COUNT], *togKnob[MACRO_COUNT];
     lv_obj_t *overlay, *overlay_ip;
 } S;
 
@@ -69,20 +68,6 @@ void applyMacroVisual(int i) {
     lv_obj_set_style_border_opa(S.btns[i], active ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(
         S.btns[i], active ? lv_color_mix(COL(th.base), COL(col), 40) : COL(th.surface0), LV_STATE_PRESSED);
-
-    if (S.togDot[i]) {
-        lv_obj_update_flag(S.togDot[i], LV_OBJ_FLAG_HIDDEN, !m.toggle);
-        if (m.toggle) {
-            uint32_t tc = active ? th.crust : col;
-            lv_obj_set_style_border_color(S.togDot[i], COL(tc), 0);
-            lv_obj_set_style_bg_color(S.togDot[i], COL(tc), 0);
-            lv_obj_set_style_bg_opa(S.togDot[i], LV_OPA_30, 0);
-            if (S.togKnob[i]) {
-                lv_obj_set_style_bg_color(S.togKnob[i], COL(tc), 0);
-                lv_obj_align(S.togKnob[i], active ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, active ? -1 : 1, 0);
-            }
-        }
-    }
 }
 
 void onMacroClick(lv_event_t *e) {
@@ -145,20 +130,9 @@ void uiDeckBuild(lv_obj_t *tile) {
         lv_obj_t *im = lv_image_create(ib);
         lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE);
 
-        lv_obj_t *tp = mkBox(c);
-        lv_obj_set_size(tp, 12, 7);
-        lv_obj_set_style_radius(tp, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_border_width(tp, 1, 0);
-        lv_obj_align(tp, LV_ALIGN_TOP_RIGHT, 0, 0);
-        lv_obj_add_flag(tp, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *tk = circle(tp, 0, 0, 3, th.text);
-        lv_obj_align(tk, LV_ALIGN_LEFT_MID, 1, 0);
-
         S.btns[i] = c;
         S.icoBg[i] = ib;
         S.img[i] = im;
-        S.togDot[i] = tp;
-        S.togKnob[i] = tk;
     }
     S.overlay = mkOverlay(tile, th.yellow, LV_SYMBOL_KEYBOARD, T(S_PC_OFFLINE), &S.overlay_ip, T(S_PC_OFFLINE_HINT));
     uiDeckSetOverlay(!g_ui.pcOnline, g_ui.offlineUrl);
