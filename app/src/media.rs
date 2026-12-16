@@ -57,7 +57,7 @@ struct Inner {
     art_tries: u32,
 }
 
-/// Center-crop and convert raw image bytes into LVGL RGB565 (LV_COLOR_16_SWAP=1, big-endian).
+/// Center-crop and convert raw image bytes into LVGL 9 little-endian RGB565.
 pub fn encode_album_art(raw: &[u8], size: u32) -> Vec<u8> {
     if raw.is_empty() {
         return Vec::new();
@@ -70,8 +70,7 @@ pub fn encode_album_art(raw: &[u8], size: u32) -> Vec<u8> {
     for p in rgb.pixels() {
         let [r, g, b] = p.0;
         let v: u16 = (((r as u16) & 0xF8) << 8) | (((g as u16) & 0xFC) << 3) | ((b as u16) >> 3);
-        out.push((v >> 8) as u8);
-        out.push((v & 0xFF) as u8);
+        out.extend_from_slice(&v.to_le_bytes());
     }
     out
 }
@@ -356,15 +355,15 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_album_art_rgb565_swapped() {
+    fn test_encode_album_art_rgb565_le() {
         let mut img = image::RgbImage::new(2, 2);
         for p in img.pixels_mut() {
-            *p = image::Rgb([0xF8, 0x00, 0x00]); // pure red -> RGB565 0xF800 -> BE [0xF8, 0x00]
+            *p = image::Rgb([0xF8, 0x00, 0x00]); // pure red -> RGB565 0xF800 -> LE [0x00, 0xF8]
         }
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let out = encode_album_art(&png.into_inner(), 4);
         assert_eq!(out.len(), 4 * 4 * 2);
-        assert_eq!(&out[0..2], &[0xF8, 0x00]);
+        assert_eq!(&out[0..2], &[0x00, 0xF8]);
     }
 }

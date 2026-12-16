@@ -13,6 +13,7 @@ mod icon;
 mod ipc;
 mod macros;
 mod media;
+mod protocol_gen;
 mod single_instance;
 mod telemetry;
 mod tray;

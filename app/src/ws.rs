@@ -35,6 +35,7 @@ impl std::fmt::Display for WsError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WsFrame {
+    #[allow(dead_code)]
     Text(String),
     Binary(Vec<u8>),
     Pong,
@@ -228,6 +229,7 @@ impl WsClient {
         Ok(Self { stream, buf: leftover })
     }
 
+    #[allow(dead_code)]
     pub fn send_text(&mut self, text: &str) -> Result<(), WsError> {
         self.send_raw(0x1, text.as_bytes())
     }

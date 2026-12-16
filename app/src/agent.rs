@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::audio;
 use crate::autostart;
@@ -15,10 +15,11 @@ use crate::discord::{DiscordLink, DiscordSnapshot};
 use crate::feeds::FeedClient;
 use crate::i18n::set_lang;
 use crate::macros::{execute_action, execute_media_cmd};
-use crate::media::MediaWatcher;
+use crate::media::{MediaPayload, MediaWatcher};
+use crate::protocol_gen as proto;
 use crate::telemetry::{PcTelemetry, Telemetry};
 use crate::utils::normalize_host;
-use crate::valorant::{GameWatcher, LiveMatch};
+use crate::valorant::{GameWatcher, LiveMatch, LivePayload};
 use crate::ws::{WsClient, WsError, WsFrame};
 
 pub const SCR_WEATHER: u8 = 0;
@@ -135,99 +136,78 @@ impl BoardSettings {
         if mask == 0 { 1 } else { mask }
     }
 
-    pub fn from_json(v: &Value) -> Self {
+    pub fn from_proto(p: &proto::BoardSettings) -> Self {
         let mut d = Self::default();
-        if let Some(s) = v.get("city").and_then(|x| x.as_str()) { d.city = s.to_string(); }
-        if let Some(n) = v.get("lat").and_then(|x| x.as_f64()) { d.lat = n; }
-        if let Some(n) = v.get("lon").and_then(|x| x.as_f64()) { d.lon = n; }
-        if let Some(s) = v.get("tz").and_then(|x| x.as_str()) { d.tz = s.to_string(); }
-        if let Some(n) = v.get("brightness").and_then(|x| x.as_u64()) { d.brightness = n.clamp(10, 100) as u8; }
-        if let Some(b) = v.get("autodim").and_then(|x| x.as_bool()) { d.autodim = b; }
-        if let Some(b) = v.get("autoswitch").and_then(|x| x.as_bool()) { d.autoswitch = b; }
-        if let Some(s) = v.get("lang").and_then(|x| x.as_str()) { d.lang = if s == "uk" { "uk".into() } else { "en".into() }; }
-        if let Some(b) = v.get("enemy_stats").and_then(|x| x.as_bool()) { d.enemy_stats = b; }
-        if let Some(n) = v.get("rotation").and_then(|x| x.as_u64()) { d.rotation = (n as u8) & 3; }
-        if let Some(b) = v.get("night_clock").and_then(|x| x.as_bool()) { d.night_clock = b; }
-        if let Some(b) = v.get("pc_off_clock").and_then(|x| x.as_bool()) { d.pc_off_clock = b; }
-        if let Some(n) = v.get("night_brightness").and_then(|x| x.as_u64()) { d.night_brightness = n.clamp(1, 50) as u8; }
-        if let Some(n) = v.get("theme").and_then(|x| x.as_u64()) { d.theme = n.min(4) as u8; }
-        if let Some(arr) = v.get("custom_colors").and_then(|x| x.as_array()) {
-            if arr.len() == 5 {
-                d.custom_colors = arr.iter().map(|x| x.as_str().unwrap_or("#1e1e2e").to_string()).collect();
-            }
-        }
-        if let Some(arr) = v.get("screens").and_then(|x| x.as_array()) {
-            if arr.len() == 8 {
-                d.screens = arr
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| ScreenEntry {
-                        id: x.get("id").and_then(|v| v.as_u64()).unwrap_or(i as u64) as u8,
-                        on: x.get("on").and_then(|v| v.as_bool()).unwrap_or(true),
-                    })
-                    .collect();
-            }
-        }
-        if let Some(arr) = v.get("tickers").and_then(|x| x.as_array()) {
-            if arr.len() == 4 {
-                d.tickers = arr.iter().map(|x| x.as_str().unwrap_or("BTC").to_string()).collect();
-            }
-        }
-        if let Some(arr) = v.get("macros").and_then(|x| x.as_array()) {
-            if arr.len() == 6 {
-                d.macros = arr
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| MacroEntry {
-                        action: x.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        icon: x.get("icon").and_then(|v| v.as_u64()).unwrap_or(0) as u8,
-                        color: x.get("color").and_then(|v| v.as_u64()).unwrap_or((i % 6) as u64) as u8,
-                        toggle: x.get("toggle").and_then(|v| v.as_bool()).unwrap_or(false),
-                        has_icon: x.get("has_icon").and_then(|v| v.as_bool()).unwrap_or(false),
-                    })
-                    .collect();
-            }
-        }
+        d.city = p.city.clone();
+        d.lat = f64::from(p.lat);
+        d.lon = f64::from(p.lon);
+        d.tz = p.tz.clone();
+        d.brightness = p.brightness.clamp(10, 100);
+        d.autodim = p.autodim;
+        d.autoswitch = p.autoswitch;
+        d.lang = if p.lang == 1 { "uk" } else { "en" }.into();
+        d.enemy_stats = p.enemy_stats;
+        d.rotation = p.rotation & 3;
+        d.night_clock = p.night_clock;
+        d.pc_off_clock = p.pc_off_clock;
+        d.night_brightness = p.night_brightness.clamp(1, 50);
+        d.theme = p.theme.min(4);
+        d.custom_colors = p.custom_colors.iter().map(|c| format!("#{:06x}", c & 0xFFFFFF)).collect();
+        d.screens = p.screens.iter().map(|s| ScreenEntry { id: s.id, on: s.on }).collect();
+        d.tickers = p.tickers.to_vec();
+        d.macros = p
+            .macros
+            .iter()
+            .map(|m| MacroEntry {
+                action: m.action.clone(),
+                icon: m.icon,
+                color: m.color,
+                toggle: m.toggle,
+                has_icon: m.has_icon,
+            })
+            .collect();
         d
     }
 
-    pub fn to_ws_payload(&self, preview: bool) -> Value {
-        if preview {
-            return json!({
-                "t": "settings",
-                "preview": true,
-                "brightness": self.brightness,
-                "night_brightness": self.night_brightness,
-                "theme": self.theme,
-                "custom_colors": self.custom_colors,
-            });
+    pub fn to_proto(&self) -> proto::BoardSettings {
+        let mut out = proto::BoardSettings {
+            city: self.city.clone(),
+            lat: self.lat as f32,
+            lon: self.lon as f32,
+            tz: self.tz.clone(),
+            brightness: self.brightness.clamp(10, 100),
+            autodim: self.autodim,
+            autoswitch: self.autoswitch,
+            lang: u8::from(self.lang == "uk"),
+            enemy_stats: self.enemy_stats,
+            rotation: self.rotation & 3,
+            night_clock: self.night_clock,
+            pc_off_clock: self.pc_off_clock,
+            night_brightness: self.night_brightness.clamp(1, 50),
+            theme: self.theme.min(4),
+            ..Default::default()
+        };
+        for (i, hex) in self.custom_colors.iter().take(5).enumerate() {
+            if let Ok(v) = u32::from_str_radix(hex.trim().trim_start_matches('#'), 16) {
+                out.custom_colors[i] = v & 0xFFFFFF;
+            }
         }
-        json!({
-            "t": "settings",
-            "city": self.city,
-            "lat": self.lat,
-            "lon": self.lon,
-            "tz": self.tz,
-            "brightness": self.brightness,
-            "autodim": self.autodim,
-            "autoswitch": self.autoswitch,
-            "lang": self.lang,
-            "enemy_stats": self.enemy_stats,
-            "rotation": self.rotation,
-            "night_clock": self.night_clock,
-            "pc_off_clock": self.pc_off_clock,
-            "night_brightness": self.night_brightness,
-            "theme": self.theme,
-            "custom_colors": self.custom_colors,
-            "screens": self.screens,
-            "tickers": self.tickers,
-            "macros": self.macros.iter().map(|m| json!({
-                "action": m.action,
-                "icon": m.icon,
-                "color": m.color,
-                "toggle": m.toggle,
-            })).collect::<Vec<_>>(),
-        })
+        for (i, s) in self.screens.iter().take(8).enumerate() {
+            out.screens[i] = proto::ScreenEntry { id: s.id, on: s.on };
+        }
+        for (i, tk) in self.tickers.iter().take(4).enumerate() {
+            out.tickers[i] = tk.clone();
+        }
+        for (i, m) in self.macros.iter().take(6).enumerate() {
+            out.macros[i] = proto::MacroSlot {
+                action: m.action.clone(),
+                icon: m.icon,
+                color: m.color,
+                toggle: m.toggle,
+                has_icon: m.has_icon,
+            };
+        }
+        out
     }
 }
 
@@ -245,11 +225,6 @@ pub struct AgentSnapshot {
     pub settings: Option<BoardSettings>,
     pub settings_rev: u64,
     pub settings_rejects: u64,
-}
-
-enum OutMsg {
-    Text(String),
-    Binary(Vec<u8>),
 }
 
 struct FeedTrigger {
@@ -270,7 +245,7 @@ struct AgentInner {
     settings_rejects: u64,
     telemetry: PcTelemetry,
     game_running: bool,
-    outbox: VecDeque<OutMsg>,
+    outbox: VecDeque<Vec<u8>>,
     on_change: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -378,7 +353,7 @@ impl Agent {
         }
     }
 
-    fn push_outbox(&self, msg: OutMsg) {
+    fn push_outbox(&self, msg: Vec<u8>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.outbox.len() >= MAX_OUTBOX {
             g.outbox.pop_front();
@@ -429,7 +404,10 @@ impl Agent {
     }
 
     pub fn push_settings(&self, s: BoardSettings, preview: bool) -> bool {
-        let payload = s.to_ws_payload(preview).to_string();
+        let payload = proto::encode_frame(&proto::Frame::SettingsPush(proto::SettingsPush {
+            preview,
+            settings: s.to_proto(),
+        }));
         let (loc_ch, tk_ch, val_ch) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.status != "connected" {
@@ -453,7 +431,7 @@ impl Agent {
             if g.outbox.len() >= MAX_OUTBOX {
                 g.outbox.pop_front();
             }
-            g.outbox.push_back(OutMsg::Text(payload));
+            g.outbox.push_back(payload);
             (lc, tc, vc)
         };
         if !preview {
@@ -472,7 +450,7 @@ impl Agent {
             return;
         }
         let mut frame = Vec::with_capacity(2 + rgb565.map_or(0, |b| b.len()));
-        frame.push(0x02);
+        frame.push(proto::OP_MACRO_ICON);
         frame.push(slot);
         if let Some(bytes) = rgb565 {
             frame.extend_from_slice(bytes);
@@ -488,13 +466,13 @@ impl Agent {
             if g.outbox.len() >= MAX_OUTBOX {
                 g.outbox.pop_front();
             }
-            g.outbox.push_back(OutMsg::Binary(frame));
+            g.outbox.push_back(frame);
         }
         self.fire_change();
     }
 
     pub fn trigger_touch_cal(&self) {
-        self.push_outbox(OutMsg::Text(r#"{"t":"cal"}"#.into()));
+        self.push_outbox(proto::encode_frame(&proto::Frame::TriggerTouchCal));
     }
 
     pub fn refresh_all_feeds(&self) {
@@ -642,9 +620,9 @@ impl Agent {
 
             if (mask & BIT_WEATHER != 0 || s.night_clock || s.pc_off_clock) && (fw || next_wx.map_or(true, |t| now >= t)) {
                 let doc = feeds.fetch_weather(s.lat, s.lon);
-                let ok = doc.get("valid").and_then(|v| v.as_bool()) == Some(true);
-                self.push_outbox(OutMsg::Text(doc.to_string()));
-                next_wx = Some(Instant::now() + if ok { WEATHER_EVERY } else { FEED_RETRY });
+                let wx = weather_json_to_proto(&doc);
+                self.push_outbox(proto::encode_frame(&proto::Frame::WeatherUpdate(wx.clone())));
+                next_wx = Some(Instant::now() + if wx.valid { WEATHER_EVERY } else { FEED_RETRY });
             }
 
             if self.stop.load(Ordering::Relaxed) {
@@ -653,11 +631,9 @@ impl Agent {
 
             if (mask & BIT_TICKER != 0) && (ft || next_tk.map_or(true, |t| Instant::now() >= t)) {
                 let doc = feeds.fetch_tickers(&s.tickers);
-                let ok = doc
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .map_or(false, |arr| arr.iter().any(|it| it.get("valid").and_then(|v| v.as_bool()) == Some(true)));
-                self.push_outbox(OutMsg::Text(doc.to_string()));
+                let tk = tickers_json_to_proto(&doc);
+                let ok = tk.items.iter().any(|it| it.valid);
+                self.push_outbox(proto::encode_frame(&proto::Frame::TickersUpdate(tk)));
                 next_tk = Some(Instant::now() + if ok { TICKERS_EVERY } else { FEED_RETRY });
             }
 
@@ -668,12 +644,13 @@ impl Agent {
             if (mask & BIT_VALORANT != 0) && (fv || next_val.map_or(true, |t| Instant::now() >= t)) {
                 let c = self.cfg.snapshot();
                 if c.valorant_configured() {
-                    self.push_outbox(OutMsg::Text(r#"{"t":"val","busy":true}"#.into()));
+                    let busy = proto::ValorantUpdate { busy: true, ..Default::default() };
+                    self.push_outbox(proto::encode_frame(&proto::Frame::ValorantUpdate(busy)));
                 }
                 let doc = feeds.fetch_valorant(&c.riot_region, &c.riot_name, &c.riot_tag, &c.henrik_key);
-                let ok = doc.get("valid").and_then(|v| v.as_bool()) == Some(true)
-                    || doc.get("cfg").and_then(|v| v.as_bool()) == Some(false);
-                self.push_outbox(OutMsg::Text(doc.to_string()));
+                let val = valorant_json_to_proto(&doc);
+                let ok = val.valid || !val.configured;
+                self.push_outbox(proto::encode_frame(&proto::Frame::ValorantUpdate(val)));
                 next_val = Some(Instant::now() + if ok { VAL_EVERY } else { FEED_RETRY });
             }
 
@@ -685,45 +662,43 @@ impl Agent {
         }
     }
 
-    fn handle_ws_text(&self, txt: &str, gen: u64, fast_sync: &mut bool) {
-        let Ok(doc) = serde_json::from_str::<Value>(txt) else { return };
-        let kind = doc.get("t").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "settings" => {
-                let fw = doc.get("fw").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let id = doc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if let Some(sv) = doc.get("settings") {
-                    let parsed = BoardSettings::from_json(sv);
-                    {
-                        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if g.board_gen != gen {
-                            return;
-                        }
-                        if !fw.is_empty() { g.board_fw = fw; }
-                        g.settings = Some(parsed.clone());
-                        g.settings_rev += 1;
-                    }
-                    if !id.is_empty() {
-                        self.cfg.update_and_save(|c| {
-                            if c.id.is_empty() { c.id = id; }
-                        });
-                    }
-                    self.sync_media_watcher();
-                    self.sync_live_config();
-                    self.set_feeds_connected(true);
-                    self.fire_change();
+    fn handle_ws_binary(&self, data: &[u8], gen: u64, fast_sync: &mut bool) {
+        let Some(frame) = proto::decode_frame(data) else { return };
+        match frame {
+            proto::Frame::BoardHello(h) => {
+                if h.proto != proto::PROTO_VERSION {
+                    log::warn!("board protocol v{} != PC v{}", h.proto, proto::PROTO_VERSION);
                 }
+                let parsed = BoardSettings::from_proto(&h.settings);
+                {
+                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.board_gen != gen {
+                        return;
+                    }
+                    if !h.fw.is_empty() { g.board_fw = h.fw; }
+                    g.settings = Some(parsed);
+                    g.settings_rev += 1;
+                }
+                if !h.id.is_empty() {
+                    self.cfg.update_and_save(|c| {
+                        if c.id.is_empty() { c.id = h.id; }
+                    });
+                }
+                self.sync_media_watcher();
+                self.sync_live_config();
+                self.set_feeds_connected(true);
+                self.fire_change();
             }
-            "ack" => {
-                if doc.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            proto::Frame::SettingsAck(a) => {
+                if !a.ok {
                     log::warn!("board rejected settings update; re-syncing from board");
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).settings_rejects += 1;
-                    self.push_outbox(OutMsg::Text(r#"{"t":"get_settings"}"#.into()));
+                    self.push_outbox(proto::encode_frame(&proto::Frame::GetSettings));
                     self.fire_change();
                 }
             }
-            "cmd" => {
-                let cmd = doc.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+            proto::Frame::BoardCmd(c) => {
+                let cmd = c.cmd.as_str();
                 if cmd == "refresh:val" {
                     self.trigger_feeds(false, false, true);
                 } else if cmd == "refresh:all" {
@@ -794,16 +769,12 @@ impl Agent {
                             break;
                         }
 
-                        // 1. Drain outbound UI/Feed messages (re-queue front on transient send error)
+                        // 1. Drain outbound UI/Feed binary frames (re-queue front on transient send error)
                         let mut io_err = false;
                         loop {
                             let msg = self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.pop_front();
                             let Some(m) = msg else { break };
-                            let res = match &m {
-                                OutMsg::Text(s) => ws.send_text(s),
-                                OutMsg::Binary(b) => ws.send_binary(b),
-                            };
-                            if let Err(e) = res {
+                            if let Err(e) = ws.send_binary(&m) {
                                 log::info!("ws send failed: {e}");
                                 self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.push_front(m);
                                 io_err = true;
@@ -816,8 +787,8 @@ impl Agent {
 
                         // 2. Poll incoming WS frames (instant <10 ms button response!)
                         match ws.poll_frame(WS_POLL_SLICE) {
-                            Ok(Some(WsFrame::Text(txt))) => {
-                                self.handle_ws_text(&txt, gen, &mut fast_sync);
+                            Ok(Some(WsFrame::Binary(bin))) => {
+                                self.handle_ws_binary(&bin, gen, &mut fast_sync);
                                 if fast_sync {
                                     next_tel = Instant::now() + FAST_SYNC_INTERVAL;
                                 }
@@ -864,28 +835,45 @@ impl Agent {
                                 false
                             };
 
-                            let mut payload = serde_json::to_value(&tel).unwrap_or_else(|_| json!({"cpu":0.0,"ram":0.0}));
-                            payload["t"] = json!("pc");
-                            payload["game"] = json!(if game_running { "valorant" } else { "" });
-                            if let Some(lv) = self.live.latest() {
-                                if let Ok(v) = serde_json::to_value(&lv) { payload["live"] = v; }
-                            }
-                            if let Some(md) = self.media.latest() {
-                                if let Ok(v) = serde_json::to_value(&md) { payload["media"] = v; }
+                            let mut flags = 0u8;
+                            if game_running {
+                                flags |= proto::PC_FLAG_GAME_VAL;
                             }
                             if need_audio {
                                 let ms = audio::get_mute_states();
-                                if let Some(a) = ms.audio_muted { payload["audio_muted"] = json!(a); }
-                                if let Some(m) = ms.mic_muted { payload["mic_muted"] = json!(m); }
+                                if let Some(a) = ms.audio_muted {
+                                    flags |= proto::PC_FLAG_HAS_AUDIO;
+                                    if a { flags |= proto::PC_FLAG_AUDIO_MUTED; }
+                                }
+                                if let Some(m) = ms.mic_muted {
+                                    flags |= proto::PC_FLAG_HAS_MIC;
+                                    if m { flags |= proto::PC_FLAG_MIC_MUTED; }
+                                }
                             }
                             if need_discord {
                                 if let Some((dm, dd)) = self.discord.wire_state() {
-                                    payload["discord_mute"] = json!(dm);
-                                    payload["discord_deaf"] = json!(dd);
+                                    flags |= proto::PC_FLAG_HAS_DISCORD;
+                                    if dm { flags |= proto::PC_FLAG_DISCORD_MUTE; }
+                                    if dd { flags |= proto::PC_FLAG_DISCORD_DEAF; }
                                 }
                             }
 
-                            if let Err(e) = ws.send_text(&payload.to_string()) {
+                            let pc_frame = proto::encode_frame(&proto::Frame::PcUpdate(proto::PcUpdate {
+                                cpu: tel.cpu as f32,
+                                cpu_t: tel.cpu_t as f32,
+                                cpu_t_approx: tel.cpu_t_approx == Some(true),
+                                gpu: tel.gpu as f32,
+                                gpu_t: tel.gpu_t as f32,
+                                ram: tel.ram as f32,
+                                ram_gb: tel.ram_gb.clone(),
+                                net_up: tel.net_up as f32,
+                                net_down: tel.net_down as f32,
+                                flags,
+                                live: self.live.latest().as_ref().map(live_payload_to_proto),
+                                media: self.media.latest().as_ref().map(media_payload_to_proto),
+                            }));
+
+                            if let Err(e) = ws.send_binary(&pc_frame) {
                                 log::info!("ws pc push failed: {e}");
                                 break;
                             }
@@ -898,7 +886,7 @@ impl Agent {
                                         sent_art = Some(sig);
                                     } else {
                                         let mut bin = Vec::with_capacity(1 + art_bytes.len());
-                                        bin.push(0x01);
+                                        bin.push(proto::OP_MEDIA_ART);
                                         bin.extend_from_slice(&art_bytes);
                                         if ws.send_binary(&bin).is_ok() {
                                             sent_art = Some(sig);
@@ -985,5 +973,149 @@ impl Agent {
             self.live.set_game_running(false);
             self.set_status("unpaired");
         }
+    }
+}
+
+fn live_payload_to_proto(lv: &LivePayload) -> proto::LiveData {
+    proto::LiveData {
+        pregame: lv.state == "PREGAME",
+        map: lv.map.clone(),
+        mode: lv.mode.clone(),
+        ally: lv.ally.clamp(0, 99) as u8,
+        enemy: lv.enemy.clamp(0, 99) as u8,
+        players: lv
+            .players
+            .iter()
+            .take(10)
+            .map(|p| proto::LivePlayer {
+                agent: p.a.clone(),
+                kd: p.k as f32,
+                tier: p.r.clamp(0, 27) as u8,
+                peak: p.p.clamp(0, 27) as u8,
+                ally: p.t == 0,
+                me: p.me != 0,
+            })
+            .collect(),
+    }
+}
+
+fn media_payload_to_proto(md: &MediaPayload) -> proto::MediaData {
+    proto::MediaData {
+        playing: md.playing,
+        title: md.title.clone(),
+        artist: md.artist.clone(),
+        pos: md.pos.min(36_000) as u16,
+        dur: md.dur.min(36_000) as u16,
+    }
+}
+
+fn weather_json_to_proto(doc: &Value) -> proto::WeatherUpdate {
+    let mut w = proto::WeatherUpdate {
+        valid: doc.get("valid").and_then(|v| v.as_bool()).unwrap_or(false),
+        temp: doc.get("temp").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        feels: doc.get("feels").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        humidity: doc.get("humidity").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 100) as u8,
+        wind: doc.get("wind").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0) as f32,
+        code: doc.get("code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(i16::MIN as i64, i16::MAX as i64) as i16,
+        is_day: doc.get("is_day").and_then(|v| v.as_bool()).unwrap_or(true),
+        error: doc.get("error").and_then(|v| v.as_str()).unwrap_or("").into(),
+        ..Default::default()
+    };
+    if let Some(days) = doc.get("days").and_then(|v| v.as_array()) {
+        for (i, d) in days.iter().take(3).enumerate() {
+            w.days[i] = proto::ForecastDay {
+                wday: d.get("wday").and_then(|v| v.as_i64()).unwrap_or(-1).clamp(-1, 6) as i8,
+                code: d.get("code").and_then(|v| v.as_i64()).unwrap_or(0).clamp(i16::MIN as i64, i16::MAX as i64) as i16,
+                tmin: d.get("tmin").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                tmax: d.get("tmax").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+            };
+        }
+    }
+    w
+}
+
+fn tickers_json_to_proto(doc: &Value) -> proto::TickersUpdate {
+    let mut items = Vec::new();
+    if let Some(arr) = doc.get("items").and_then(|v| v.as_array()) {
+        for o in arr.iter().take(4) {
+            let price = o.get("price").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let hist = o
+                .get("hist")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .take(24)
+                        .map(|x| x.as_f64().unwrap_or(price as f64) as f32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            items.push(proto::TickerItem {
+                id: o.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+                valid: o.get("valid").and_then(|v| v.as_bool()).unwrap_or(false),
+                is_fiat: o.get("fiat").and_then(|v| v.as_bool()).unwrap_or(false),
+                price,
+                chg: o.get("chg").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                has_chg: o.get("has_chg").and_then(|v| v.as_bool()).unwrap_or(false),
+                hist,
+            });
+        }
+    }
+    proto::TickersUpdate { items }
+}
+
+fn valorant_json_to_proto(doc: &Value) -> proto::ValorantUpdate {
+    let mut v = proto::ValorantUpdate {
+        busy: false,
+        configured: doc.get("cfg").and_then(|x| x.as_bool()).unwrap_or(false),
+        valid: doc.get("valid").and_then(|x| x.as_bool()).unwrap_or(false),
+        rank: doc.get("rank").and_then(|x| x.as_str()).unwrap_or("UNRATED").into(),
+        tier: doc.get("tier").and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 27) as u8,
+        rr: doc.get("rr").and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 2000) as u16,
+        last_change: doc.get("last_change").and_then(|x| x.as_i64()).unwrap_or(0).clamp(-200, 200) as i16,
+        has_matches: doc.get("has_matches").and_then(|x| x.as_bool()).unwrap_or(false),
+        kd: doc.get("kd").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        hs: doc.get("hs").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        winrate: doc.get("wr").and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 100) as u8,
+        sess_w: doc.get("sw").and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 99) as u8,
+        sess_l: doc.get("sl").and_then(|x| x.as_i64()).unwrap_or(0).clamp(0, 99) as u8,
+        sess_valid: doc.get("svalid").and_then(|x| x.as_bool()).unwrap_or(false),
+        sess_rr: doc.get("srr").and_then(|x| x.as_i64()).unwrap_or(0).clamp(-9999, 9999) as i16,
+        sess_rr_valid: doc.get("srr_valid").and_then(|x| x.as_bool()).unwrap_or(false),
+        act_delta: doc.get("act_delta").and_then(|x| x.as_i64()).unwrap_or(0).clamp(-9999, 9999) as i16,
+        last5: [-1; 5],
+        rr_hist: doc
+            .get("rr_hist")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().take(20).map(|n| n.as_i64().unwrap_or(0).clamp(0, 30000) as i16).collect())
+            .unwrap_or_default(),
+        error: doc.get("error").and_then(|x| x.as_str()).unwrap_or("").into(),
+    };
+    if let Some(arr) = doc.get("last5").and_then(|x| x.as_array()) {
+        for (i, slot) in v.last5.iter_mut().enumerate() {
+            if let Some(val) = arr.get(i).and_then(|x| x.as_i64()) {
+                *slot = val.clamp(-1, 2) as i8;
+            }
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_board_settings_proto_roundtrip() {
+        let mut s = BoardSettings::default();
+        s.lang = "uk".into();
+        s.city = "Київ".into();
+        s.custom_colors[0] = "#abcdef".into();
+        let p = s.to_proto();
+        let back = BoardSettings::from_proto(&p);
+        assert_eq!(back.lang, "uk");
+        assert_eq!(back.city, "Київ");
+        assert_eq!(back.custom_colors[0], "#abcdef");
+        assert_eq!(back.macros.len(), 6);
+        assert_eq!(back.screens.len(), 8);
     }
 }

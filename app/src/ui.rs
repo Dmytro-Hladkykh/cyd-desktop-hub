@@ -763,7 +763,7 @@ impl ControlCenterApp {
         self.draft.macros[i].has_icon = true;
         let px: Vec<u8> = rgb565
             .chunks_exact(2)
-            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .flat_map(|v| [(v >> 11 << 3) as u8, (v >> 5 << 2) as u8, (v << 3) as u8])
             .collect();
         let img = egui::ColorImage::from_rgb([32, 32], &px);
