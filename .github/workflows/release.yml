@@ -9,7 +9,25 @@ permissions:
   contents: read
 
 jobs:
+  protocol-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Verify protocol schema, embedded web assets, and Rust/C++20 parity
+        run: |
+          python3 scripts/gen_protocol.py --check
+          python3 scripts/embed_web.py --check
+          python3 scripts/test_protocol_cross.py
+
   windows-app:
+    needs: protocol-checks
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,7 +50,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             export APP_VERSION="${GITHUB_REF_NAME#v}"
           else
-            export APP_VERSION="dev"
+            export APP_VERSION="3.0.0-dev"
           fi
           cargo build --release --locked
       - name: Release exe sensor smoke test (GUI subsystem, wait for exit code)
@@ -117,22 +135,19 @@ jobs:
           "tamper check OK"
 
   firmware:
+    needs: protocol-checks
     runs-on: ubuntu-latest
     strategy:
       matrix:
         env: [cyd2usb, cyd]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: espressif/install-esp-idf-action@v1
         with:
-          python-version: "3.12"
-      - uses: actions/cache@v6
-        with:
-          path: ~/.platformio
-          key: pio-${{ hashFiles('platformio.ini') }}
-      - name: Install PlatformIO
-        run: pip install platformio==6.1.16
-      - name: Build
+          version: "v5.3"
+          target: "esp32"
+      - name: Build ESP-IDF firmware
+        working-directory: firmware
         env:
           GITHUB_REPO: ${{ github.repository }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
@@ -141,20 +156,20 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             FW_VER="${GITHUB_REF_NAME#v}"
           else
-            FW_VER="2.0.0-dev"
+            FW_VER="3.0.0-dev"
           fi
-          PLATFORMIO_BUILD_FLAGS="-DGITHUB_REPO=\\\"${GITHUB_REPO}\\\" -DFW_VERSION=\\\"${FW_VER}\\\"" pio run -e ${{ matrix.env }}
+          idf.py -B "build-${{ matrix.env }}" \
+            -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.${{ matrix.env }}" \
+            -D "PROJECT_VER=${FW_VER}" \
+            -D "GITHUB_REPO=${GITHUB_REPO}" \
+            build
       - name: Merge into a single flashable image
+        working-directory: firmware
         run: |
-          B=.pio/build/${{ matrix.env }}
-          P=~/.platformio/packages
-          python3 $P/tool-esptoolpy/esptool.py --chip esp32 merge_bin -o cyd-desktop-hub-${{ matrix.env }}-full.bin \
-            --flash_mode dio --flash_size 4MB \
-            0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin \
-            0xe000 $P/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
-            0x10000 $B/firmware.bin
-          cp $B/firmware.bin cyd-desktop-hub-${{ matrix.env }}-update.bin
-          cp $B/firmware.elf cyd-desktop-hub-${{ matrix.env }}.elf
+          B="build-${{ matrix.env }}"
+          idf.py -B "$B" merge-bin -o "../cyd-desktop-hub-${{ matrix.env }}-full.bin"
+          cp "$B/cyd_desktop_hub.bin" "../cyd-desktop-hub-${{ matrix.env }}-update.bin"
+          cp "$B/cyd_desktop_hub.elf" "../cyd-desktop-hub-${{ matrix.env }}.elf"
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.env }}

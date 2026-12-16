@@ -4,7 +4,7 @@ Usage: python scripts/gen_macro_icons.py <tabler-icons.ttf> <icons.json>
   tabler-icons.ttf  from @tabler/icons-webfont (dist/fonts), same version as the manifest
   icons.json        from @tabler/icons (codepoints)
 
-Writes src/macro_icons.cpp (4-bit alpha bitmaps the firmware tints at draw time:
+Writes firmware/main/macro_icons.cpp (4-bit alpha bitmaps the firmware tints at draw time:
 Dock presets and the tab bar icons) and app/assets/icons.png (large 8-bit masks of the same
 icons for the PC app: presets in MacroSlot.icon order, then one per ScreenId).
 Needs Pillow. Re-run after editing scripts/macro_icons.json.
@@ -116,7 +116,7 @@ def main():
     c.append("static_assert(MACRO_ICON_COUNT == %d, \"MACRO_ICON_COUNT mismatch\");" % len(man["icons"]))
     c.append("static_assert(SCREEN_COUNT == %d, \"SCREEN_COUNT mismatch\");" % len(man["tabs"]))
     c.append("")
-    with open(os.path.join(ROOT, "src", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
+    with open(os.path.join(ROOT, "firmware", "main", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(c))
     write_app_sheet([ic["name"] for ic in man["icons"]] + man["tabs"], render)
     print("icons: %d presets, %d bitmaps (%d bytes)" % (

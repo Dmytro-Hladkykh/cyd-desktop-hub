@@ -1481,7 +1481,7 @@ fn load_icons(ctx: &egui::Context) -> (Vec<(egui::TextureHandle, u32)>, Vec<egui
         let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
         ctx.load_texture(format!("icon_{i}"), img, egui::TextureOptions::LINEAR)
     };
-    let brands = parse_brands(include_str!("../../src/macro_icons.cpp"));
+    let brands = parse_brands(include_str!("../../firmware/main/macro_icons.cpp"));
     let presets = brands.len();
     let macros = brands.into_iter().enumerate().map(|(i, brand)| (load(i), brand)).collect();
     (macros, (0..SCREEN_NAMES.len()).map(|i| load(presets + i)).collect())
@@ -1799,7 +1799,7 @@ fn fmt_rate(kbs: f64) -> String {
 mod tests {
     #[test]
     fn test_icons_match_firmware() {
-        let brands = super::parse_brands(include_str!("../../src/macro_icons.cpp"));
+        let brands = super::parse_brands(include_str!("../../firmware/main/macro_icons.cpp"));
         assert_eq!(brands.len(), super::MACRO_ICON_NAMES.len(), "preset count drifted from MACRO_ICON_NAMES");
         assert_eq!(brands[10], 0x5865F2, "discord brand color");
 
