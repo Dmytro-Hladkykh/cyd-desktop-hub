@@ -29,9 +29,9 @@ const ledc_channel_t LED_R_CH = LEDC_CHANNEL_1;
 const uint32_t LED_R_OFF_DUTY = 255;
 const uint32_t LED_R_DIM_DUTY = 245;
 
-const int TOUCH_Z_PRESS = 300;
-const int TOUCH_Z_HOLD = 120;
-const int TOUCH_Z_POS = 200;
+const int TOUCH_Z_PRESS = 180;
+const int TOUCH_Z_HOLD = 90;
+const int TOUCH_Z_POS = 140;
 const int TOUCH_RELEASE_MISSES = 3;
 
 const struct {
