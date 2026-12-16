@@ -63,19 +63,19 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
             match sock.recv_from(&mut buf) {
                 Ok((n, addr)) => {
                     let Ok(info) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
-                    if info.get("cydhub").and_then(|v| v.as_i64()) != Some(1) {
+                    if info["cydhub"].as_i64() != Some(1) {
                         continue;
                     }
                     let src_ip = normalize_host(&addr.ip().to_string());
                     if is_lan_ipv4(&src_ip) {
-                        let id = info.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let id = info["id"].as_str().unwrap_or("").to_string();
                         let key = if id.is_empty() { src_ip.clone() } else { id.clone() };
                         found.insert(
                             key,
                             DiscoveredBoard {
-                                name: info.get("name").and_then(|v| v.as_str()).unwrap_or("cyd-desktop-hub").to_string(),
+                                name: info["name"].as_str().unwrap_or("cyd-desktop-hub").to_string(),
                                 ip: src_ip,
-                                fw: info.get("fw").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                fw: info["fw"].as_str().unwrap_or("").to_string(),
                             },
                         );
                     }
@@ -106,9 +106,9 @@ pub fn discover_boards() -> Vec<DiscoveredBoard> {
                     .build();
                 if let Ok(r) = agent.get(&format!("http://{ip}/api/state")).set("Connection", "close").call() {
                     if let Ok(val) = r.into_json::<Value>() {
-                        let st = val.get("status");
-                        let id = st.and_then(|s| s.get("id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let fw = st.and_then(|s| s.get("fw")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let st = &val["status"];
+                        let id = st["id"].as_str().unwrap_or("").to_string();
+                        let fw = st["fw"].as_str().unwrap_or("").to_string();
                         let key = if id.is_empty() { ip.clone() } else { id.clone() };
                         found.insert(
                             key,
@@ -185,7 +185,7 @@ impl BoardClient {
                 let reason = r
                     .into_json::<Value>()
                     .ok()
-                    .and_then(|v| v.get("error")?.as_str().map(String::from))
+                    .and_then(|v| v["error"].as_str().map(String::from))
                     .unwrap_or_else(|| "wrong_code".into());
                 Err(BoardError::PairRejected(reason))
             }

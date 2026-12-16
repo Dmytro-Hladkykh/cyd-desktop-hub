@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::utils::normalize_host;
 
@@ -42,45 +43,21 @@ pub fn log_path() -> PathBuf {
 /// shortcut: Windows ignores POSIX 0o600 mode bits; tokens rely on %APPDATA% user ACLs (no DPAPI).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigData {
-    #[serde(default)]
     pub ip: String,
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub token: String,
-    #[serde(default = "default_true")]
-    pub autostart: bool,
     /// VALORANT Live Match stats are OFF by default (opt-in inside Integrations).
-    #[serde(default)]
     pub live: bool,
-    #[serde(default)]
     pub lang: String,
-    #[serde(default)]
     pub discord_id: String,
-    #[serde(default)]
     pub discord_secret: String,
-    #[serde(default)]
     pub discord_token: String,
-    #[serde(default)]
     pub discord_refresh: String,
-    #[serde(default)]
     pub discord_expires: i64,
-    #[serde(default = "default_region")]
     pub riot_region: String,
-    #[serde(default)]
     pub riot_name: String,
-    #[serde(default)]
     pub riot_tag: String,
-    #[serde(default)]
     pub henrik_key: String,
-}
-
-fn default_region() -> String {
-    "eu".to_string()
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for ConfigData {
@@ -89,7 +66,6 @@ impl Default for ConfigData {
             ip: String::new(),
             id: String::new(),
             token: String::new(),
-            autostart: true,
             live: false,
             lang: String::new(),
             discord_id: String::new(),
@@ -118,58 +94,22 @@ impl ConfigData {
         !self.riot_name.trim().is_empty() && !self.riot_tag.trim().is_empty() && !self.henrik_key.trim().is_empty()
     }
 
-    /// Tolerant load: tolerates corrupted/null field values without crashing (e.g. `discord_expires: null`).
+    /// Tolerant load: a value of the wrong type (e.g. `discord_expires: null`) keeps its default, the rest still loads.
     pub fn from_json_str(raw: &str) -> Self {
-        let mut cfg = Self::default();
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) else {
-            return cfg;
+        let (Ok(saved), Ok(mut merged)) = (serde_json::from_str::<Value>(raw), serde_json::to_value(Self::default())) else {
+            return Self::default();
         };
-        if let Some(s) = map.get("ip").and_then(|v| v.as_str()) {
-            cfg.ip = normalize_host(s);
-        }
-        if let Some(s) = map.get("id").and_then(|v| v.as_str()) {
-            cfg.id = s.to_string();
-        }
-        if let Some(s) = map.get("token").and_then(|v| v.as_str()) {
-            cfg.token = s.to_string();
-        }
-        if let Some(b) = map.get("autostart").and_then(|v| v.as_bool()) {
-            cfg.autostart = b;
-        }
-        if let Some(b) = map.get("live").and_then(|v| v.as_bool()) {
-            cfg.live = b;
-        }
-        if let Some(s) = map.get("lang").and_then(|v| v.as_str()) {
-            cfg.lang = s.to_string();
-        }
-        if let Some(s) = map.get("discord_id").and_then(|v| v.as_str()) {
-            cfg.discord_id = s.to_string();
-        }
-        if let Some(s) = map.get("discord_secret").and_then(|v| v.as_str()) {
-            cfg.discord_secret = s.to_string();
-        }
-        if let Some(s) = map.get("discord_token").and_then(|v| v.as_str()) {
-            cfg.discord_token = s.to_string();
-        }
-        if let Some(s) = map.get("discord_refresh").and_then(|v| v.as_str()) {
-            cfg.discord_refresh = s.to_string();
-        }
-        if let Some(n) = map.get("discord_expires").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))) {
-            cfg.discord_expires = n;
-        }
-        if let Some(s) = map.get("riot_region").and_then(|v| v.as_str()) {
-            if ["eu", "na", "ap", "kr", "latam", "br"].contains(&s) {
-                cfg.riot_region = s.to_string();
+        for (key, slot) in merged.as_object_mut().into_iter().flatten() {
+            match (&*slot, &saved[key.as_str()]) {
+                (Value::Number(_), v) => *slot = v.as_f64().map_or(0, |n| n as i64).into(),
+                (Value::String(_), v @ Value::String(_)) | (Value::Bool(_), v @ Value::Bool(_)) => *slot = v.clone(),
+                _ => {}
             }
         }
-        if let Some(s) = map.get("riot_name").and_then(|v| v.as_str()) {
-            cfg.riot_name = s.to_string();
-        }
-        if let Some(s) = map.get("riot_tag").and_then(|v| v.as_str()) {
-            cfg.riot_tag = s.to_string();
-        }
-        if let Some(s) = map.get("henrik_key").and_then(|v| v.as_str()) {
-            cfg.henrik_key = s.to_string();
+        let mut cfg: Self = serde_json::from_value(merged).unwrap_or_default();
+        cfg.ip = normalize_host(&cfg.ip);
+        if !["eu", "na", "ap", "kr", "latam", "br"].contains(&cfg.riot_region.as_str()) {
+            cfg.riot_region = Self::default().riot_region;
         }
         cfg
     }
@@ -205,7 +145,7 @@ impl SharedConfig {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut g);
         g.ip = normalize_host(&g.ip);
-        if let Err(e) = save_atomic(&self.path, &*g) {
+        if let Err(e) = save_atomic(&self.path, &g) {
             log::warn!("config save failed: {e}");
         }
     }
@@ -325,14 +265,17 @@ mod tests {
 
     #[test]
     fn test_config_tolerant_load_and_defaults() {
-        let cfg = ConfigData::from_json_str(r#"{"ip":"http://192.168.0.5/","discord_expires":null,"live":true}"#);
+        let cfg = ConfigData::from_json_str(r#"{"ip":"http://192.168.0.5/","discord_expires":null,"live":true,"lang":5,"autostart":true,"riot_region":"mars","token":"t"}"#);
+        assert_eq!((cfg.token.as_str(), cfg.lang.as_str(), cfg.riot_region.as_str()), ("t", "", "eu"));
+        // The old Python app saved the expiry as a float.
+        assert_eq!(ConfigData::from_json_str(r#"{"discord_expires":1765900000.75}"#).discord_expires, 1_765_900_000);
+        assert_eq!(ConfigData::from_json_str("[1]").riot_region, "eu");
         assert_eq!(cfg.ip, "192.168.0.5");
         assert_eq!(cfg.discord_expires, 0);
         assert!(cfg.live);
 
         let def = ConfigData::default();
         assert!(!def.live, "VALORANT Live must be off by default");
-        assert!(def.autostart);
     }
 
     #[test]

@@ -13,9 +13,10 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent::{Agent, AgentSnapshot, BoardSettings};
+use crate::agent::{Agent, AgentSnapshot};
 use crate::autostart;
 use crate::i18n::{current_lang, Lang};
+use crate::protocol_gen::BoardSettings;
 
 const MAX_AUTH_LINE: usize = 512;
 const MAX_IPC_LINE: usize = 256 * 1024;
@@ -39,7 +40,7 @@ pub struct UiSnapshot {
 impl UiSnapshot {
     pub fn from_agent(agent: &Agent) -> Self {
         let cfg = agent.cfg.snapshot();
-        let autostart = if cfg!(windows) { autostart::is_enabled() } else { cfg.autostart };
+        let autostart = autostart::is_enabled();
         Self {
             agent: agent.snapshot(),
             paired: cfg.paired(),
@@ -68,7 +69,7 @@ pub enum DaemonEvent {
 pub enum UiCmd {
     SetAutostart(bool),
     SetBoard { ip: String, token: String, id: String },
-    PushSettings { settings: BoardSettings, preview: bool, notify: bool },
+    PushSettings { settings: Box<BoardSettings>, preview: bool, notify: bool },
     PushMacroIcon { slot: u8, rgb565_b64: Option<String> },
     SetLang(String),
     RefreshAllFeeds,
@@ -155,7 +156,7 @@ impl IpcServer {
     }
 
     pub fn send_event(&self, ev: DaemonEvent) -> bool {
-        send_to_slot(&self.client, &ev)
+        send_to_slot(&self.client, None, &ev)
     }
 
     pub fn push_state(&self, agent: &Agent) {
@@ -197,8 +198,8 @@ fn handle_client(
     let mut reader = BufReader::new(stream);
 
     let Ok(Some(auth_line)) = read_line_capped(&mut reader, MAX_AUTH_LINE) else { return };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&auth_line) else { return };
-    let Some(got) = map.get("auth").and_then(|v| v.as_str()) else { return };
+    let Ok(hello) = serde_json::from_str::<Value>(&auth_line) else { return };
+    let Some(got) = hello["auth"].as_str() else { return };
     if !ct_eq(got.as_bytes(), expected_token.as_bytes()) {
         return;
     }
@@ -211,7 +212,7 @@ fn handle_client(
         }
     }
 
-    if !send_to_slot_id(&slot, id, &DaemonEvent::State(Box::new(UiSnapshot::from_agent(&agent)))) {
+    if !send_to_slot(&slot, Some(id), &DaemonEvent::State(Box::new(UiSnapshot::from_agent(&agent)))) {
         return;
     }
 
@@ -228,7 +229,7 @@ fn handle_client(
                 if ts_c.load(Ordering::Relaxed) || stop_c.load(Ordering::Relaxed) {
                     break;
                 }
-                if !send_to_slot_id(&slot_c, id, &DaemonEvent::State(Box::new(UiSnapshot::from_agent(&ag_c)))) {
+                if !send_to_slot(&slot_c, Some(id), &DaemonEvent::State(Box::new(UiSnapshot::from_agent(&ag_c)))) {
                     break;
                 }
             }
@@ -270,9 +271,9 @@ fn dispatch_cmd(
         UiCmd::SetAutostart(on) => agent.set_autostart(on),
         UiCmd::SetBoard { ip, token, id: bid } => agent.set_board(ip, token, bid),
         UiCmd::PushSettings { settings, preview, notify } => {
-            let ok = agent.push_settings(settings, preview);
+            let ok = agent.push_settings(*settings, preview);
             if !preview && notify {
-                let _ = send_to_slot_id(slot, id, &DaemonEvent::SettingsPushed { ok });
+                let _ = send_to_slot(slot, Some(id), &DaemonEvent::SettingsPushed { ok });
             }
         }
         UiCmd::PushMacroIcon { slot: s, rgb565_b64 } => {
@@ -291,9 +292,11 @@ fn dispatch_cmd(
     }
 }
 
+type OnEventCb = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 pub struct IpcClient {
     writer: Arc<Mutex<TcpStream>>,
-    on_event: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
+    on_event: OnEventCb,
 }
 
 impl IpcClient {
@@ -317,7 +320,7 @@ impl IpcClient {
         };
         let _ = reader.get_ref().set_read_timeout(None);
 
-        let on_event: Arc<Mutex<Option<Box<dyn Fn() + Send>>>> = Arc::new(Mutex::new(None));
+        let on_event: OnEventCb = Arc::new(Mutex::new(None));
         let on_ev_c = on_event.clone();
         let (tx, rx) = mpsc::channel();
 
@@ -371,24 +374,13 @@ impl IpcClient {
     }
 }
 
-fn send_to_slot(slot: &Arc<Mutex<Option<ClientSlot>>>, ev: &DaemonEvent) -> bool {
+/// `only`: send only if that client still owns the slot.
+fn send_to_slot(slot: &Mutex<Option<ClientSlot>>, only: Option<u64>, ev: &DaemonEvent) -> bool {
     let Ok(mut line) = serde_json::to_string(ev) else { return false };
     line.push('\n');
     let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ref mut c) = *g else { return false };
-    if c.stream.write_all(line.as_bytes()).is_err() || c.stream.flush().is_err() {
-        g.take();
-        return false;
-    }
-    true
-}
-
-fn send_to_slot_id(slot: &Arc<Mutex<Option<ClientSlot>>>, id: u64, ev: &DaemonEvent) -> bool {
-    let Ok(mut line) = serde_json::to_string(ev) else { return false };
-    line.push('\n');
-    let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(ref mut c) = *g else { return false };
-    if c.id != id {
+    if only.is_some_and(|id| c.id != id) {
         return false;
     }
     if c.stream.write_all(line.as_bytes()).is_err() || c.stream.flush().is_err() {

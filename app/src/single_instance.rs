@@ -44,7 +44,7 @@ pub fn acquire() -> Option<SingleInstance> {
     #[cfg(not(windows))]
     {
         let lock_path = crate::config::data_dir().join("CYDDesktopHubAgent.lock");
-        let file = std::fs::OpenOptions::new().create(true).write(true).open(lock_path).ok()?;
+        let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(lock_path).ok()?;
         Some(SingleInstance { _file: file })
     }
 }

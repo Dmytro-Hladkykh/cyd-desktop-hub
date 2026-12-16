@@ -275,14 +275,13 @@ impl DiscordLink {
 
     #[cfg(windows)]
     fn update_voice(&self, data: &Value) {
-        let Some(obj) = data.as_object() else { return };
         let changed = {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let old = (g.snap.mute, g.snap.deaf);
-            if let Some(m) = obj.get("mute").and_then(|v| v.as_bool()) {
+            if let Some(m) = data["mute"].as_bool() {
                 g.snap.mute = Some(m);
             }
-            if let Some(d) = obj.get("deaf").and_then(|v| v.as_bool()) {
+            if let Some(d) = data["deaf"].as_bool() {
                 g.snap.deaf = Some(d);
             }
             (g.snap.mute, g.snap.deaf) != old
@@ -378,23 +377,20 @@ impl DiscordLink {
             }
             let (op, data) = pipe.recv().map_err(|e| e.to_string())?;
             if op == OP_CLOSE {
-                let m = data.get("message").and_then(|v| v.as_str()).unwrap_or("closed");
+                let m = data["message"].as_str().unwrap_or("closed");
                 return Err(format!("Discord closed connection: {m}"));
             }
             if op == OP_PING {
                 let _ = pipe.send(OP_PONG, &data);
                 continue;
             }
-            if data.get("nonce").and_then(|v| v.as_str()) == Some(nonce.as_str()) {
-                if data.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
-                    let m = data
-                        .get("data")
-                        .and_then(|d| d.get("message"))
-                        .and_then(|v| v.as_str())
+            if data["nonce"].as_str() == Some(nonce.as_str()) {
+                if data["evt"].as_str() == Some("ERROR") {
+                    let m = data["data"]["message"].as_str()
                         .unwrap_or("error");
                     return Err(format!("{cmd}: {m}"));
                 }
-                return Ok(data.get("data").cloned().unwrap_or_else(|| json!({})));
+                return Ok(data["data"].clone());
             }
             self.dispatch(&data);
         }
@@ -403,12 +399,10 @@ impl DiscordLink {
 
     #[cfg(windows)]
     fn dispatch(&self, data: &Value) {
-        if data.get("cmd").and_then(|v| v.as_str()) == Some("DISPATCH")
-            && data.get("evt").and_then(|v| v.as_str()) == Some("VOICE_SETTINGS_UPDATE")
+        if data["cmd"].as_str() == Some("DISPATCH")
+            && data["evt"].as_str() == Some("VOICE_SETTINGS_UPDATE")
         {
-            if let Some(d) = data.get("data") {
-                self.update_voice(d);
-            }
+            self.update_voice(&data["data"]);
         }
     }
 
@@ -424,23 +418,20 @@ impl DiscordLink {
             Ok(r) => r.into_json().map_err(|e| e.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
                 let body: Value = r.into_json().unwrap_or_default();
-                let why = body
-                    .get("error_description")
-                    .or_else(|| body.get("error"))
-                    .and_then(|v| v.as_str())
+                let why = body["error_description"]
+                    .as_str()
+                    .or_else(|| body["error"].as_str())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| code.to_string());
                 return Err(format!("token exchange failed ({code}): {why}"));
             }
             Err(e) => return Err(format!("token request failed: {e}")),
         };
-        let access = tok
-            .get("access_token")
-            .and_then(|v| v.as_str())
+        let access = tok["access_token"].as_str()
             .ok_or_else(|| "missing access_token".to_string())?
             .to_string();
-        let new_refresh = tok.get("refresh_token").and_then(|v| v.as_str()).unwrap_or("");
-        let expires_in = tok.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(0);
+        let new_refresh = tok["refresh_token"].as_str().unwrap_or("");
+        let expires_in = tok["expires_in"].as_i64().unwrap_or(0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         self.cfg.update_and_save(|cfg| {
             cfg.discord_token = access.clone();
@@ -494,9 +485,7 @@ impl DiscordLink {
             None,
             AUTHORIZE_TIMEOUT_SEC,
         )?;
-        let code = data
-            .get("code")
-            .and_then(|v| v.as_str())
+        let code = data["code"].as_str()
             .ok_or_else(|| "missing OAuth code".to_string())?;
         self.token_request(
             http,
@@ -526,7 +515,7 @@ impl DiscordLink {
             if pipe.available().map_err(|e| e.to_string())? > 0 {
                 let (op, data) = pipe.recv().map_err(|e| e.to_string())?;
                 if op == OP_CLOSE {
-                    let m = data.get("message").and_then(|v| v.as_str()).unwrap_or("handshake refused");
+                    let m = data["message"].as_str().unwrap_or("handshake refused");
                     return Err(m.to_string());
                 }
                 break;

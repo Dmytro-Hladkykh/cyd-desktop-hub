@@ -1,10 +1,11 @@
 //! Hybrid PC-side external API feeds (Weather, Crypto/FX Tickers, VALORANT stats).
-//! Runs with full system TLS on the PC and pushes compact JSON payloads over WebSocket to the ESP32.
+//! Runs with full system TLS on the PC and returns ready-to-send protocol structs for the ESP32.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use crate::protocol_gen::{ForecastDay, TickerItem, TickersUpdate, ValorantUpdate, WeatherUpdate};
 use crate::utils::{parse_iso_ts, USER_AGENT};
 
 const OPEN_METEO_HOST: &str = "https://api.open-meteo.com";
@@ -17,7 +18,7 @@ const HENRIK_HOST: &str = "https://api.henrikdev.xyz";
 const RR_HIST_LEN: usize = 20;
 const TICKER_HIST_LEN: usize = 24;
 
-const CRYPTO_MAP: &[(&str, &str)] = &[
+pub const CRYPTO_MAP: &[(&str, &str)] = &[
     ("BTC", "bitcoin"),
     ("ETH", "ethereum"),
     ("SOL", "solana"),
@@ -70,10 +71,9 @@ impl FeedClient {
     pub fn geocode(&self, city: &str, lang: &str) -> Result<Option<GeoHit>, String> {
         let url = format!("{GEOCODE_HOST}/v1/search?name={}&count=1&language={lang}&format=json", url_encode(city.trim()));
         let doc = self.get_json(&url, None).map_err(|(_, e)| e)?;
-        let hit = doc.get("results").and_then(|r| r.get(0));
-        let Some(hit) = hit else { return Ok(None) };
+        let Some(hit) = doc["results"].get(0) else { return Ok(None) };
         let s = |k: &str| hit.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let (lat, lon) = match (hit.get("latitude").and_then(|v| v.as_f64()), hit.get("longitude").and_then(|v| v.as_f64())) {
+        let (lat, lon) = match (hit["latitude"].as_f64(), hit["longitude"].as_f64()) {
             (Some(a), Some(b)) => (a, b),
             _ => return Ok(None),
         };
@@ -83,14 +83,14 @@ impl FeedClient {
             None => {
                 // No DST rule known: use the zone's current UTC offset from the forecast API.
                 let u = format!("{OPEN_METEO_HOST}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&timezone=auto&forecast_days=1");
-                let off = self.get_json(&u, None).ok().and_then(|d| d.get("utc_offset_seconds").and_then(|v| v.as_i64())).unwrap_or(0);
+                let off = self.get_json(&u, None).ok().and_then(|d| d["utc_offset_seconds"].as_i64()).unwrap_or(0);
                 posix_fixed(off)
             }
         };
         Ok(Some(GeoHit { name: s("name"), country: s("country"), lat, lon, tz, iana }))
     }
 
-    pub fn fetch_weather(&self, lat: f64, lon: f64) -> Value {
+    pub fn fetch_weather(&self, lat: f32, lon: f32) -> WeatherUpdate {
         let url = format!(
             "{OPEN_METEO_HOST}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
              &current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day\
@@ -99,11 +99,11 @@ impl FeedClient {
         );
         match self.get_json(&url, None) {
             Ok(doc) => parse_weather(&doc),
-            Err((code, _)) => json!({"t": "weather", "valid": false, "error": http_err_text(code, "Weather")}),
+            Err((code, _)) => WeatherUpdate { error: http_err_text(code, "Weather"), ..Default::default() },
         }
     }
 
-    pub fn fetch_tickers(&self, tickers: &[String]) -> Value {
+    pub fn fetch_tickers(&self, tickers: &[String]) -> TickersUpdate {
         let mut cg_ids: Vec<&str> = Vec::new();
         let mut need_fiat = false;
         for tk in tickers.iter().take(4) {
@@ -116,20 +116,10 @@ impl FeedClient {
             }
         }
 
-        let mut items: Vec<Value> = tickers
+        let mut items: Vec<TickerItem> = tickers
             .iter()
             .take(4)
-            .map(|id| {
-                json!({
-                    "id": id,
-                    "valid": false,
-                    "fiat": id.contains('/'),
-                    "price": 0.0,
-                    "chg": 0.0,
-                    "has_chg": false,
-                    "hist": [],
-                })
-            })
+            .map(|id| TickerItem { id: id.clone(), is_fiat: id.contains('/'), ..Default::default() })
             .collect();
 
         if !cg_ids.is_empty() {
@@ -140,14 +130,11 @@ impl FeedClient {
             let mut crypto_ok = false;
             if let Ok(Value::Array(arr)) = self.get_json(&url, None) {
                 for obj in arr {
-                    let cg_id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let price = obj.get("current_price").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let chg = obj.get("price_change_percentage_24h").and_then(|v| v.as_f64());
-                    let sp = obj
-                        .get("sparkline_in_7d")
-                        .and_then(|v| v.get("price"))
-                        .and_then(|v| v.as_array());
-                    let hist: Vec<f64> = sp
+                    let cg_id = obj["id"].as_str().unwrap_or("");
+                    let price = obj["current_price"].as_f64().unwrap_or(0.0);
+                    let chg = obj["price_change_percentage_24h"].as_f64();
+                    let sp = obj["sparkline_in_7d"]["price"].as_array();
+                    let hist: Vec<f32> = sp
                         .filter(|a| a.len() >= 2)
                         .map(|a| {
                             let total = a.len();
@@ -155,19 +142,18 @@ impl FeedClient {
                             (0..n)
                                 .map(|k| {
                                     let idx = if n > 1 { k * (total - 1) / (n - 1) } else { 0 };
-                                    a[idx].as_f64().filter(|v| v.is_finite()).unwrap_or(price)
+                                    a[idx].as_f64().filter(|v| v.is_finite()).unwrap_or(price) as f32
                                 })
                                 .collect()
                         })
                         .unwrap_or_default();
                     for item in &mut items {
-                        let id = item["id"].as_str().unwrap_or("");
-                        if crypto_gecko_id(id) == Some(cg_id) && price.is_finite() && price > 0.0 {
-                            item["valid"] = json!(true);
-                            item["price"] = json!(price);
-                            item["chg"] = json!(chg.filter(|v| v.is_finite()).unwrap_or(0.0));
-                            item["has_chg"] = json!(chg.is_some());
-                            item["hist"] = json!(hist);
+                        if crypto_gecko_id(&item.id) == Some(cg_id) && price.is_finite() && price > 0.0 {
+                            item.valid = true;
+                            item.price = price as f32;
+                            item.chg = chg.filter(|v| v.is_finite()).unwrap_or(0.0) as f32;
+                            item.has_chg = chg.is_some();
+                            item.hist = hist.clone();
                             crypto_ok = true;
                         }
                     }
@@ -188,16 +174,16 @@ impl FeedClient {
                 let url = format!("{BINANCE_HOST}/api/v3/ticker/24hr?symbols={q}");
                 if let Ok(Value::Array(arr)) = self.get_json(&url, None) {
                     for obj in arr {
-                        let bs = obj.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
-                        let price: f64 = obj.get("lastPrice").and_then(|v| v.as_str()).unwrap_or("0").parse().unwrap_or(0.0);
-                        let chg: f64 = obj.get("priceChangePercent").and_then(|v| v.as_str()).unwrap_or("0").parse().unwrap_or(0.0);
+                        let bs = obj["symbol"].as_str().unwrap_or("");
+                        let price: f64 = obj["lastPrice"].as_str().unwrap_or("0").parse().unwrap_or(0.0);
+                        let chg: f64 = obj["priceChangePercent"].as_str().unwrap_or("0").parse().unwrap_or(0.0);
                         for item in &mut items {
-                            let want = format!("{}USDT", item["id"].as_str().unwrap_or(""));
+                            let want = format!("{}USDT", item.id);
                             if want.eq_ignore_ascii_case(bs) && price.is_finite() && price > 0.0 {
-                                item["valid"] = json!(true);
-                                item["price"] = json!(price);
-                                item["chg"] = json!(if chg.is_finite() { chg } else { 0.0 });
-                                item["has_chg"] = json!(true);
+                                item.valid = true;
+                                item.price = price as f32;
+                                item.chg = if chg.is_finite() { chg as f32 } else { 0.0 };
+                                item.has_chg = true;
                             }
                         }
                     }
@@ -218,15 +204,16 @@ impl FeedClient {
             }
         }
 
-        json!({"t": "tickers", "items": items})
+        TickersUpdate { items }
     }
 
-    pub fn fetch_valorant(&self, region: &str, name: &str, tag: &str, api_key: &str) -> Value {
+    pub fn fetch_valorant(&self, region: &str, name: &str, tag: &str, api_key: &str) -> ValorantUpdate {
+        let failed = |error: String| ValorantUpdate { configured: true, rank: "UNRATED".into(), last5: [-1; 5], error, ..Default::default() };
         let name = name.trim();
         let tag = tag.trim().trim_start_matches('#');
         let api_key = api_key.trim();
         if name.is_empty() || tag.is_empty() || api_key.is_empty() {
-            return json!({"t": "val", "cfg": false, "valid": false});
+            return ValorantUpdate { configured: false, ..failed(String::new()) };
         }
         let reg = if ["eu", "na", "ap", "kr", "latam", "br"].contains(&region) { region } else { "eu" };
         let enc_name = url_encode(name);
@@ -236,20 +223,18 @@ impl FeedClient {
         let mmr_doc = match self.get_json(&mmr_url, Some(api_key)) {
             Ok(d) => d,
             Err((code, _)) => {
-                return json!({"t": "val", "cfg": true, "valid": false, "error": http_err_text(code, "MMR")});
+                return failed(http_err_text(code, "MMR"));
             }
         };
-        let Some(cur) = mmr_doc.get("data").and_then(|d| d.get("current_data")) else {
-            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR parse error"});
-        };
+        let cur = &mmr_doc["data"]["current_data"];
         if cur.is_null() {
-            return json!({"t": "val", "cfg": true, "valid": false, "error": "MMR parse error"});
+            return failed("MMR parse error".into());
         }
 
-        let rank = cur.get("currenttierpatched").and_then(|v| v.as_str()).unwrap_or("Unrated").to_ascii_uppercase();
-        let tier = cur.get("currenttier").and_then(|v| v.as_i64()).unwrap_or(0);
-        let rr = cur.get("ranking_in_tier").and_then(|v| v.as_i64()).unwrap_or(0);
-        let last_change = cur.get("mmr_change_to_last_game").and_then(|v| v.as_i64()).unwrap_or(0);
+        let rank = cur["currenttierpatched"].as_str().unwrap_or("Unrated").to_ascii_uppercase();
+        let tier = cur["currenttier"].as_i64().unwrap_or(0);
+        let rr = cur["ranking_in_tier"].as_i64().unwrap_or(0);
+        let last_change = cur["mmr_change_to_last_game"].as_i64().unwrap_or(0);
 
         let day_start = local_day_start_unix();
         let mut has_matches = false;
@@ -258,7 +243,7 @@ impl FeedClient {
         let mut wr = 0i64;
         let mut sw = 0i64;
         let mut sl = 0i64;
-        let mut last5 = [-1i64; 5];
+        let mut last5 = [-1i8; 5];
         let mut err_str = String::new();
 
         let match_url = format!("{HENRIK_HOST}/valorant/v1/stored-matches/{reg}/{enc_name}/{enc_tag}?mode=competitive&size=10");
@@ -272,13 +257,16 @@ impl FeedClient {
                 let mut shots = 0i64;
                 let mut wins = 0i64;
                 let mut games = 0i64;
-                let mut results: Vec<i64> = Vec::new();
-                if let Some(arr) = doc.get("data").and_then(|d| d.as_array()) {
+                let mut results: Vec<i8> = Vec::new();
+                if let Some(arr) = doc["data"].as_array() {
                     for m in arr {
-                        let Some(st) = m.get("stats").and_then(|s| s.as_object()) else { continue };
-                        let team = st.get("team").and_then(|v| v.as_str()).unwrap_or("");
-                        let red = m.get("teams").and_then(|t| t.get("red")).and_then(|v| v.as_i64()).unwrap_or(-1);
-                        let blue = m.get("teams").and_then(|t| t.get("blue")).and_then(|v| v.as_i64()).unwrap_or(-1);
+                        let st = &m["stats"];
+                        if !st.is_object() {
+                            continue;
+                        }
+                        let team = st["team"].as_str().unwrap_or("");
+                        let red = m["teams"]["red"].as_i64().unwrap_or(-1);
+                        let blue = m["teams"]["blue"].as_i64().unwrap_or(-1);
                         let res = if red >= 0 && blue >= 0 {
                             if red == blue {
                                 2
@@ -292,20 +280,20 @@ impl FeedClient {
                         } else {
                             2
                         };
-                        kills += st.get("kills").and_then(|v| v.as_i64()).unwrap_or(0);
-                        deaths += st.get("deaths").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let h = st.get("shots").and_then(|s| s.get("head")).and_then(|v| v.as_i64())
-                            .unwrap_or_else(|| st.get("headshots").and_then(|v| v.as_i64()).unwrap_or(0));
-                        let b = st.get("shots").and_then(|s| s.get("body")).and_then(|v| v.as_i64())
-                            .unwrap_or_else(|| st.get("bodyshots").and_then(|v| v.as_i64()).unwrap_or(0));
-                        let l = st.get("shots").and_then(|s| s.get("leg")).and_then(|v| v.as_i64())
-                            .unwrap_or_else(|| st.get("legshots").and_then(|v| v.as_i64()).unwrap_or(0));
+                        kills += st["kills"].as_i64().unwrap_or(0);
+                        deaths += st["deaths"].as_i64().unwrap_or(0);
+                        let h = st["shots"]["head"].as_i64()
+                            .unwrap_or_else(|| st["headshots"].as_i64().unwrap_or(0));
+                        let b = st["shots"]["body"].as_i64()
+                            .unwrap_or_else(|| st["bodyshots"].as_i64().unwrap_or(0));
+                        let l = st["shots"]["leg"].as_i64()
+                            .unwrap_or_else(|| st["legshots"].as_i64().unwrap_or(0));
                         hshots += h;
                         shots += h + b + l;
                         games += 1;
                         if res == 1 { wins += 1; }
                         results.push(res);
-                        let ts = parse_iso_ts(m.get("meta").and_then(|x| x.get("started_at")).and_then(|v| v.as_str()).unwrap_or("")) as i64;
+                        let ts = parse_iso_ts(m["meta"]["started_at"].as_str().unwrap_or("")) as i64;
                         if day_start > 0 && ts >= day_start {
                             if res == 1 { sw += 1; } else if res == 0 { sl += 1; }
                         }
@@ -325,33 +313,33 @@ impl FeedClient {
             }
         }
 
-        let mut rr_hist: Vec<i64> = Vec::new();
+        let mut rr_hist: Vec<i16> = Vec::new();
         let mut act_delta = 0i64;
         let mut srr = 0i64;
         let mut srr_valid = false;
         if !skip_hist {
             let hist_url = format!("{HENRIK_HOST}/valorant/v1/mmr-history/{reg}/{enc_name}/{enc_tag}");
             if let Ok(doc) = self.get_json(&hist_url, Some(api_key)) {
-                let mut rev_elo: Vec<i64> = Vec::new();
+                let mut rev_elo: Vec<i16> = Vec::new();
                 let mut act_season: Option<String> = None;
                 let mut hist_w = 0i64;
                 let mut hist_l = 0i64;
-                if let Some(arr) = doc.get("data").and_then(|d| d.as_array()) {
+                if let Some(arr) = doc["data"].as_array() {
                     for e in arr {
-                        let chg = e.get("mmr_change_to_last_game").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let ts = e.get("date_raw").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let chg = e["mmr_change_to_last_game"].as_i64().unwrap_or(0);
+                        let ts = e["date_raw"].as_i64().unwrap_or(0);
                         if day_start > 0 && ts >= day_start {
                             srr += chg;
                             if chg > 0 { hist_w += 1; } else if chg < 0 { hist_l += 1; }
                         }
-                        let sid = e.get("season_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let sid = e["season_id"].as_str().unwrap_or("");
                         if act_season.is_none() && !sid.is_empty() {
                             act_season = Some(sid.to_string());
                         }
-                        let same_act = act_season.as_deref().map_or(true, |a| sid.is_empty() || sid == a);
-                        let elo = e.get("elo").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let same_act = act_season.as_deref().is_none_or(|a| sid.is_empty() || sid == a);
+                        let elo = e["elo"].as_i64().unwrap_or(0);
                         if same_act && elo > 0 && rev_elo.len() < RR_HIST_LEN {
-                            rev_elo.push(elo.clamp(0, 30000));
+                            rev_elo.push(elo.clamp(0, 30000) as i16);
                             act_delta += chg;
                         }
                     }
@@ -366,33 +354,39 @@ impl FeedClient {
             }
         }
 
-        json!({
-            "t": "val",
-            "cfg": true,
-            "valid": true,
-            "rank": rank,
-            "tier": tier,
-            "rr": rr,
-            "last_change": last_change,
-            "has_matches": has_matches,
-            "kd": (kd * 100.0).round() / 100.0,
-            "hs": (hs * 10.0).round() / 10.0,
-            "wr": wr,
-            "sw": sw,
-            "sl": sl,
-            "svalid": day_start > 0,
-            "srr": srr,
-            "srr_valid": srr_valid,
-            "act_delta": act_delta.clamp(-9999, 9999),
-            "last5": last5,
-            "rr_hist": rr_hist,
-            "error": err_str,
-        })
+        ValorantUpdate {
+            busy: false,
+            configured: true,
+            valid: true,
+            rank,
+            tier: tier.clamp(0, 27) as u8,
+            rr: rr.clamp(0, 2000) as u16,
+            last_change: last_change.clamp(-200, 200) as i16,
+            has_matches,
+            kd: ((kd * 100.0).round() / 100.0) as f32,
+            hs: ((hs * 10.0).round() / 10.0) as f32,
+            winrate: wr.clamp(0, 100) as u8,
+            sess_w: sw.clamp(0, 99) as u8,
+            sess_l: sl.clamp(0, 99) as u8,
+            sess_valid: day_start > 0,
+            sess_rr: srr.clamp(-9999, 9999) as i16,
+            sess_rr_valid: srr_valid,
+            act_delta: act_delta.clamp(-9999, 9999) as i16,
+            last5,
+            rr_hist,
+            error: err_str,
+        }
     }
 }
 
 fn crypto_gecko_id(sym: &str) -> Option<&'static str> {
     CRYPTO_MAP.iter().find(|(k, _)| *k == sym).map(|(_, v)| *v)
+}
+
+/// Same rule as validTickerId() in firmware/main/config.h: a known coin or a pair of different currencies.
+pub fn valid_ticker(id: &str) -> bool {
+    let fiat = |c: &str| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase());
+    crypto_gecko_id(id).is_some() || id.split_once('/').is_some_and(|(a, b)| fiat(a) && fiat(b) && a != b)
 }
 
 #[derive(Debug, Clone)]
@@ -466,67 +460,50 @@ fn http_err_text(code: i32, kind: &str) -> String {
     }
 }
 
-fn weekday_from_iso(iso: &str) -> i32 {
-    let mut parts = iso.split('-');
-    let (Some(ys), Some(ms), Some(ds)) = (parts.next(), parts.next(), parts.next()) else { return -1 };
-    let (Ok(mut y), Ok(m), Ok(d)) = (ys.parse::<i32>(), ms.parse::<i32>(), ds.parse::<i32>()) else { return -1 };
-    if y < 1 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return -1;
-    }
-    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    if m < 3 {
-        y -= 1;
-    }
-    (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d).rem_euclid(7)
+/// 0 = Sunday, -1 = not a date.
+fn weekday_from_iso(iso: &str) -> i8 {
+    let ts = parse_iso_ts(&format!("{iso}T00:00:00Z"));
+    if ts > 0.0 { ((ts as i64 / 86_400 + 4) % 7) as i8 } else { -1 } // 1970-01-01 was a Thursday
 }
 
-pub fn parse_weather(doc: &Value) -> Value {
-    let Some(cur) = doc.get("current").and_then(|v| v.as_object()) else {
-        return json!({"t": "weather", "valid": false, "error": "Weather parse error"});
-    };
-    let daily = doc.get("daily");
-    let mut days = Vec::with_capacity(3);
-    for i in 1..=3 {
-        let iso = daily.and_then(|d| d.get("time")).and_then(|a| a.get(i)).and_then(|v| v.as_str()).unwrap_or("");
-        days.push(json!({
-            "wday": weekday_from_iso(iso),
-            "code": daily.and_then(|d| d.get("weather_code")).and_then(|a| a.get(i)).and_then(|v| v.as_i64()).unwrap_or(0),
-            "tmax": daily.and_then(|d| d.get("temperature_2m_max")).and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0),
-            "tmin": daily.and_then(|d| d.get("temperature_2m_min")).and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0),
-        }));
+fn parse_weather(doc: &Value) -> WeatherUpdate {
+    let cur = &doc["current"];
+    if !cur.is_object() {
+        return WeatherUpdate { error: "Weather parse error".into(), ..Default::default() };
     }
-    json!({
-        "t": "weather",
-        "valid": true,
-        "temp": cur.get("temperature_2m").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        "feels": cur.get("apparent_temperature").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        "humidity": cur.get("relative_humidity_2m").and_then(|v| v.as_i64()).unwrap_or(0),
-        "wind": cur.get("wind_speed_10m").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        "code": cur.get("weather_code").and_then(|v| v.as_i64()).unwrap_or(0),
-        "is_day": cur.get("is_day").and_then(|v| v.as_i64()).unwrap_or(1) == 1,
-        "days": days,
-        "error": "",
-    })
+    let num = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+    let daily = |key: &str, i: usize| &doc["daily"][key][i];
+    // `as` saturates, so out-of-range API values cannot wrap.
+    WeatherUpdate {
+        valid: true,
+        temp: num(&cur["temperature_2m"]),
+        feels: num(&cur["apparent_temperature"]),
+        humidity: num(&cur["relative_humidity_2m"]).clamp(0.0, 100.0) as u8,
+        wind: num(&cur["wind_speed_10m"]).max(0.0),
+        code: num(&cur["weather_code"]) as i16,
+        is_day: cur["is_day"].as_i64().unwrap_or(1) == 1,
+        // Index 0 is today; the board shows the next three days.
+        days: std::array::from_fn(|i| ForecastDay {
+            wday: weekday_from_iso(daily("time", i + 1).as_str().unwrap_or("")),
+            code: num(daily("weather_code", i + 1)) as i16,
+            tmin: num(daily("temperature_2m_min", i + 1)),
+            tmax: num(daily("temperature_2m_max", i + 1)),
+        }),
+        error: String::new(),
+    }
 }
 
-fn apply_fiat_rates(doc: &Value, root_key: &str, lower: bool, items: &mut [Value]) -> bool {
+fn apply_fiat_rates(doc: &Value, root_key: &str, lower: bool, items: &mut [TickerItem]) -> bool {
     let Some(rates) = doc.get(root_key).and_then(|v| v.as_object()) else { return false };
-    let usd_key = if lower { "usd" } else { "USD" };
     let mut ok = false;
-    for item in items.iter_mut() {
-        if item["fiat"].as_bool() != Some(true) {
-            continue;
-        }
-        let id = item["id"].as_str().unwrap_or("");
-        let Some((b, q)) = id.split_once('/') else { continue };
-        let bk = if lower { b.to_ascii_lowercase() } else { b.to_string() };
-        let qk = if lower { q.to_ascii_lowercase() } else { q.to_string() };
-        let rb = if bk == usd_key { 1.0 } else { rates.get(&bk).and_then(|v| v.as_f64()).unwrap_or(0.0) };
-        let rq = if qk == usd_key { 1.0 } else { rates.get(&qk).and_then(|v| v.as_f64()).unwrap_or(0.0) };
+    for item in items.iter_mut().filter(|it| it.is_fiat) {
+        let id = if lower { item.id.to_ascii_lowercase() } else { item.id.clone() };
+        let Some((base, quote)) = id.split_once('/') else { continue };
+        let rate = |cur: &str| if cur.eq_ignore_ascii_case("usd") { 1.0 } else { rates.get(cur).and_then(|v| v.as_f64()).unwrap_or(0.0) };
+        let (rb, rq) = (rate(base), rate(quote));
         if rb > 0.0 && rq > 0.0 {
-            item["valid"] = json!(true);
-            item["price"] = json!(rq / rb);
-            item["has_chg"] = json!(false);
+            item.valid = true;
+            item.price = (rq / rb) as f32;
             ok = true;
         }
     }
@@ -560,6 +537,17 @@ fn local_day_start_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_valid_ticker() {
+        for ok in ["BTC", "TRX", "USD/UAH"] {
+            assert!(valid_ticker(ok), "{ok}");
+        }
+        for bad in ["", "btc", "FOO", "USD/USD", "USD/", "USDT/UAH", "USD/UAH/EUR"] {
+            assert!(!valid_ticker(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn test_tz_mapping() {
@@ -574,6 +562,7 @@ mod tests {
 
     #[test]
     fn test_parse_weather_and_fiat() {
+        assert_eq!((weekday_from_iso("2024-02-29"), weekday_from_iso("2026-12-20"), weekday_from_iso("")), (4, 0, -1));
         let doc = json!({
             "current": {"temperature_2m": 12.5, "apparent_temperature": 11.0, "relative_humidity_2m": 60, "weather_code": 2, "wind_speed_10m": 3.4, "is_day": 1},
             "daily": {
@@ -584,14 +573,13 @@ mod tests {
             }
         });
         let w = parse_weather(&doc);
-        assert_eq!(w["valid"], json!(true));
-        assert_eq!(w["temp"], json!(12.5));
-        assert_eq!(w["days"].as_array().unwrap().len(), 3);
-        assert_eq!(w["days"][0]["wday"], json!(3)); // 2026-12-16 is Wednesday
+        assert!(w.valid && w.is_day);
+        assert_eq!((w.temp, w.humidity, w.code), (12.5, 60, 2));
+        assert_eq!(w.days[0], ForecastDay { wday: 3, code: 3, tmin: 6.0, tmax: 14.0 }); // 2026-12-16 is Wednesday
 
-        let mut items = vec![json!({"id": "EUR/UAH", "fiat": true, "valid": false, "price": 0.0, "has_chg": false})];
+        let mut items = vec![TickerItem { id: "EUR/UAH".into(), is_fiat: true, ..Default::default() }];
         let fx = json!({"rates": {"USD": 1.0, "EUR": 0.9, "UAH": 41.4}});
         assert!(apply_fiat_rates(&fx, "rates", false, &mut items));
-        assert!((items[0]["price"].as_f64().unwrap() - 46.0).abs() < 0.01);
+        assert!((items[0].price - 46.0).abs() < 0.01);
     }
 }

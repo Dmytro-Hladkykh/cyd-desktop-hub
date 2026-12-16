@@ -2,10 +2,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
+use uuid::Uuid;
 
 use crate::utils::{is_lan_ipv4, USER_AGENT};
 
@@ -44,105 +44,22 @@ pub struct WsClient {
     buf: Vec<u8>,
 }
 
-fn next_mask_bytes() -> [u8; 4] {
-    static CTR: AtomicU64 = AtomicU64::new(1);
-    let n = CTR.fetch_add(1, Ordering::Relaxed);
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E37_79B9_7F4A_7C15);
-    let mut x = t ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    x ^= x >> 30;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 27;
-    (x as u32).to_be_bytes()
+fn expected_accept(key: &str) -> String {
+    let sha1 = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{key}{WS_GUID}").as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(sha1)
 }
 
-fn make_ws_key() -> String {
-    let mut raw = [0u8; 16];
-    for chunk in raw.chunks_exact_mut(4) {
-        chunk.copy_from_slice(&next_mask_bytes());
-    }
-    base64::engine::general_purpose::STANDARD.encode(raw)
-}
-
-/// Pure-Rust SHA-1 (FIPS 180-4) used strictly for RFC 6455 Sec-WebSocket-Accept verification.
-pub fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x67452301;
-    let mut h1: u32 = 0xEFCDAB89;
-    let mut h2: u32 = 0x98BADCFE;
-    let mut h3: u32 = 0x10325476;
-    let mut h4: u32 = 0xC3D2E1F0;
-
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for block in msg.chunks_exact(64) {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
-                _ => (b ^ c ^ d, 0xCA62C1D6u32),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-
-    let mut out = [0u8; 20];
-    for (i, h) in [h0, h1, h2, h3, h4].iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&h.to_be_bytes());
-    }
-    out
-}
-
-pub fn expected_accept(key: &str) -> String {
-    let mut s = String::with_capacity(key.len() + WS_GUID.len());
-    s.push_str(key);
-    s.push_str(WS_GUID);
-    base64::engine::general_purpose::STANDARD.encode(sha1(s.as_bytes()))
-}
-
-pub fn encode_client_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
+/// Largest frame we send is album art (6.3 KB), so 64-bit lengths are not supported.
+fn encode_client_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
     let len = payload.len();
+    assert!(len <= MAX_FRAME_BYTES, "frame too large");
     let mut out = Vec::with_capacity(len + 14);
     out.push(0x80 | (opcode & 0x0F));
     if len < 126 {
         out.push(0x80 | (len as u8));
-    } else if len <= 65535 {
+    } else {
         out.push(0x80 | 126);
         out.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        out.push(0x80 | 127);
-        out.extend_from_slice(&(len as u64).to_be_bytes());
     }
     out.extend_from_slice(&mask);
     for (i, &b) in payload.iter().enumerate() {
@@ -170,7 +87,7 @@ impl WsClient {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
         let _ = stream.set_read_timeout(Some(timeout));
 
-        let key = make_ws_key();
+        let key = base64::engine::general_purpose::STANDARD.encode(Uuid::new_v4().into_bytes());
         let req = format!(
             "GET /ws HTTP/1.1\r\n\
              Host: {host}\r\n\
@@ -241,7 +158,9 @@ impl WsClient {
     }
 
     fn send_raw(&mut self, opcode: u8, payload: &[u8]) -> Result<(), WsError> {
-        let frame = encode_client_frame(opcode, payload, next_mask_bytes());
+        let [a, b, c, d, ..] = Uuid::new_v4().into_bytes();
+        let mask = [a, b, c, d];
+        let frame = encode_client_frame(opcode, payload, mask);
         self.stream.write_all(&frame).map_err(|e| WsError::Io(e.to_string()))
     }
 
@@ -272,20 +191,20 @@ impl WsClient {
     /// Reads the next complete frame within `timeout`, returning `Ok(None)` if idle.
     pub fn poll_frame(&mut self, timeout: Duration) -> Result<Option<WsFrame>, WsError> {
         let _ = self.stream.set_read_timeout(Some(timeout));
-        let mut frag_op: Option<u8> = None;
-        let mut frag_buf: Vec<u8> = Vec::new();
         loop {
-            if !self.ensure_bytes(2, frag_op.is_none())? {
+            if !self.ensure_bytes(2, true)? {
                 return Ok(None);
             }
             let _ = self.stream.set_read_timeout(Some(Duration::from_secs(3)));
 
             let b0 = self.buf[0];
             let b1 = self.buf[1];
-            let fin = (b0 & 0x80) != 0;
             let opcode = b0 & 0x0F;
-            let masked = (b1 & 0x80) != 0;
-            let mut len = (b1 & 0x7F) as usize;
+            // esp_http_server sends every message as one frame, and servers never mask.
+            if b0 & 0x80 == 0 || opcode == 0 || b1 & 0x80 != 0 {
+                return Err(WsError::Protocol("fragmented or masked frame".into()));
+            }
+            let mut len = b1 as usize;
             let mut hdr_len = 2usize;
 
             if len == 126 {
@@ -293,28 +212,14 @@ impl WsClient {
                 len = u16::from_be_bytes([self.buf[2], self.buf[3]]) as usize;
                 hdr_len = 4;
             } else if len == 127 {
-                self.ensure_bytes(10, false)?;
-                let v = u64::from_be_bytes(self.buf[2..10].try_into().unwrap());
-                if v > MAX_FRAME_BYTES as u64 {
-                    return Err(WsError::Protocol("frame too large".into()));
-                }
-                len = v as usize;
-                hdr_len = 10;
+                return Err(WsError::Protocol("frame too large".into()));
             }
             if len > MAX_FRAME_BYTES {
                 return Err(WsError::Protocol("frame exceeds cap".into()));
             }
-            let mask_len = if masked { 4 } else { 0 };
-            let total = hdr_len + mask_len + len;
+            let total = hdr_len + len;
             self.ensure_bytes(total, false)?;
-
-            let mut payload = self.buf[hdr_len + mask_len..total].to_vec();
-            if masked {
-                let mask = &self.buf[hdr_len..hdr_len + 4];
-                for (i, b) in payload.iter_mut().enumerate() {
-                    *b ^= mask[i & 3];
-                }
-            }
+            let payload = self.buf[hdr_len..total].to_vec();
             self.buf.drain(..total);
 
             match opcode {
@@ -326,46 +231,13 @@ impl WsClient {
                 }
                 0x9 => {
                     self.send_raw(0xA, &payload)?;
-                    if frag_op.is_none() {
-                        let _ = self.stream.set_read_timeout(Some(timeout));
-                    }
+                    let _ = self.stream.set_read_timeout(Some(timeout));
                 }
-                0xA => {
-                    if frag_op.is_none() {
-                        return Ok(Some(WsFrame::Pong));
-                    }
-                }
-                0x0 | 0x2 => {
-                    let eff_op = if opcode == 0x0 {
-                        frag_op.ok_or_else(|| WsError::Protocol("unexpected continuation".into()))?
-                    } else {
-                        if frag_op.is_some() {
-                            return Err(WsError::Protocol("interleaved data frame".into()));
-                        }
-                        opcode
-                    };
-                    let _ = eff_op;
-                    if frag_buf.len() + payload.len() > MAX_FRAME_BYTES {
-                        return Err(WsError::Protocol("fragmented frame exceeds cap".into()));
-                    }
-                    if fin {
-                        let data = if frag_buf.is_empty() {
-                            payload
-                        } else {
-                            frag_buf.extend_from_slice(&payload);
-                            frag_buf
-                        };
-                        return Ok(Some(WsFrame::Binary(data)));
-                    } else {
-                        frag_op = Some(eff_op);
-                        frag_buf.extend_from_slice(&payload);
-                    }
-                }
+                0xA => return Ok(Some(WsFrame::Pong)),
+                0x2 => return Ok(Some(WsFrame::Binary(payload))),
                 0x1 => return Err(WsError::Protocol("unexpected text frame".into())),
                 _ => {
-                    if frag_op.is_none() {
-                        let _ = self.stream.set_read_timeout(Some(timeout));
-                    }
+                    let _ = self.stream.set_read_timeout(Some(timeout));
                 }
             }
         }

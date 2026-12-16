@@ -8,6 +8,9 @@ pub struct MuteStates {
 }
 
 #[cfg(windows)]
+pub use win_audio::{get_mute_states, toggle_audio_mute, toggle_mic_mute};
+
+#[cfg(windows)]
 mod win_audio {
     use crate::utils::ComGuard;
     use super::MuteStates;
@@ -69,35 +72,11 @@ mod win_audio {
     }
 }
 
-pub fn get_mute_states() -> MuteStates {
-    #[cfg(windows)]
-    {
-        return win_audio::get_mute_states();
-    }
-    #[cfg(not(windows))]
-    {
-        MuteStates::default()
-    }
+#[cfg(not(windows))]
+mod stub {
+    pub fn get_mute_states() -> super::MuteStates { super::MuteStates::default() }
+    pub fn toggle_audio_mute() -> bool { false }
+    pub fn toggle_mic_mute() -> bool { false }
 }
-
-pub fn toggle_audio_mute() -> bool {
-    #[cfg(windows)]
-    {
-        return win_audio::toggle_audio_mute();
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-pub fn toggle_mic_mute() -> bool {
-    #[cfg(windows)]
-    {
-        return win_audio::toggle_mic_mute();
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
+#[cfg(not(windows))]
+pub use stub::*;

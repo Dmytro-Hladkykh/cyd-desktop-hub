@@ -59,12 +59,6 @@ pub fn is_lan_ipv4(ip: &str) -> bool {
         return false;
     };
     addr.is_private()
-        && !addr.is_unspecified()
-        && !addr.is_loopback()
-        && !addr.is_link_local()
-        && !addr.is_multicast()
-        && !addr.is_broadcast()
-        && addr.octets()[0] < 240
 }
 
 /// Filter text to display-safe ASCII/Cyrillic glyphs within a UTF-8 byte limit.

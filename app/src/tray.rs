@@ -101,7 +101,7 @@ impl TrayController {
                             open_board_panel(&ip);
                         }
                     } else if ev.id == id_auto {
-                        let cur = if cfg!(windows) { autostart::is_enabled() } else { agent_m.cfg.snapshot().autostart };
+                        let cur = autostart::is_enabled();
                         agent_m.set_autostart(!cur);
                     } else if ev.id == id_logs {
                         if let Some(p) = log_path().parent() {

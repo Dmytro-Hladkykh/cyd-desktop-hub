@@ -44,6 +44,14 @@ pub struct SensorReading {
     pub gpu: Option<f64>,
 }
 
+/// Keeps the value whose label matches the earliest entry of `names`; `prio` is the index taken so far.
+pub fn take_best(slot: &mut Option<f64>, prio: &mut usize, names: &[&str], label: &str, value: f64) {
+    if let Some(p) = names.iter().position(|n| label.starts_with(n)).filter(|p| *p < *prio) {
+        *slot = Some(value);
+        *prio = p;
+    }
+}
+
 fn read_u32(b: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
 }
@@ -129,29 +137,13 @@ pub fn parse_hwinfo_sm2(blob: &[u8], now_unix: Option<i64>) -> SensorReading {
         }
         if rtype == HWINFO_TYPE_TEMP && val > HWINFO_TEMP_MIN_C && val < HWINFO_TEMP_MAX_C {
             match kind {
-                Kind::Cpu => {
-                    for (p, pat) in HWINFO_CPU_TEMP_NAMES.iter().enumerate() {
-                        if label.starts_with(pat) && p < cpu_prio {
-                            out.cpu_t = Some(val);
-                            cpu_prio = p;
-                            break;
-                        }
-                    }
-                }
-                Kind::Gpu => {
-                    for (p, pat) in HWINFO_GPU_TEMP_NAMES.iter().enumerate() {
-                        if label.starts_with(pat) && p < gpu_prio {
-                            out.gpu_t = Some(val);
-                            gpu_prio = p;
-                            break;
-                        }
-                    }
-                }
+                Kind::Cpu => take_best(&mut out.cpu_t, &mut cpu_prio, HWINFO_CPU_TEMP_NAMES, &label, val),
+                Kind::Gpu => take_best(&mut out.gpu_t, &mut gpu_prio, HWINFO_GPU_TEMP_NAMES, &label, val),
             }
-        } else if rtype == HWINFO_TYPE_USAGE && kind == Kind::Gpu && (0.0..=100.0).contains(&val) {
-            if out.gpu.is_none() && HWINFO_GPU_LOAD_NAMES.iter().any(|p| label.starts_with(p)) {
-                out.gpu = Some(val);
-            }
+        } else if rtype == HWINFO_TYPE_USAGE && kind == Kind::Gpu && (0.0..=100.0).contains(&val)
+            && out.gpu.is_none() && HWINFO_GPU_LOAD_NAMES.iter().any(|p| label.starts_with(p))
+        {
+            out.gpu = Some(val);
         }
     }
     out
@@ -219,7 +211,7 @@ impl ThermalZoneFilter {
             }
             let is_placeholder = Self::PLACEHOLDERS.iter().any(|&p| (c - p).abs() < 0.06);
             let live = hist.len() >= 3 || (hist.len() >= 2 && !is_placeholder);
-            if live && best.map_or(true, |b| c > b) {
+            if live && best.is_none_or(|b| c > b) {
                 best = Some(c);
             }
         }
@@ -639,41 +631,17 @@ mod win_native {
     }
 }
 
-pub struct WindowsSensors {
-    #[cfg(windows)]
-    inner: win_native::NativeSensors,
-}
+#[cfg(windows)]
+pub use win_native::NativeSensors as WindowsSensors;
 
+#[cfg(not(windows))]
+pub struct WindowsSensors;
+
+#[cfg(not(windows))]
 impl WindowsSensors {
-    pub fn new() -> Self {
-        Self {
-            #[cfg(windows)]
-            inner: win_native::NativeSensors::new(),
-        }
-    }
-
-    pub fn read(&mut self, read_gpu: bool, read_cpu: bool) -> SensorReading {
-        #[cfg(windows)]
-        {
-            return self.inner.read(read_gpu, read_cpu);
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (read_gpu, read_cpu);
-            SensorReading::default()
-        }
-    }
-
-    pub fn summary(&self) -> String {
-        #[cfg(windows)]
-        {
-            return self.inner.summary();
-        }
-        #[cfg(not(windows))]
-        {
-            "non-windows".to_string()
-        }
-    }
+    pub fn new() -> Self { Self }
+    pub fn read(&mut self, _gpu: bool, _cpu: bool) -> SensorReading { SensorReading::default() }
+    pub fn summary(&self) -> String { "non-windows".into() }
 }
 
 #[cfg(test)]

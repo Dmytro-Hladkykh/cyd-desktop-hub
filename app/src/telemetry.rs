@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Networks, System};
 
-use crate::winsensors::{HWiNFOSharedMem, SensorReading, WindowsSensors};
+use crate::winsensors::{take_best, HWiNFOSharedMem, SensorReading, WindowsSensors};
 
 const BYTES_PER_KB: f64 = 1024.0;
 const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -195,16 +195,16 @@ impl LhmSource {
 
     fn read(&mut self) -> SensorReading {
         let now = Instant::now();
-        if self.next_try.map_or(false, |t| now < t) {
+        if self.next_try.is_some_and(|t| now < t) {
             return SensorReading::default();
         }
-        match self.agent.get(LHM_URL).call().and_then(|r| r.into_json::<serde_json::Value>().map_err(|e| e.into())) {
-            Ok(root) => parse_lhm_tree(&root),
-            Err(_) => {
-                self.next_try = Some(now + Duration::from_secs(LHM_RETRY_SEC));
-                SensorReading::default()
+        if let Ok(resp) = self.agent.get(LHM_URL).call() {
+            if let Ok(root) = resp.into_json::<serde_json::Value>() {
+                return parse_lhm_tree(&root);
             }
         }
+        self.next_try = Some(now + Duration::from_secs(LHM_RETRY_SEC));
+        SensorReading::default()
     }
 }
 
@@ -235,8 +235,8 @@ pub fn parse_lhm_tree(root: &serde_json::Value) -> SensorReading {
         cpu_prio: &mut usize,
         gpu_prio: &mut usize,
     ) {
-        let img = node.get("ImageURL").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-        let text_l = node.get("Text").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        let img = node["ImageURL"].as_str().unwrap_or("").to_ascii_lowercase();
+        let text_l = node["Text"].as_str().unwrap_or("").to_ascii_lowercase();
         if img.contains("cpu") || text_l.contains("ryzen") || text_l.contains("core i") || text_l.contains("core ultra") {
             kind = Some(Kind::Cpu);
         } else if ["nvidia", "ati", "amd", "gpu"].iter().any(|k| img.contains(k))
@@ -244,37 +244,21 @@ pub fn parse_lhm_tree(root: &serde_json::Value) -> SensorReading {
         {
             kind = Some(Kind::Gpu);
         }
-        let children = node.get("Children").and_then(|v| v.as_array());
-        if children.map_or(true, |c| c.is_empty()) {
+        let children = node["Children"].as_array();
+        if children.is_none_or(|c| c.is_empty()) {
             if let Some(k) = kind {
-                let value = node.get("Value").and_then(|v| v.as_str()).unwrap_or("");
+                let value = node["Value"].as_str().unwrap_or("");
                 if let Some(num) = extract_num(value) {
                     let vl = value.trim().to_ascii_lowercase();
                     if (vl.contains("°c") || vl.ends_with('c')) && num > 5.0 && num < 125.0 {
                         match k {
-                            Kind::Cpu => {
-                                for (p, pat) in LHM_CPU_TEMP_NAMES.iter().enumerate() {
-                                    if text_l.starts_with(pat) && p < *cpu_prio {
-                                        out.cpu_t = Some(num);
-                                        *cpu_prio = p;
-                                        break;
-                                    }
-                                }
-                            }
-                            Kind::Gpu => {
-                                for (p, pat) in LHM_GPU_TEMP_NAMES.iter().enumerate() {
-                                    if text_l.starts_with(pat) && p < *gpu_prio {
-                                        out.gpu_t = Some(num);
-                                        *gpu_prio = p;
-                                        break;
-                                    }
-                                }
-                            }
+                            Kind::Cpu => take_best(&mut out.cpu_t, cpu_prio, LHM_CPU_TEMP_NAMES, &text_l, num),
+                            Kind::Gpu => take_best(&mut out.gpu_t, gpu_prio, LHM_GPU_TEMP_NAMES, &text_l, num),
                         }
-                    } else if vl.ends_with('%') && k == Kind::Gpu && out.gpu.is_none() {
-                        if LHM_GPU_LOAD_NAMES.iter().any(|pat| text_l.starts_with(pat)) {
-                            out.gpu = Some(num);
-                        }
+                    } else if vl.ends_with('%') && k == Kind::Gpu && out.gpu.is_none()
+                        && LHM_GPU_LOAD_NAMES.iter().any(|pat| text_l.starts_with(pat))
+                    {
+                        out.gpu = Some(num);
                     }
                 }
             }
@@ -297,9 +281,9 @@ pub struct Telemetry {
     sys: System,
     nets: Networks,
     nvidia: NvidiaSource,
-    lhm: Option<LhmSource>,
-    hwinfo: Option<HWiNFOSharedMem>,
-    win: Option<WindowsSensors>,
+    lhm: LhmSource,
+    hwinfo: HWiNFOSharedMem,
+    win: WindowsSensors,
     t_prev: Instant,
     pub cpu_temp_source: &'static str,
 }
@@ -314,16 +298,16 @@ impl Telemetry {
             sys,
             nets,
             nvidia: NvidiaSource::new(),
-            lhm: if cfg!(windows) { Some(LhmSource::new()) } else { None },
-            hwinfo: if cfg!(windows) { Some(HWiNFOSharedMem::new()) } else { None },
-            win: if cfg!(windows) { Some(WindowsSensors::new()) } else { None },
+            lhm: LhmSource::new(),
+            hwinfo: HWiNFOSharedMem::new(),
+            win: WindowsSensors::new(),
             t_prev: Instant::now(),
             cpu_temp_source: "none",
         }
     }
 
     pub fn sensor_summary(&self) -> String {
-        self.win.as_ref().map(|w| w.summary()).unwrap_or_else(|| "non-windows".into())
+        self.win.summary()
     }
 
     pub fn sample(&mut self) -> PcTelemetry {
@@ -361,9 +345,9 @@ impl Telemetry {
         };
 
         let nv = self.nvidia.read();
-        let lhm_data = self.lhm.as_mut().map(|l| l.read()).unwrap_or_default();
+        let lhm_data = self.lhm.read();
         let hw_data = if lhm_data.cpu_t.is_none() {
-            self.hwinfo.as_mut().map(|h| h.read()).unwrap_or_default()
+            self.hwinfo.read()
         } else {
             SensorReading::default()
         };
@@ -377,7 +361,7 @@ impl Telemetry {
         let need_gpu = nv.is_none() && (extra.gpu.is_none() || extra.gpu_t.is_none());
         let need_cpu = extra.cpu_t.is_none();
         let native = if need_gpu || need_cpu {
-            self.win.as_mut().map(|w| w.read(need_gpu, need_cpu)).unwrap_or_default()
+            self.win.read(need_gpu, need_cpu)
         } else {
             SensorReading::default()
         };

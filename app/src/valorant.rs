@@ -1,6 +1,7 @@
 //! Read-only VALORANT process watcher & optional Live Match tracker (OFF by default).
 //! Reads only Riot Client's local lockfile + ShooterGame.log and public/Riot REST APIs.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -10,11 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use serde::Serialize;
 use serde_json::Value;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::config::cache_path;
+use crate::protocol_gen::{LiveData, LivePlayer};
 use crate::utils::{board_text, parse_iso_ts, USER_AGENT};
 
 const MAX_PLAYERS: usize = 10;
@@ -22,32 +23,12 @@ const MAX_TIER: i32 = 27;
 const AGENT_MAX_LEN: usize = 11;
 const MAP_MAX_LEN: usize = 15;
 const MODE_MAX_LEN: usize = 15;
-const KD_LOADING: f64 = -1.0;
-const KD_NONE: f64 = -2.0;
-const KD_HIDDEN: f64 = -3.0;
+const KD_LOADING: f32 = -1.0;
+const KD_NONE: f32 = -2.0;
+const KD_HIDDEN: f32 = -3.0;
 const TOKEN_TTL_SEC: u64 = 300;
 const ACTS_TTL_SEC: u64 = 6 * 3600;
 const EP5_START: f64 = 1_655_856_000.0;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LivePlayer {
-    pub t: i32,
-    pub a: String,
-    pub me: i32,
-    pub r: i32,
-    pub p: i32,
-    pub k: f64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LivePayload {
-    pub state: String,
-    pub map: String,
-    pub mode: String,
-    pub ally: i32,
-    pub enemy: i32,
-    pub players: Vec<LivePlayer>,
-}
 
 pub fn find_key<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
     match val {
@@ -136,11 +117,7 @@ pub fn parse_ci_version(text: &str) -> Option<String> {
 }
 
 pub fn compute_ranks(mmr: &Value, act_id: Option<&str>, season_start: &HashMap<String, f64>) -> (i32, i32) {
-    let seasons = mmr
-        .get("QueueSkills")
-        .and_then(|v| v.get("competitive"))
-        .and_then(|v| v.get("SeasonalInfoBySeasonID"))
-        .and_then(|v| v.as_object());
+    let seasons = mmr["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object();
 
     let cur = if let Some(aid) = act_id {
         seasons
@@ -149,9 +126,7 @@ pub fn compute_ranks(mmr: &Value, act_id: Option<&str>, season_start: &HashMap<S
             .and_then(|v| v.as_i64())
             .unwrap_or(0) as i32
     } else {
-        mmr.get("LatestCompetitiveUpdate")
-            .and_then(|v| v.get("TierAfterUpdate"))
-            .and_then(|v| v.as_i64())
+        mmr["LatestCompetitiveUpdate"]["TierAfterUpdate"].as_i64()
             .unwrap_or(0) as i32
     };
 
@@ -160,7 +135,7 @@ pub fn compute_ranks(mmr: &Value, act_id: Option<&str>, season_start: &HashMap<S
         for (sid, info) in map {
             let st = season_start.get(sid).copied().unwrap_or(0.0);
             let old = st > 0.0 && st < EP5_START;
-            if let Some(wins_map) = info.get("WinsByTier").and_then(|v| v.as_object()) {
+            if let Some(wins_map) = info["WinsByTier"].as_object() {
                 for (tier_s, wins) in wins_map {
                     if wins.as_i64().unwrap_or(0) > 0 {
                         if let Ok(t) = tier_s.parse::<i32>() {
@@ -191,8 +166,8 @@ impl rustls::client::danger::ServerCertVerifier for LoopbackRiotVerifier {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         // Strictly restrict self-signed acceptance to loopback 127.0.0.1
         match server_name {
-            rustls::pki_types::ServerName::IpAddress(ip)
-                if matches!(ip, rustls::pki_types::IpAddr::V4(v4) if *v4.as_ref() == [127, 0, 0, 1]) =>
+            rustls::pki_types::ServerName::IpAddress(rustls::pki_types::IpAddr::V4(v4))
+                if *v4.as_ref() == [127, 0, 0, 1] =>
             {
                 Ok(rustls::client::danger::ServerCertVerified::assertion())
             }
@@ -260,7 +235,7 @@ impl GameWatcher {
 
     pub fn is_running(&mut self) -> bool {
         let now = Instant::now();
-        if self.next_check.map_or(true, |t| now >= t) {
+        if self.next_check.is_none_or(|t| now >= t) {
             self.next_check = Some(now + Duration::from_secs(4));
             self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
             let found = self.sys.processes().values().any(|p| {
@@ -295,6 +270,7 @@ struct RiotClient {
     agents: HashMap<String, String>,
     maps: HashMap<String, String>,
     cache_refresh_at: Option<Instant>,
+    henrik_pause_until: Option<Instant>,
 }
 
 impl RiotClient {
@@ -323,6 +299,7 @@ impl RiotClient {
             agents: HashMap::new(),
             maps: HashMap::new(),
             cache_refresh_at: None,
+            henrik_pause_until: None,
         };
         c.load_disk_cache();
         c
@@ -344,14 +321,14 @@ impl RiotClient {
     fn load_disk_cache(&mut self) {
         let Ok(raw) = fs::read_to_string(cache_path()) else { return };
         let Ok(val) = serde_json::from_str::<Value>(&raw) else { return };
-        if let Some(map) = val.get("agents").and_then(|v| v.as_object()) {
+        if let Some(map) = val["agents"].as_object() {
             for (k, v) in map {
                 if let Some(s) = v.as_str() {
                     self.agents.insert(k.to_ascii_lowercase(), s.to_string());
                 }
             }
         }
-        if let Some(map) = val.get("maps").and_then(|v| v.as_object()) {
+        if let Some(map) = val["maps"].as_object() {
             for (k, v) in map {
                 if let Some(s) = v.as_str() {
                     self.maps.insert(k.clone(), s.to_string());
@@ -392,14 +369,14 @@ impl RiotClient {
 
     fn ensure_tokens(&mut self) -> Result<(), String> {
         if self.access.is_some()
-            && self.tokens_at.map_or(false, |t| t.elapsed() < Duration::from_secs(TOKEN_TTL_SEC))
+            && self.tokens_at.is_some_and(|t| t.elapsed() < Duration::from_secs(TOKEN_TTL_SEC))
         {
             return Ok(());
         }
         let tok = self.local_get("/entitlements/v1/token")?;
-        self.access = tok.get("accessToken").and_then(|v| v.as_str()).map(String::from);
-        self.entitlement = tok.get("token").and_then(|v| v.as_str()).map(String::from);
-        self.puuid = tok.get("subject").and_then(|v| v.as_str()).map(String::from);
+        self.access = tok["accessToken"].as_str().map(String::from);
+        self.entitlement = tok["token"].as_str().map(String::from);
+        self.puuid = tok["subject"].as_str().map(String::from);
         if self.access.is_none() || self.entitlement.is_none() || self.puuid.is_none() {
             return Err("incomplete Riot entitlement token".into());
         }
@@ -437,7 +414,7 @@ impl RiotClient {
                 break;
             }
             let keep = combined.len().saturating_sub(128);
-            tail = combined[combined.ceil_char_boundary_compat(keep)..].to_string();
+            tail = combined[combined.ceil_char_boundary(keep)..].to_string();
         }
         if self.version.is_none() {
             let fetched = self
@@ -446,7 +423,7 @@ impl RiotClient {
                 .call()
                 .ok()
                 .and_then(|r| r.into_json::<Value>().ok())
-                .and_then(|v| v.get("data")?.get("riotClientVersion")?.as_str().map(String::from));
+                .and_then(|v| v["data"]["riotClientVersion"].as_str().map(String::from));
             // Only cache a real version so transient failures don't poison the session permanently.
             self.version = fetched.or(ci_ver);
         }
@@ -493,21 +470,21 @@ impl RiotClient {
     }
 
     fn ensure_acts(&mut self) {
-        if self.acts_at.map_or(false, |t| t.elapsed() < Duration::from_secs(ACTS_TTL_SEC)) {
+        if self.acts_at.is_some_and(|t| t.elapsed() < Duration::from_secs(ACTS_TTL_SEC)) {
             return;
         }
         let host = format!("shared.{}.a.pvp.net", self.shard.as_deref().unwrap_or(""));
         let Ok(val) = self.remote_get(&host, "/content-service/v3/content") else { return };
-        let Some(seasons) = val.get("Seasons").and_then(|v| v.as_array()) else { return };
+        let Some(seasons) = val["Seasons"].as_array() else { return };
         self.season_start.clear();
         self.act_id = None;
         self.act_start = 0.0;
         for s in seasons {
-            if let Some(id) = s.get("ID").and_then(|v| v.as_str()) {
-                let ts = s.get("StartTime").and_then(|v| v.as_str()).map(parse_iso_ts).unwrap_or(0.0);
+            if let Some(id) = s["ID"].as_str() {
+                let ts = s["StartTime"].as_str().map(parse_iso_ts).unwrap_or(0.0);
                 self.season_start.insert(id.to_string(), ts);
-                if s.get("IsActive").and_then(|v| v.as_bool()) == Some(true)
-                    && s.get("Type").and_then(|v| v.as_str()).map_or(false, |t| t.eq_ignore_ascii_case("act"))
+                if s["IsActive"].as_bool() == Some(true)
+                    && s["Type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("act"))
                 {
                     self.act_id = Some(id.to_string());
                     self.act_start = ts;
@@ -520,12 +497,12 @@ impl RiotClient {
     fn my_presence(&mut self) -> Result<Option<Value>, String> {
         let puuid = self.puuid.clone().unwrap_or_default();
         let val = self.local_get("/chat/v4/presences")?;
-        let Some(arr) = val.get("presences").and_then(|v| v.as_array()) else { return Ok(None) };
+        let Some(arr) = val["presences"].as_array() else { return Ok(None) };
         for p in arr {
-            if p.get("puuid").and_then(|v| v.as_str()) == Some(puuid.as_str())
-                && p.get("product").and_then(|v| v.as_str()) == Some("valorant")
+            if p["puuid"].as_str() == Some(puuid.as_str())
+                && p["product"].as_str() == Some("valorant")
             {
-                if let Some(priv_b64) = p.get("private").and_then(|v| v.as_str()) {
+                if let Some(priv_b64) = p["private"].as_str() {
                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(priv_b64) {
                         if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                             return Ok(Some(v));
@@ -541,7 +518,7 @@ impl RiotClient {
         if !force && !self.agents.is_empty() && !self.maps.is_empty() {
             return;
         }
-        if force && self.cache_refresh_at.map_or(false, |t| t.elapsed() < Duration::from_secs(3600)) {
+        if force && self.cache_refresh_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
             return;
         }
         self.cache_refresh_at = Some(Instant::now());
@@ -558,23 +535,23 @@ impl RiotClient {
             .ok()
             .and_then(|r| r.into_json::<Value>().ok());
         if let (Some(ag), Some(mp)) = (ag, mp) {
-            if let Some(arr) = ag.get("data").and_then(|v| v.as_array()) {
+            if let Some(arr) = ag["data"].as_array() {
                 self.agents.clear();
                 for a in arr {
                     if let (Some(u), Some(n)) = (
-                        a.get("uuid").and_then(|v| v.as_str()),
-                        a.get("displayName").and_then(|v| v.as_str()),
+                        a["uuid"].as_str(),
+                        a["displayName"].as_str(),
                     ) {
                         self.agents.insert(u.to_ascii_lowercase(), n.to_string());
                     }
                 }
             }
-            if let Some(arr) = mp.get("data").and_then(|v| v.as_array()) {
+            if let Some(arr) = mp["data"].as_array() {
                 self.maps.clear();
                 for m in arr {
                     if let (Some(u), Some(n)) = (
-                        m.get("mapUrl").and_then(|v| v.as_str()),
-                        m.get("displayName").and_then(|v| v.as_str()),
+                        m["mapUrl"].as_str(),
+                        m["displayName"].as_str(),
                     ) {
                         self.maps.insert(u.to_string(), n.to_string());
                     }
@@ -618,16 +595,16 @@ impl RiotClient {
     }
 }
 
-trait StrBoundaryCompat {
-    fn ceil_char_boundary_compat(&self, idx: usize) -> usize;
-}
-impl StrBoundaryCompat for str {
-    fn ceil_char_boundary_compat(&self, mut idx: usize) -> usize {
-        while idx < self.len() && !self.is_char_boundary(idx) {
-            idx += 1;
-        }
-        idx.min(self.len())
-    }
+/// What is known about the match being played; thrown away when it ends.
+#[derive(Default)]
+struct MatchState {
+    match_id: Option<String>,
+    map_id: String,
+    players: Vec<(String, bool, String)>, // (subject, is_ally, agent_uuid)
+    ranks: HashMap<String, (i32, i32)>,
+    kd: HashMap<String, Option<f64>>,
+    stored_tried: HashSet<String>,
+    match_kd: HashMap<String, HashMap<String, (i32, i32)>>,
 }
 
 struct LiveShared {
@@ -639,7 +616,7 @@ struct LiveShared {
     enemy_stats: bool,
     reset_stats: bool,
     reset_stored: bool,
-    latest: Option<LivePayload>,
+    latest: Option<LiveData>,
 }
 
 #[derive(Clone)]
@@ -716,7 +693,7 @@ impl LiveMatch {
         }
     }
 
-    pub fn latest(&self) -> Option<LivePayload> {
+    pub fn latest(&self) -> Option<LiveData> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).latest.clone()
     }
 
@@ -735,14 +712,7 @@ impl LiveMatch {
 
     fn run_loop(&self) {
         let mut riot = RiotClient::new();
-        let mut match_id: Option<String> = None;
-        let mut map_id = String::new();
-        let mut match_players: Vec<(String, bool, String)> = Vec::new(); // (subject, is_ally, agent_uuid)
-        let mut ranks: HashMap<String, (i32, i32)> = HashMap::new();
-        let mut kd: HashMap<String, Option<f64>> = HashMap::new();
-        let mut stored_tried: HashSet<String> = HashSet::new();
-        let mut match_kd: HashMap<String, HashMap<String, (i32, i32)>> = HashMap::new();
-        let mut henrik_pause_until: Option<Instant> = None;
+        let mut st = MatchState::default();
         let mut warned = false;
         let mut was_active = false;
 
@@ -762,13 +732,7 @@ impl LiveMatch {
                     riot.reset_session();
                     was_active = false;
                 }
-                match_id = None;
-                map_id.clear();
-                match_players.clear();
-                ranks.clear();
-                kd.clear();
-                stored_tried.clear();
-                match_kd.clear();
+                st = MatchState::default();
                 self.shared.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
                 self.wait_interruptible(Duration::from_secs(1));
                 continue;
@@ -776,29 +740,16 @@ impl LiveMatch {
             was_active = true;
 
             if reset_stats {
-                ranks.clear();
-                kd.clear();
-                stored_tried.clear();
+                st.ranks.clear();
+                st.kd.clear();
+                st.stored_tried.clear();
             }
             if reset_stored {
-                stored_tried.clear();
-                henrik_pause_until = None;
+                st.stored_tried.clear();
+                riot.henrik_pause_until = None;
             }
 
-            let res = poll_live_once(
-                &mut riot,
-                &henrik_key,
-                &henrik_region,
-                enemy_stats,
-                &mut match_id,
-                &mut map_id,
-                &mut match_players,
-                &mut ranks,
-                &mut kd,
-                &mut stored_tried,
-                &mut match_kd,
-                &mut henrik_pause_until,
-            );
+            let res = poll_live_once(&mut riot, &henrik_key, &henrik_region, enemy_stats, &mut st);
 
             match res {
                 Ok(payload) => {
@@ -823,21 +774,13 @@ impl LiveMatch {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn poll_live_once(
     riot: &mut RiotClient,
     henrik_key: &str,
     henrik_region: &str,
     enemy_stats: bool,
-    match_id: &mut Option<String>,
-    map_id: &mut String,
-    match_players: &mut Vec<(String, bool, String)>,
-    ranks: &mut HashMap<String, (i32, i32)>,
-    kd: &mut HashMap<String, Option<f64>>,
-    stored_tried: &mut HashSet<String>,
-    match_kd: &mut HashMap<String, HashMap<String, (i32, i32)>>,
-    henrik_pause_until: &mut Option<Instant>,
-) -> Result<Option<LivePayload>, (u16, String)> {
+    st: &mut MatchState,
+) -> Result<Option<LiveData>, (u16, String)> {
     riot.ensure_tokens().map_err(|e| (0, e))?;
     let pres = riot.my_presence().map_err(|e| (0, e))?;
     let state = pres
@@ -846,13 +789,7 @@ fn poll_live_once(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     if state != "PREGAME" && state != "INGAME" {
-        *match_id = None;
-        map_id.clear();
-        match_players.clear();
-        ranks.clear();
-        kd.clear();
-        stored_tried.clear();
-        match_kd.clear();
+        *st = MatchState::default();
         return Ok(None);
     }
     riot.ensure_region().map_err(|e| (0, e))?;
@@ -863,42 +800,42 @@ fn poll_live_once(
 
     if state == "PREGAME" {
         let mid_v = riot.glz(&format!("/pregame/v1/players/{puuid}"))?;
-        let mid = mid_v.get("MatchID").and_then(|v| v.as_str()).unwrap_or("");
+        let mid = mid_v["MatchID"].as_str().unwrap_or("");
         let m = riot.glz(&format!("/pregame/v1/matches/{mid}"))?;
-        match_players.clear();
-        if let Some(arr) = m.get("AllyTeam").and_then(|t| t.get("Players")).and_then(|p| p.as_array()) {
+        st.players.clear();
+        if let Some(arr) = m["AllyTeam"]["Players"].as_array() {
             for p in arr {
-                if let Some(s) = p.get("Subject").and_then(|v| v.as_str()) {
-                    let ch = p.get("CharacterID").and_then(|v| v.as_str()).unwrap_or("");
-                    match_players.push((s.to_string(), true, ch.to_string()));
+                if let Some(s) = p["Subject"].as_str() {
+                    let ch = p["CharacterID"].as_str().unwrap_or("");
+                    st.players.push((s.to_string(), true, ch.to_string()));
                 }
             }
         }
-        *map_id = m.get("MapID").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        *match_id = None;
-    } else if match_id.is_none() {
+        st.map_id = m["MapID"].as_str().unwrap_or("").to_string();
+        st.match_id = None;
+    } else if st.match_id.is_none() {
         let mid_v = riot.glz(&format!("/core-game/v1/players/{puuid}"))?;
-        let mid = mid_v.get("MatchID").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mid = mid_v["MatchID"].as_str().unwrap_or("").to_string();
         let m = riot.glz(&format!("/core-game/v1/matches/{mid}"))?;
-        let arr = m.get("Players").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let arr = m["Players"].as_array().cloned().unwrap_or_default();
         let my_team = arr
             .iter()
-            .find(|p| p.get("Subject").and_then(|v| v.as_str()) == Some(puuid.as_str()))
-            .and_then(|p| p.get("TeamID").and_then(|v| v.as_str()))
+            .find(|p| p["Subject"].as_str() == Some(puuid.as_str()))
+            .and_then(|p| p["TeamID"].as_str())
             .unwrap_or("");
-        match_players.clear();
+        st.players.clear();
         for p in &arr {
-            if let Some(s) = p.get("Subject").and_then(|v| v.as_str()) {
-                let is_ally = p.get("TeamID").and_then(|v| v.as_str()) == Some(my_team);
-                let ch = p.get("CharacterID").and_then(|v| v.as_str()).unwrap_or("");
-                match_players.push((s.to_string(), is_ally, ch.to_string()));
+            if let Some(s) = p["Subject"].as_str() {
+                let is_ally = p["TeamID"].as_str() == Some(my_team);
+                let ch = p["CharacterID"].as_str().unwrap_or("");
+                st.players.push((s.to_string(), is_ally, ch.to_string()));
             }
         }
-        *map_id = m.get("MapID").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        *match_id = Some(mid);
+        st.map_id = m["MapID"].as_str().unwrap_or("").to_string();
+        st.match_id = Some(mid);
     }
 
-    let stat_subjects: Vec<String> = match_players
+    let stat_subjects: Vec<String> = st.players
         .iter()
         .filter(|(_, ally, _)| *ally || enemy_stats)
         .map(|(s, _, _)| s.clone())
@@ -909,36 +846,36 @@ fn poll_live_once(
     // Up to 4 MMR rank lookups per poll
     let rank_targets: Vec<String> = stat_subjects
         .iter()
-        .filter(|s| !ranks.contains_key(*s))
+        .filter(|s| !st.ranks.contains_key(*s))
         .take(4)
         .cloned()
         .collect();
     for s in rank_targets {
         if let Ok(mmr) = riot.pd(&format!("/mmr/v1/players/{s}")) {
-            ranks.insert(s, compute_ranks(&mmr, riot.act_id.as_deref(), &riot.season_start));
+            st.ranks.insert(s, compute_ranks(&mmr, riot.act_id.as_deref(), &riot.season_start));
         }
     }
 
     // Fill K/D: HenrikDev stored-matches first, Riot history fallback (skip when riot_budget < 3)
     let mut riot_budget: i32 = 8;
     let mut stored_budget: i32 = 4;
-    let mut can_stored = !henrik_key.is_empty() && henrik_pause_until.map_or(true, |t| Instant::now() >= t);
+    let mut can_stored = !henrik_key.is_empty() && riot.henrik_pause_until.is_none_or(|t| Instant::now() >= t);
 
     for s in &stat_subjects {
-        if kd.contains_key(s) {
+        if st.kd.contains_key(s) {
             continue;
         }
-        if can_stored && !stored_tried.contains(s) && stored_budget > 0 {
+        if can_stored && !st.stored_tried.contains(s) && stored_budget > 0 {
             stored_budget -= 1;
-            if let Some((kills, deaths, games)) = fetch_kd_stored(riot, s, henrik_key, henrik_region, match_id.as_deref(), henrik_pause_until) {
-                stored_tried.insert(s.clone());
+            if let Some((kills, deaths, games)) = fetch_kd_stored(riot, s, henrik_key, henrik_region, st.match_id.as_deref()) {
+                st.stored_tried.insert(s.clone());
                 if games >= 3 {
                     let ratio = ((kills as f64) / (deaths.max(1) as f64) * 100.0).round() / 100.0;
-                    kd.insert(s.clone(), Some(ratio));
+                    st.kd.insert(s.clone(), Some(ratio));
                     continue;
                 }
             }
-            if henrik_pause_until.map_or(false, |t| Instant::now() < t) {
+            if riot.henrik_pause_until.is_some_and(|t| Instant::now() < t) {
                 can_stored = false;
             }
         }
@@ -948,15 +885,13 @@ fn poll_live_once(
         if let Ok(hist) = riot.pd(&format!("/match-history/v1/history/{s}?startIndex=0&endIndex=10&queue=competitive")) {
             riot_budget -= 1;
             let act_ms = riot.act_start * 1000.0;
-            let ids: Vec<String> = hist
-                .get("History")
-                .and_then(|v| v.as_array())
+            let ids: Vec<String> = hist["History"].as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|h| {
-                    let id = h.get("MatchID")?.as_str()?;
-                    let st = h.get("GameStartTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    if Some(id) != match_id.as_deref() && st >= act_ms {
+                    let id = h["MatchID"].as_str()?;
+                    let started = h["GameStartTime"].as_f64().unwrap_or(0.0);
+                    if Some(id) != st.match_id.as_deref() && started >= act_ms {
                         Some(id.to_string())
                     } else {
                         None
@@ -964,29 +899,29 @@ fn poll_live_once(
                 })
                 .take(5)
                 .collect();
-            let missing: Vec<&String> = ids.iter().filter(|m| !match_kd.contains_key(*m)).collect();
+            let missing: Vec<&String> = ids.iter().filter(|m| !st.match_kd.contains_key(*m)).collect();
             if missing.len() as i32 <= riot_budget {
                 let mut kills = 0i32;
                 let mut deaths = 0i32;
                 for mid in &ids {
-                    if !match_kd.contains_key(mid) {
+                    if !st.match_kd.contains_key(mid) {
                         riot_budget -= 1;
                         if let Ok(det) = riot.pd(&format!("/match-details/v1/matches/{mid}")) {
                             let mut map = HashMap::new();
-                            if let Some(pls) = det.get("players").and_then(|v| v.as_array()) {
+                            if let Some(pls) = det["players"].as_array() {
                                 for p in pls {
-                                    if let Some(sub) = p.get("subject").and_then(|v| v.as_str()) {
-                                        let st = p.get("stats");
-                                        let k = st.and_then(|x| x.get("kills")).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-                                        let d = st.and_then(|x| x.get("deaths")).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                                    if let Some(sub) = p["subject"].as_str() {
+                                        let stats = &p["stats"];
+                                        let k = stats["kills"].as_i64().unwrap_or(0) as i32;
+                                        let d = stats["deaths"].as_i64().unwrap_or(0) as i32;
                                         map.insert(sub.to_string(), (k, d));
                                     }
                                 }
                             }
-                            match_kd.insert(mid.clone(), map);
+                            st.match_kd.insert(mid.clone(), map);
                         }
                     }
-                    if let Some((k, d)) = match_kd.get(mid).and_then(|m| m.get(s)) {
+                    if let Some((k, d)) = st.match_kd.get(mid).and_then(|m| m.get(s)) {
                         kills += k;
                         deaths += d;
                     }
@@ -996,60 +931,48 @@ fn poll_live_once(
                 } else {
                     Some(((kills as f64) / (deaths.max(1) as f64) * 100.0).round() / 100.0)
                 };
-                kd.insert(s.clone(), val);
+                st.kd.insert(s.clone(), val);
             }
         }
     }
 
     let mut players = Vec::new();
-    for (s, is_ally, agent_uuid) in match_players.iter() {
-        let a = board_text(&riot.agent_name(agent_uuid), AGENT_MAX_LEN);
-        let me = if *s == puuid { 1 } else { 0 };
-        let (r, p, k) = if *is_ally || enemy_stats {
-            let (cur, peak) = ranks.get(s).copied().unwrap_or((0, 0));
-            let kval = match kd.get(s) {
+    for (s, is_ally, agent_uuid) in &st.players {
+        let agent = board_text(&riot.agent_name(agent_uuid), AGENT_MAX_LEN);
+        let ((tier, peak), kd) = if *is_ally || enemy_stats {
+            let kd = match st.kd.get(s) {
                 None => KD_LOADING,
                 Some(None) => KD_NONE,
-                Some(Some(v)) => *v,
+                Some(Some(v)) => *v as f32,
             };
-            (cur, peak, kval)
+            (st.ranks.get(s).copied().unwrap_or((0, 0)), kd)
         } else {
-            (0, 0, KD_HIDDEN)
+            ((0, 0), KD_HIDDEN)
         };
-        players.push(LivePlayer { t: if *is_ally { 0 } else { 1 }, a, me, r, p, k });
+        players.push(LivePlayer { agent, kd, tier: tier as u8, peak: peak as u8, ally: *is_ally, me: *s == puuid });
     }
-    players.sort_by(|a, b| (a.t, -a.me, -a.r, -a.p).cmp(&(b.t, -b.me, -b.r, -b.p)));
+    players.sort_by_key(|p| (!p.ally, !p.me, Reverse(p.tier), Reverse(p.peak)));
     players.truncate(MAX_PLAYERS);
 
     let queue = pres.as_ref().and_then(|p| find_key(p, "queueId")).and_then(|v| v.as_str()).unwrap_or("");
-    let ally = pres
-        .as_ref()
-        .and_then(|p| find_key(p, "partyOwnerMatchScoreAllyTeam"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0) as i32;
-    let enemy = pres
-        .as_ref()
-        .and_then(|p| find_key(p, "partyOwnerMatchScoreEnemyTeam"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0) as i32;
+    let score = |key| pres.as_ref().and_then(|p| find_key(p, key)).and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 99) as u8;
 
-    Ok(Some(LivePayload {
-        state: state.to_string(),
-        map: board_text(&riot.map_name(map_id), MAP_MAX_LEN),
+    Ok(Some(LiveData {
+        pregame: state == "PREGAME",
+        map: board_text(&riot.map_name(&st.map_id), MAP_MAX_LEN),
         mode: board_text(&queue_display_name(queue), MODE_MAX_LEN),
-        ally,
-        enemy,
+        ally: score("partyOwnerMatchScoreAllyTeam"),
+        enemy: score("partyOwnerMatchScoreEnemyTeam"),
         players,
     }))
 }
 
 fn fetch_kd_stored(
-    riot: &RiotClient,
+    riot: &mut RiotClient,
     subject: &str,
     henrik_key: &str,
     henrik_region: &str,
     cur_match_id: Option<&str>,
-    pause_until: &mut Option<Instant>,
 ) -> Option<(i32, i32, i32)> {
     let reg = riot
         .region
@@ -1068,31 +991,24 @@ fn fetch_kd_stored(
         let body: Value = match resp {
             Ok(r) => r.into_json().ok()?,
             Err(ureq::Error::Status(429, _)) => {
-                *pause_until = Some(Instant::now() + Duration::from_secs(60));
+                riot.henrik_pause_until = Some(Instant::now() + Duration::from_secs(60));
                 return None;
             }
             Err(ureq::Error::Status(401 | 403, _)) => {
                 log::warn!("HenrikDev rejected the API key");
-                *pause_until = Some(Instant::now() + Duration::from_secs(600));
+                riot.henrik_pause_until = Some(Instant::now() + Duration::from_secs(600));
                 return None;
             }
             Err(_) => return None,
         };
-        let data = body.get("data").and_then(|v| v.as_array())?;
+        let data = body["data"].as_array()?;
         let mut reached_older = false;
         for m in data {
-            let meta = m.get("meta");
-            let st = m.get("stats");
-            let started = meta
-                .and_then(|x| x.get("started_at"))
-                .and_then(|x| x.as_str())
-                .map(parse_iso_ts)
-                .unwrap_or(0.0);
+            let meta = &m["meta"];
+            let st = &m["stats"];
+            let started = meta["started_at"].as_str().map_or(0.0, parse_iso_ts);
             let in_act = if let Some(ref aid) = riot.act_id {
-                meta.and_then(|x| x.get("season"))
-                    .and_then(|x| x.get("id"))
-                    .and_then(|x| x.as_str())
-                    == Some(aid.as_str())
+                meta["season"]["id"].as_str() == Some(aid.as_str())
             } else if riot.act_start > 0.0 {
                 started >= riot.act_start
             } else {
@@ -1104,11 +1020,11 @@ fn fetch_kd_stored(
                 }
                 continue;
             }
-            if meta.and_then(|x| x.get("id")).and_then(|x| x.as_str()) == cur_match_id {
+            if meta["id"].as_str() == cur_match_id {
                 continue;
             }
-            kills += st.and_then(|x| x.get("kills")).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-            deaths += st.and_then(|x| x.get("deaths")).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            kills += st["kills"].as_i64().unwrap_or(0) as i32;
+            deaths += st["deaths"].as_i64().unwrap_or(0) as i32;
             games += 1;
         }
         if reached_older || data.len() < 100 {

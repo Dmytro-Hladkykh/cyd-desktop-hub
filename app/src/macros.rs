@@ -170,31 +170,17 @@ pub fn send_vks(vks: &[u16]) -> bool {
             MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
             KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, VIRTUAL_KEY,
         };
-        let mut downs = Vec::with_capacity(vks.len());
-        let mut ups = Vec::with_capacity(vks.len());
-        for &vk in vks {
-            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
-            let flags = if is_extended_vk(vk) { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
-            downs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-                },
-            });
-        }
-        for &vk in vks.iter().rev() {
-            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
-            let mut flags = KEYEVENTF_KEYUP;
+        let key = |&vk: &u16, up: bool| {
+            let mut flags = if up { KEYEVENTF_KEYUP } else { Default::default() };
             if is_extended_vk(vk) {
                 flags |= KEYEVENTF_EXTENDEDKEY;
             }
-            ups.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-                },
-            });
-        }
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
+            let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+        };
+        let downs: Vec<INPUT> = vks.iter().map(|vk| key(vk, false)).collect();
+        let ups: Vec<INPUT> = vks.iter().rev().map(|vk| key(vk, true)).collect();
         let sz = std::mem::size_of::<INPUT>() as i32;
         let s1 = unsafe { SendInput(&downs, sz) } as usize;
         std::thread::sleep(Duration::from_millis(15));
@@ -256,6 +242,18 @@ pub fn execute_media_cmd(cmd: &str) -> bool {
     ok
 }
 
+/// What the board accepts (validMacroAction() in firmware/main/net_portal.cpp) and this PC can run.
+pub fn valid_action(action: &str) -> bool {
+    if action.len() > 47 {
+        return false; // the board stores 47 bytes
+    }
+    if let Some(keys) = action.strip_prefix("hotkey:") {
+        return !parse_hotkey(keys).is_empty();
+    }
+    matches!(action, "" | "sys:mic_mute" | "discord:mute" | "discord:deafen")
+        || ["media:", "url:https://", "url:http://"].iter().any(|p| action.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
+}
+
 pub fn execute_action(action: &str, discord: &DiscordLink) -> bool {
     let act = action.trim();
     if act.is_empty() {
@@ -305,6 +303,16 @@ pub fn execute_action(action: &str, discord: &DiscordLink) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_valid_action() {
+        for ok in ["", "sys:mic_mute", "media:mute", "hotkey:ctrl+shift+m", "url:https://example.com"] {
+            assert!(valid_action(ok), "{ok}");
+        }
+        for bad in ["ctrl+m", "hotkey:", "hotkey:ctrl+nokey", "url:ftp://x", "media:", "sys:format"] {
+            assert!(!valid_action(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn test_parse_hotkey_security_and_anticheat() {

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::imageops::FilterType;
-use serde::Serialize;
 
+use crate::protocol_gen::MediaData;
 #[cfg(windows)]
 use crate::utils::board_text;
 
@@ -27,15 +27,6 @@ const WINRT_EPOCH_DIFF_SEC: f64 = 11_644_473_600.0; // 1601-01-01 -> 1970-01-01
 const ART_MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(windows)]
 const ART_MAX_RETRIES: u32 = 3;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct MediaPayload {
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-    pub pos: u32,
-    pub dur: u32,
-}
 
 #[derive(Clone)]
 struct MediaSnap {
@@ -135,7 +126,7 @@ impl MediaWatcher {
         self.nudge();
     }
 
-    pub fn latest(&self) -> Option<MediaPayload> {
+    pub fn latest(&self) -> Option<MediaData> {
         let snap = self.inner.lock().unwrap_or_else(|e| e.into_inner()).snap.clone()?;
         let mut pos = snap.pos_f;
         if snap.playing {
@@ -144,12 +135,12 @@ impl MediaWatcher {
         if snap.dur > 0 && pos > snap.dur as f64 {
             pos = snap.dur as f64;
         }
-        Some(MediaPayload {
+        Some(MediaData {
             title: snap.title,
             artist: snap.artist,
             playing: snap.playing,
-            pos: (pos as u32).min(MAX_MEDIA_SEC),
-            dur: snap.dur.min(MAX_MEDIA_SEC),
+            pos: (pos as u32).min(MAX_MEDIA_SEC) as u16,
+            dur: snap.dur.min(MAX_MEDIA_SEC) as u16,
         })
     }
 

@@ -80,7 +80,7 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
     };
 
     let tray_actions = Arc::new(Mutex::new(VecDeque::new()));
-    let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { agent.cfg.snapshot().autostart };
+    let autostart_on = autostart::is_enabled();
     let w_tray = wake.clone();
     let tray_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w_tray.wake());
     let mut tray = match TrayController::new(agent.clone(), autostart_on, tray_actions.clone(), tray_wake) {
@@ -131,7 +131,7 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
             }
         }
         let snap = agent.snapshot();
-        let auto = if cfg!(windows) { autostart::is_enabled() } else { agent.cfg.snapshot().autostart };
+        let auto = autostart::is_enabled();
         if let Some(ref mut t) = tray {
             t.sync(&snap.status, &snap.ip, auto);
         }
