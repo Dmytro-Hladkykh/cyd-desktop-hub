@@ -234,9 +234,9 @@ void uiPcBuild(lv_obj_t *tile) {
                          g_ui.portrait ? 112 : 152, g_ui.portrait ? 124 : 84);
     lv_obj_t *t = mkLabel(n, F14, th.green, T(S_NETWORK));
     lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, -2);
-    S.down = mkLabel(n, F14, th.sky, LV_SYMBOL_DOWNLOAD "  --");
+    S.down = mkLabel(n, F14, th.text, LV_SYMBOL_DOWNLOAD "  --");
     lv_obj_align(S.down, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 26 : 20);
-    S.up = mkLabel(n, F14, th.mauve, LV_SYMBOL_UPLOAD "  --");
+    S.up = mkLabel(n, F14, th.text, LV_SYMBOL_UPLOAD "  --");
     lv_obj_align(S.up, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 50 : 38);
     S.link = mkLabel(n, F12, th.green, "");
     lv_obj_set_width(S.link, g_ui.portrait ? 96 : 136);
