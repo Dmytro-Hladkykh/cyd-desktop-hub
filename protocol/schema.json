@@ -1,0 +1,198 @@
+{
+  "proto_version": 3,
+  "raw_ops": {
+    "MEDIA_ART": 1,
+    "MACRO_ICON": 2
+  },
+  "pc_flags": [
+    ["PC_FLAG_GAME_VAL", 0],
+    ["PC_FLAG_HAS_AUDIO", 1],
+    ["PC_FLAG_AUDIO_MUTED", 2],
+    ["PC_FLAG_HAS_MIC", 3],
+    ["PC_FLAG_MIC_MUTED", 4],
+    ["PC_FLAG_HAS_DISCORD", 5],
+    ["PC_FLAG_DISCORD_MUTE", 6],
+    ["PC_FLAG_DISCORD_DEAF", 7]
+  ],
+  "types": {
+    "LivePlayer": [
+      ["agent", "str[15]"],
+      ["kd", "f32"],
+      ["tier", "u8"],
+      ["peak", "u8"],
+      ["ally", "bool"],
+      ["me", "bool"]
+    ],
+    "LiveData": [
+      ["pregame", "bool"],
+      ["map", "str[23]"],
+      ["mode", "str[23]"],
+      ["ally", "u8"],
+      ["enemy", "u8"],
+      ["players", "vec[10]<LivePlayer>"]
+    ],
+    "MediaData": [
+      ["playing", "bool"],
+      ["title", "str[47]"],
+      ["artist", "str[35]"],
+      ["pos", "u16"],
+      ["dur", "u16"]
+    ],
+    "ForecastDay": [
+      ["wday", "i8"],
+      ["code", "i16"],
+      ["tmin", "f32"],
+      ["tmax", "f32"]
+    ],
+    "TickerItem": [
+      ["id", "str[11]"],
+      ["valid", "bool"],
+      ["is_fiat", "bool"],
+      ["price", "f32"],
+      ["chg", "f32"],
+      ["has_chg", "bool"],
+      ["hist", "vec[24]<f32>"]
+    ],
+    "ScreenEntry": [
+      ["id", "u8"],
+      ["on", "bool"]
+    ],
+    "MacroSlot": [
+      ["action", "str[47]"],
+      ["icon", "u8"],
+      ["color", "u8"],
+      ["toggle", "bool"],
+      ["has_icon", "bool"]
+    ],
+    "BoardSettings": [
+      ["city", "str[47]"],
+      ["lat", "f32"],
+      ["lon", "f32"],
+      ["tz", "str[47]"],
+      ["brightness", "u8"],
+      ["autodim", "bool"],
+      ["autoswitch", "bool"],
+      ["lang", "u8"],
+      ["enemy_stats", "bool"],
+      ["rotation", "u8"],
+      ["night_clock", "bool"],
+      ["pc_off_clock", "bool"],
+      ["night_brightness", "u8"],
+      ["theme", "u8"],
+      ["custom_colors", "arr[5]<u32>"],
+      ["screens", "arr[8]<ScreenEntry>"],
+      ["tickers", "arr[4]<str[11]>"],
+      ["macros", "arr[6]<MacroSlot>"]
+    ]
+  },
+  "messages": [
+    {
+      "name": "PcUpdate",
+      "op": 16,
+      "fields": [
+        ["cpu", "f32"],
+        ["cpu_t", "f32"],
+        ["cpu_t_approx", "bool"],
+        ["gpu", "f32"],
+        ["gpu_t", "f32"],
+        ["ram", "f32"],
+        ["ram_gb", "str[15]"],
+        ["net_up", "f32"],
+        ["net_down", "f32"],
+        ["flags", "u8"],
+        ["live", "opt<LiveData>"],
+        ["media", "opt<MediaData>"]
+      ]
+    },
+    {
+      "name": "WeatherUpdate",
+      "op": 17,
+      "fields": [
+        ["valid", "bool"],
+        ["temp", "f32"],
+        ["feels", "f32"],
+        ["humidity", "u8"],
+        ["wind", "f32"],
+        ["code", "i16"],
+        ["is_day", "bool"],
+        ["days", "arr[3]<ForecastDay>"],
+        ["error", "str[47]"]
+      ]
+    },
+    {
+      "name": "ValorantUpdate",
+      "op": 18,
+      "fields": [
+        ["busy", "bool"],
+        ["configured", "bool"],
+        ["valid", "bool"],
+        ["rank", "str[23]"],
+        ["tier", "u8"],
+        ["rr", "u16"],
+        ["last_change", "i16"],
+        ["has_matches", "bool"],
+        ["kd", "f32"],
+        ["hs", "f32"],
+        ["winrate", "u8"],
+        ["sess_w", "u8"],
+        ["sess_l", "u8"],
+        ["sess_valid", "bool"],
+        ["sess_rr", "i16"],
+        ["sess_rr_valid", "bool"],
+        ["act_delta", "i16"],
+        ["last5", "arr[5]<i8>"],
+        ["rr_hist", "vec[20]<i16>"],
+        ["error", "str[47]"]
+      ]
+    },
+    {
+      "name": "TickersUpdate",
+      "op": 19,
+      "fields": [
+        ["items", "vec[4]<TickerItem>"]
+      ]
+    },
+    {
+      "name": "SettingsPush",
+      "op": 20,
+      "fields": [
+        ["preview", "bool"],
+        ["settings", "BoardSettings"]
+      ]
+    },
+    {
+      "name": "GetSettings",
+      "op": 21,
+      "fields": []
+    },
+    {
+      "name": "TriggerTouchCal",
+      "op": 22,
+      "fields": []
+    },
+    {
+      "name": "BoardHello",
+      "op": 32,
+      "fields": [
+        ["proto", "u8"],
+        ["id", "str[12]"],
+        ["fw", "str[23]"],
+        ["settings", "BoardSettings"]
+      ]
+    },
+    {
+      "name": "SettingsAck",
+      "op": 33,
+      "fields": [
+        ["ok", "bool"]
+      ]
+    },
+    {
+      "name": "BoardCmd",
+      "op": 34,
+      "fields": [
+        ["cmd", "str[23]"]
+      ]
+    }
+  ]
+}
