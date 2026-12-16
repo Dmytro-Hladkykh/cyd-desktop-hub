@@ -18,7 +18,7 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 
 #ifndef FW_VERSION
-#define FW_VERSION       "3.1.0"
+#define FW_VERSION       "3.1.1"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"

@@ -323,8 +323,9 @@ void applyUpdates() {
         lastScreen = screen;
     }
     uiAutoScreen(screen, autoSw);
-    bool gameHoldsScreen = autoSw && screen >= 0;
-    uiSlideshowTick(slide.on && pcOnline && !gameHoldsScreen && !touchCalActive(), slide.secs, live.active);
+    // Only a live match holds its screen: the game may stay open in the menu for hours.
+    bool matchHoldsScreen = autoSw && screen == SCR_LIVE;
+    uiSlideshowTick(slide.on && pcOnline && !matchHoldsScreen && !touchCalActive(), slide.secs, live.active);
 
     bool wifi = netWifiConnected();
     if (wifi && s_netUp) {
