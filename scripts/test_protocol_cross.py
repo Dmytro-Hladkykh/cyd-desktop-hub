@@ -213,13 +213,15 @@ def main():
         subprocess.run([str(bin_file), str(hex_file)], check=True)
         print(f"C++20 cross harness OK ({len(hex_file.read_text().splitlines())} vectors)")
 
-        env = os.environ.copy()
-        env["CYD_PROTO_HEX_FILE"] = str(hex_file)
+        rs_bin = td_path / "proto_rs_test"
         subprocess.run(
-            ["cargo", "test", "--offline", "--locked", "--manifest-path", str(ROOT / "app" / "Cargo.toml"), "protocol_gen::tests"],
-            env=env,
+            ["rustc", "--test", "--edition", "2021",
+             str(ROOT / "app" / "src" / "protocol_gen.rs"), "-o", str(rs_bin)],
             check=True,
         )
+        env = os.environ.copy()
+        env["CYD_PROTO_HEX_FILE"] = str(hex_file)
+        subprocess.run([str(rs_bin), "--nocapture"], env=env, check=True)
         print("Rust <-> C++20 cross-language protocol parity PASSED")
 
 

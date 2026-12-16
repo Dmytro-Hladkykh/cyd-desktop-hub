@@ -461,19 +461,6 @@ def gen_rust(schema: dict) -> str:
             ]
         raise ValueError(t)
 
-    def rs_dec_expr(t) -> str:
-        if t[0] == "prim":
-            return f"r.{t[1]}()?"
-        if t[0] == "str":
-            return f"r.str({t[1]})?"
-        if t[0] == "struct":
-            return f"{t[1]}::decode_fields(r)?"
-        if t[0] == "arr":
-            inner = t[2]
-            item_dec = rs_dec_expr(inner)
-            return f"[(); {t[1]}].map(|_| Ok::<_, ()>({item_dec})).into_iter().collect::<Result<Vec<_>, _>>().ok()?.try_into().ok()?"
-        raise ValueError(t)
-
     def rs_dec_field(fname: str, t) -> list[str]:
         if t[0] == "arr":
             inner = t[2]

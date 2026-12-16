@@ -1,10 +1,12 @@
-.pio/
 .vscode/
 .DS_Store
 __pycache__/
 *.py[cod]
 dist/
 build/
-*.spec
 app/target/
-include/web_page_gz.h
+firmware/build*/
+firmware/managed_components/
+firmware/dependencies.lock
+firmware/sdkconfig
+firmware/sdkconfig.old

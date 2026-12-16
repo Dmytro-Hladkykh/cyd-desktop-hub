@@ -17,9 +17,6 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app
       - name: Verify protocol schema, embedded web assets, and Rust/C++20 parity
         run: |
           python3 scripts/gen_protocol.py --check
@@ -145,7 +142,6 @@ jobs:
       - uses: espressif/install-esp-idf-action@v1
         with:
           version: "v5.3"
-          target: "esp32"
       - name: Build ESP-IDF firmware
         working-directory: firmware
         env:
@@ -167,7 +163,7 @@ jobs:
         working-directory: firmware
         run: |
           B="build-${{ matrix.env }}"
-          idf.py -B "$B" merge-bin -o "../cyd-desktop-hub-${{ matrix.env }}-full.bin"
+          idf.py -B "$B" merge-bin -o "$PWD/../cyd-desktop-hub-${{ matrix.env }}-full.bin"
           cp "$B/cyd_desktop_hub.bin" "../cyd-desktop-hub-${{ matrix.env }}-update.bin"
           cp "$B/cyd_desktop_hub.elf" "../cyd-desktop-hub-${{ matrix.env }}.elf"
       - uses: actions/upload-artifact@v7
