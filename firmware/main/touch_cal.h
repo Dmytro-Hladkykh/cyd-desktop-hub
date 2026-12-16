@@ -1,8 +1,6 @@
 #pragma once
 
-using TouchRawFn = void (*)(int &x, int &y, int &z);
-
-void touchCalInit(TouchRawFn readRaw);
+void touchCalInit();
 bool touchCalNeeded();
 bool touchCalActive();
 void touchCalStart(bool firstBoot);

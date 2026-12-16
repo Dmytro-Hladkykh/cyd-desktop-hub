@@ -4,7 +4,7 @@ Usage: python scripts/gen_macro_icons.py <tabler-icons.ttf> <icons.json>
   tabler-icons.ttf  from @tabler/icons-webfont (dist/fonts), same version as the manifest
   icons.json        from @tabler/icons (codepoints)
 
-Writes firmware/main/macro_icons.cpp (4-bit alpha bitmaps the firmware tints at draw time:
+Writes firmware/main/macro_icons.cpp (8-bit alpha bitmaps the firmware tints at draw time:
 Dock presets and the tab bar icons) and app/assets/icons.png (large 8-bit masks of the same
 icons for the PC app: presets in MacroSlot.icon order, then one per ScreenId).
 Needs Pillow. Re-run after editing scripts/macro_icons.json.
@@ -47,10 +47,6 @@ def glyph_renderer(ttf, codepoints):
     return render
 
 
-def pack_a8(img):
-    return img.tobytes()
-
-
 def write_app_sheet(names, render):
     rows = (len(names) + APP_COLS - 1) // APP_COLS
     sheet = Image.new("L", (APP_COLS * APP_SIZE, rows * APP_SIZE), 0)
@@ -82,7 +78,7 @@ def main():
          '#include "macro_icons.h"', "",
          "static const uint8_t BMP[%d][%d] = {" % (len(names), SIZE * SIZE)]
     for n in names:
-        data = pack_a8(render(n))
+        data = render(n).tobytes()
         rows = ["0x%02x" % b for b in data]
         c.append("    {  // %s" % n)
         for i in range(0, len(rows), 24):
@@ -100,7 +96,7 @@ def main():
     c.append("// Tab bar icons, indexed by ScreenId.")
     c.append("const uint8_t TAB_ICONS[SCREEN_COUNT][%d] = {" % (TAB_SIZE * TAB_SIZE))
     for n in man["tabs"]:
-        rows = ["0x%02x" % b for b in pack_a8(render(n, TAB_SIZE))]
+        rows = ["0x%02x" % b for b in render(n, TAB_SIZE).tobytes()]
         c.append("    {  // %s" % n)
         for i in range(0, len(rows), TAB_SIZE):
             c.append("        " + ", ".join(rows[i:i + TAB_SIZE]) + ",")

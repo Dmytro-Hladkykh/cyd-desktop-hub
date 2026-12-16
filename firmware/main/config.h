@@ -7,10 +7,15 @@
 #include <cstring>
 #include <string.h>
 
+#include "protocol_gen.h"
+
 #ifdef ESP_PLATFORM
 #include <esp_timer.h>
 inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); }
 #endif
+
+// Timestamps use 0 as "not set".
+inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 
 #ifndef FW_VERSION
 #define FW_VERSION       "3.0.0"
@@ -23,7 +28,6 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 #ifndef GITHUB_REPO
 #define GITHUB_REPO      "Dmytro-Hladkykh/cyd-desktop-hub"
 #endif
-#define APP_RELEASES_URL "https://github.com/" GITHUB_REPO "/releases/latest"
 #define APP_INSTALL_CMD  "irm https://github.com/" GITHUB_REPO "/releases/latest/download/install.ps1 | iex"
 #define DISCOVERY_PORT   47321
 #define MAX_PAIRED       3
@@ -72,7 +76,7 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 #define PIN_LED_G        16
 #define PIN_LED_B        17
 
-#define PIN_LDR          34
+#define LDR_ADC_CHANNEL  ADC_CHANNEL_6  // GPIO 34
 #define PIN_BOOT_BTN     0
 
 #define LDR_DARK_IS_HIGH   1
@@ -106,7 +110,6 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 #define NET_TASK_STACK          10240U
 #define TIME_VALID_EPOCH        1700000000L
 
-#define MAX_LIVE_PLAYERS  10
 #define MAX_VAL_TIER      27
 #define MAX_MEDIA_SEC     36000
 #define MEDIA_ART_SIZE    56
@@ -121,7 +124,6 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 #define MACRO_COLOR_COUNT 6
 #define MACRO_ICON_SIZE   32
 #define MACRO_ICON_BYTES  (MACRO_ICON_SIZE * MACRO_ICON_SIZE * 2)
-#define OTA_MAX_SIZE      0x1F0000U
 #define THEME_PRESET_COUNT 4
 #define THEME_CUSTOM       4
 #define THEME_COUNT        5
@@ -149,16 +151,7 @@ struct MacroSlot {
     uint8_t toggle;
 };
 
-struct TickerItem {
-    bool valid;
-    bool isFiat;
-    char id[12];
-    float price;
-    float change24h;
-    bool hasChange;
-    float hist[TICKER_HIST_LEN];
-    uint8_t histN;
-};
+using cyd::proto::TickerItem;
 
 struct TickerData {
     TickerItem items[TICKER_COUNT];
@@ -193,56 +186,15 @@ struct UserSettings {
     PairedPc paired[MAX_PAIRED];
 };
 
-struct ForecastDay {
-    int8_t  wday;
-    int16_t code;
-    float   tmin;
-    float   tmax;
+using WeatherData = cyd::proto::WeatherUpdate;
+
+struct ValorantData : cyd::proto::ValorantUpdate {
+    uint32_t updatedMs = 0;
 };
 
-struct WeatherData {
-    bool    valid;
-    float   temp;
-    float   feels;
-    int     humidity;
-    float   wind;
-    int16_t code;
-    bool    isDay;
-    ForecastDay days[3];
-    char    error[48];
-};
-
-struct ValorantData {
-    bool    configured;
-    bool    valid;
-    char    rank[24];
-    int     tier;
-    int     rr;
-    int     lastChange;
-    bool    hasMatches;
-    float   kd;
-    float   hsPct;
-    int     winrate;
-    int     sessW;
-    int     sessL;
-    bool    sessValid;
-    int     sessRR;
-    bool    sessRRValid;
-    int8_t  last5[5];
-    int16_t rrHist[RR_HIST_LEN];
-    uint8_t rrHistN;
-    int16_t actDelta;
-    uint32_t updatedMs;
-    char    error[48];
-};
-
-struct MediaData {
-    bool     valid;
-    bool     playing;
-    char     title[48];
-    char     artist[36];
-    uint16_t pos;
-    uint16_t dur;
+struct MediaData : cyd::proto::MediaData {
+    bool valid = false;
+    bool operator==(const MediaData &) const = default;
 };
 
 struct TempHistory {
@@ -273,24 +225,9 @@ struct PcData {
     bool    hasDiscordState;
 };
 
-struct LivePlayer {
-    char    agent[12];
-    float   kd;
-    uint8_t tier;
-    uint8_t peak;
-    bool    ally;
-    bool    me;
-};
-
-struct LiveData {
-    bool    active;
-    bool    pregame;
-    char    map[16];
-    char    mode[16];
-    int     ally;
-    int     enemy;
-    uint8_t n;
-    LivePlayer p[MAX_LIVE_PLAYERS];
+struct LiveData : cyd::proto::LiveData {
+    bool active = false;
+    bool operator==(const LiveData &) const = default;
 };
 
 struct AppState {
@@ -322,8 +259,6 @@ struct AppState {
     uint8_t *macroIconsFree[MACRO_COUNT];
     uint8_t  macroActiveMask;
     uint32_t macroHoldUntil[MACRO_COUNT];
-    volatile bool forceWeather;
-    volatile bool forceTickers;
     volatile bool valorantBusy;
     volatile bool otaBusy;
     volatile uint8_t otaPct;

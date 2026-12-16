@@ -7,8 +7,4 @@ menu "CYD Desktop Hub"
             Enable on ESP32-2432S028R boards with two USB ports (USB-C + micro-USB).
             Disable on single micro-USB CYD boards.
 
-    config CYD_PANEL_BGR
-        bool "Use BGR pixel order (ILI9341 panel default)"
-        default y
-
 endmenu

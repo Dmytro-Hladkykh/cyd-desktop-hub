@@ -127,7 +127,7 @@ async function load(){
     $("mainWrap").style.display=st.ap?"none":"block";
     if(st.ap){if(!scannedOnce){scannedOnce=true;scanWifi();}return;}
     $("sWifi").textContent=st.rssi+" dBm";
-    $("sWifi").title=st.wifi_drops?("Drops: "+st.wifi_drops+(st.wifi_reason?" ("+st.wifi_reason+")":"")):"No drops";
+    $("sWifi").title=st.wifi_drops?("Drops: "+st.wifi_drops+(st.wifi_reason?" (reason "+st.wifi_reason+")":"")):"No drops";
     $("sPc").textContent=st.pc?"Connected":"Offline";
     $("sFw").textContent="v"+String(st.fw).replace(/^v/,"");
     $("sMeta").textContent="Uptime "+fmtUp(st.uptime)+" · Heap "+Math.round(st.heap/1024)+" KB"+(st.wifi_drops?" · Drops "+st.wifi_drops:"");

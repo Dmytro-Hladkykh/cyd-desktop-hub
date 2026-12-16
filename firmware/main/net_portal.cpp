@@ -85,30 +85,13 @@ void sanitizeText(const char *src, char *dst, size_t cap) {
         if (need == 0 || (j - k) < need) j = k;
         else break;
     }
-    dst[j] = '\0';
+    memset(dst + j, 0, cap - j);
 }
 
 void boardId(char out[13]) {
     uint8_t mac[6] = {};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(out, 13, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-}
-
-const char *disconnectReasonStr(uint8_t r) {
-    switch (r) {
-        case WIFI_REASON_UNSPECIFIED:              return "UNSPECIFIED";
-        case WIFI_REASON_AUTH_EXPIRE:              return "AUTH_EXPIRE";
-        case WIFI_REASON_AUTH_LEAVE:               return "AUTH_LEAVE";
-        case WIFI_REASON_ASSOC_EXPIRE:             return "ASSOC_EXPIRE";
-        case WIFI_REASON_NO_AP_FOUND:              return "NO_AP_FOUND";
-        case WIFI_REASON_AUTH_FAIL:                return "AUTH_FAIL";
-        case WIFI_REASON_ASSOC_FAIL:               return "ASSOC_FAIL";
-        case WIFI_REASON_HANDSHAKE_TIMEOUT:        return "HANDSHAKE_TIMEOUT";
-        case WIFI_REASON_CONNECTION_FAIL:          return "CONNECTION_FAIL";
-        case WIFI_REASON_BEACON_TIMEOUT:           return "BEACON_TIMEOUT";
-        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:   return "4WAY_TIMEOUT";
-        default:                                   return "OTHER";
-    }
 }
 
 void setApiHeaders(httpd_req_t *req) {
@@ -187,11 +170,8 @@ bool sameOriginOk(httpd_req_t *req, bool requireUiHeader) {
     if (oe != ESP_ERR_NOT_FOUND) {
         char expect[80];
         snprintf(expect, sizeof(expect), "http://%s", normHost);
-        char rawHost[64] = "";
-        httpd_req_get_hdr_value_str(req, "Host", rawHost, sizeof(rawHost));
-        char expectRaw[80];
-        snprintf(expectRaw, sizeof(expectRaw), "http://%s", rawHost);
-        if (oe != ESP_OK || (strcasecmp(origin, expect) != 0 && strcasecmp(origin, expectRaw) != 0)) {
+        // Browsers leave the default port out of Origin, and validHost() accepts no other port.
+        if (oe != ESP_OK || strcasecmp(origin, expect) != 0) {
             sendErr(req, "403 Forbidden", "origin");
             return false;
         }
@@ -206,9 +186,11 @@ bool sameOriginOk(httpd_req_t *req, bool requireUiHeader) {
     return true;
 }
 
-bool authedOrUi(httpd_req_t *req) {
-    if (tokenSlot(req) >= 0) return true;
-    return sameOriginOk(req, true);
+/// For requests that only make sense on the home network. On false the error is already sent.
+bool homeRequestOk(httpd_req_t *req, bool requireUiHeader) {
+    if (!s_apMode) return sameOriginOk(req, requireUiHeader);
+    sendErr(req, "403 Forbidden", "ap_mode");
+    return false;
 }
 
 int readHttpBody(httpd_req_t *req, char *dst, size_t maxLen) {
@@ -253,23 +235,6 @@ bool validMacroAction(const char *a) {
            strncmp(a, "url:http://", 11) == 0;
 }
 
-bool liveEqual(const LiveData &a, const LiveData &b) {
-    if (a.active != b.active || a.pregame != b.pregame || a.ally != b.ally || a.enemy != b.enemy || a.n != b.n) return false;
-    if (strcmp(a.map, b.map) != 0 || strcmp(a.mode, b.mode) != 0) return false;
-    for (uint8_t i = 0; i < a.n; ++i) {
-        const LivePlayer &x = a.p[i], &y = b.p[i];
-        if (x.tier != y.tier || x.peak != y.peak || x.ally != y.ally || x.me != y.me) return false;
-        if (std::fabs(x.kd - y.kd) > 1e-3f) return false;
-        if (strcmp(x.agent, y.agent) != 0) return false;
-    }
-    return true;
-}
-
-bool mediaEqual(const MediaData &a, const MediaData &b) {
-    return a.valid == b.valid && a.playing == b.playing && a.pos == b.pos && a.dur == b.dur &&
-           strcmp(a.title, b.title) == 0 && strcmp(a.artist, b.artist) == 0;
-}
-
 // --- Wi-Fi events & helpers ---
 
 void onWifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
@@ -288,7 +253,7 @@ void onWifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
             uint8_t reason = ev ? ev->reason : 0;
             g_state.wifiDrops.fetch_add(1, std::memory_order_relaxed);
             g_state.wifiLastReason.store(reason, std::memory_order_relaxed);
-            ESP_LOGW(TAG, "link lost: reason %u (%s)", reason, disconnectReasonStr(reason));
+            ESP_LOGW(TAG, "link lost: reason %u", reason);
         }
         if (s_staAutoConnect) esp_wifi_connect();
     }
@@ -406,8 +371,7 @@ void handlePcUpdateFrame(const uint8_t *buf, size_t len) {
     p.netUp = (std::isfinite(msg.net_up) && msg.net_up >= 0.0f) ? std::min(msg.net_up, 10000000.0f) : -1.0f;
     p.netDown = (std::isfinite(msg.net_down) && msg.net_down >= 0.0f) ? std::min(msg.net_down, 10000000.0f) : -1.0f;
 
-    uint32_t nowMs = millisNow();
-    if (nowMs == 0) nowMs = 1;
+    uint32_t nowMs = nonZero(millisNow());
     p.lastRxMs = nowMs;
     p.gameValorant = (msg.flags & cyd::proto::PC_FLAG_GAME_VAL) != 0;
     if (msg.flags & cyd::proto::PC_FLAG_HAS_AUDIO) {
@@ -424,41 +388,37 @@ void handlePcUpdateFrame(const uint8_t *buf, size_t len) {
         p.discordDeaf = (msg.flags & cyd::proto::PC_FLAG_DISCORD_DEAF) != 0;
     }
 
-    LiveData lv = {};
+    LiveData lv{};
     if (msg.has_live) {
+        static_cast<cyd::proto::LiveData &>(lv) = msg.live;
         lv.active = true;
-        lv.pregame = msg.live.pregame;
-        sanitizeText(msg.live.map, lv.map, sizeof(lv.map));
-        sanitizeText(msg.live.mode, lv.mode, sizeof(lv.mode));
-        lv.ally = std::clamp<int>(msg.live.ally, 0, 99);
-        lv.enemy = std::clamp<int>(msg.live.enemy, 0, 99);
-        uint8_t n = std::min<uint8_t>(msg.live.players_count, MAX_LIVE_PLAYERS);
-        lv.n = n;
-        for (uint8_t i = 0; i < n; ++i) {
-            sanitizeText(msg.live.players[i].agent, lv.p[i].agent, sizeof(lv.p[i].agent));
-            float kd = msg.live.players[i].kd;
-            lv.p[i].kd = std::isfinite(kd) ? std::clamp(kd, -2.0f, 99.9f) : -1.0f;
-            lv.p[i].tier = std::min<uint8_t>(msg.live.players[i].tier, MAX_VAL_TIER);
-            lv.p[i].peak = std::min<uint8_t>(msg.live.players[i].peak, MAX_VAL_TIER);
-            lv.p[i].ally = msg.live.players[i].ally;
-            lv.p[i].me = msg.live.players[i].me;
+        sanitizeText(lv.map, lv.map, sizeof(lv.map));
+        sanitizeText(lv.mode, lv.mode, sizeof(lv.mode));
+        lv.ally = std::min<uint8_t>(lv.ally, 99);
+        lv.enemy = std::min<uint8_t>(lv.enemy, 99);
+        for (uint8_t i = 0; i < lv.players_count; ++i) {
+            auto &pl = lv.players[i];
+            sanitizeText(pl.agent, pl.agent, sizeof(pl.agent));
+            pl.kd = std::isfinite(pl.kd) ? std::clamp(pl.kd, -2.0f, 99.9f) : -1.0f;
+            pl.tier = std::min<uint8_t>(pl.tier, MAX_VAL_TIER);
+            pl.peak = std::min<uint8_t>(pl.peak, MAX_VAL_TIER);
         }
     }
-    if (!liveEqual(lv, g_state.live)) {
+    if (!(lv == g_state.live)) {
         g_state.live = lv;
         g_state.dirtyLive = true;
     }
 
-    MediaData md = {};
+    MediaData md{};
     if (msg.has_media && msg.media.title[0]) {
+        static_cast<cyd::proto::MediaData &>(md) = msg.media;
         md.valid = true;
-        md.playing = msg.media.playing;
-        sanitizeText(msg.media.title, md.title, sizeof(md.title));
-        sanitizeText(msg.media.artist, md.artist, sizeof(md.artist));
-        md.pos = std::min<uint16_t>(msg.media.pos, MAX_MEDIA_SEC);
-        md.dur = std::min<uint16_t>(msg.media.dur, MAX_MEDIA_SEC);
+        sanitizeText(md.title, md.title, sizeof(md.title));
+        sanitizeText(md.artist, md.artist, sizeof(md.artist));
+        md.pos = std::min<uint16_t>(md.pos, MAX_MEDIA_SEC);
+        md.dur = std::min<uint16_t>(md.dur, MAX_MEDIA_SEC);
     }
-    if (!mediaEqual(md, g_state.media)) {
+    if (!(md == g_state.media)) {
         bool wasValid = g_state.media.valid;
         g_state.media = md;
         g_state.dirtyMedia = true;
@@ -512,27 +472,24 @@ void handlePcUpdateFrame(const uint8_t *buf, size_t len) {
 }
 
 void handleWeatherUpdateFrame(const uint8_t *buf, size_t len) {
-    cyd::proto::WeatherUpdate msg;
-    if (!cyd::proto::decode(buf, len, msg)) return;
+    WeatherData w;
+    if (!cyd::proto::decode(buf, len, w)) return;
+
+    auto finite = [](float v) { return std::isfinite(v) ? v : 0.0f; };
+    w.temp = finite(w.temp);
+    w.feels = finite(w.feels);
+    w.humidity = std::min<uint8_t>(w.humidity, 100);
+    w.wind = std::max(0.0f, finite(w.wind));
+    for (auto &d : w.days) {
+        d.wday = std::clamp<int8_t>(d.wday, -1, 6);
+        d.tmin = finite(d.tmin);
+        d.tmax = finite(d.tmax);
+    }
+    sanitizeText(w.error, w.error, sizeof(w.error));
 
     stateLock();
-    WeatherData &w = g_state.weather;
-    w.valid = msg.valid;
-    w.temp = std::isfinite(msg.temp) ? msg.temp : 0.0f;
-    w.feels = std::isfinite(msg.feels) ? msg.feels : 0.0f;
-    w.humidity = std::clamp<int>(msg.humidity, 0, 100);
-    w.wind = std::isfinite(msg.wind) ? std::max(0.0f, msg.wind) : 0.0f;
-    w.code = msg.code;
-    w.isDay = msg.is_day;
-    for (int i = 0; i < 3; ++i) {
-        w.days[i].wday = (int8_t)std::clamp<int>(msg.days[i].wday, -1, 6);
-        w.days[i].code = msg.days[i].code;
-        w.days[i].tmin = std::isfinite(msg.days[i].tmin) ? msg.days[i].tmin : 0.0f;
-        w.days[i].tmax = std::isfinite(msg.days[i].tmax) ? msg.days[i].tmax : 0.0f;
-    }
-    sanitizeText(msg.error, w.error, sizeof(w.error));
-    uint32_t now = millisNow();
-    g_state.weatherPcMs = now ? now : 1;
+    g_state.weather = w;
+    g_state.weatherPcMs = nonZero(millisNow());
     g_state.dirtyWeather = true;
     stateUnlock();
 }
@@ -549,29 +506,15 @@ void handleValorantUpdateFrame(const uint8_t *buf, size_t len) {
         return;
     }
     ValorantData &v = g_state.val;
-    v.configured = msg.configured;
-    v.valid = msg.valid;
-    sanitizeText(msg.rank, v.rank, sizeof(v.rank));
-    v.tier = std::clamp<int>(msg.tier, 0, MAX_VAL_TIER);
-    v.rr = std::clamp<int>(msg.rr, 0, 10000);
-    v.lastChange = msg.last_change;
-    v.hasMatches = msg.has_matches;
-    v.kd = std::isfinite(msg.kd) ? msg.kd : 0.0f;
-    v.hsPct = std::isfinite(msg.hs) ? std::clamp(msg.hs, 0.0f, 100.0f) : 0.0f;
-    v.winrate = std::clamp<int>(msg.winrate, 0, 100);
-    v.sessW = msg.sess_w;
-    v.sessL = msg.sess_l;
-    v.sessValid = msg.sess_valid;
-    v.sessRR = msg.sess_rr;
-    v.sessRRValid = msg.sess_rr_valid;
-    v.actDelta = msg.act_delta;
-    for (int i = 0; i < 5; ++i) v.last5[i] = msg.last5[i];
-    uint8_t n = std::min<uint8_t>(msg.rr_hist_count, RR_HIST_LEN);
-    v.rrHistN = n;
-    for (uint8_t i = 0; i < n; ++i) v.rrHist[i] = msg.rr_hist[i];
-    sanitizeText(msg.error, v.error, sizeof(v.error));
-    uint32_t now = millisNow();
-    v.updatedMs = now ? now : 1;
+    static_cast<cyd::proto::ValorantUpdate &>(v) = msg;
+    sanitizeText(v.rank, v.rank, sizeof(v.rank));
+    sanitizeText(v.error, v.error, sizeof(v.error));
+    v.tier = std::min<uint8_t>(v.tier, MAX_VAL_TIER);
+    v.rr = std::min<uint16_t>(v.rr, 10000);
+    v.kd = std::isfinite(v.kd) ? v.kd : 0.0f;
+    v.hs = std::isfinite(v.hs) ? std::clamp(v.hs, 0.0f, 100.0f) : 0.0f;
+    v.winrate = std::min<uint8_t>(v.winrate, 100);
+    v.updatedMs = nonZero(millisNow());
     g_state.valorantBusy = false;
     g_state.dirtyValorant = true;
     stateUnlock();
@@ -588,22 +531,18 @@ void handleTickersUpdateFrame(const uint8_t *buf, size_t len) {
         const auto &src = msg.items[i];
         TickerItem &dst = g_state.tickers.items[i];
         if (!src.id[0] || strcmp(src.id, g_state.settings.tickers[i]) != 0) continue;
-        strlcpy(dst.id, src.id, sizeof(dst.id));
+        dst = src;
         dst.valid = src.valid && std::isfinite(src.price) && src.price > 0.0f;
-        dst.isFiat = src.is_fiat;
         dst.price = dst.valid ? src.price : 0.0f;
-        dst.hasChange = src.has_chg && std::isfinite(src.chg);
-        dst.change24h = dst.hasChange ? src.chg : 0.0f;
-        uint8_t hn = std::min<uint8_t>(src.hist_count, TICKER_HIST_LEN);
-        dst.histN = hn;
-        for (uint8_t k = 0; k < hn; ++k) {
-            dst.hist[k] = std::isfinite(src.hist[k]) ? src.hist[k] : dst.price;
+        dst.has_chg = src.has_chg && std::isfinite(src.chg);
+        dst.chg = dst.has_chg ? src.chg : 0.0f;
+        for (uint8_t k = 0; k < dst.hist_count; ++k) {
+            if (!std::isfinite(dst.hist[k])) dst.hist[k] = dst.price;
         }
         if (dst.valid) anyOk = true;
     }
     g_state.tickers.error = !anyOk;
-    uint32_t now = millisNow();
-    g_state.tickersPcMs = now ? now : 1;
+    g_state.tickersPcMs = nonZero(millisNow());
     g_state.dirtyTickers = true;
     stateUnlock();
 }
@@ -667,7 +606,14 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     for (int i = 0; i < CUSTOM_COLOR_COUNT; ++i) s.customColors[i] = bs.custom_colors[i] & 0xFFFFFFu;
     memcpy(s.screenOrder, ord, sizeof(s.screenOrder));
     s.screenMask = mask ? mask : (uint8_t)(1U << SCR_WEATHER);
-    for (int i = 0; i < TICKER_COUNT; ++i) strlcpy(s.tickers[i], bs.tickers[i], sizeof(s.tickers[i]));
+    for (int i = 0; i < TICKER_COUNT; ++i) {
+        strlcpy(s.tickers[i], bs.tickers[i], sizeof(s.tickers[i]));
+        if (strcmp(g_state.tickers.items[i].id, s.tickers[i]) != 0) {
+            g_state.tickers.items[i] = TickerItem{};
+            strlcpy(g_state.tickers.items[i].id, s.tickers[i], sizeof(g_state.tickers.items[i].id));
+            g_state.dirtyTickers = true;
+        }
+    }
     for (int i = 0; i < MACRO_COUNT; ++i) {
         strlcpy(s.macros[i].action, bs.macros[i].action, sizeof(s.macros[i].action));
         s.macros[i].icon = bs.macros[i].icon < MACRO_ICON_COUNT ? bs.macros[i].icon : 0;
@@ -769,7 +715,7 @@ esp_err_t handleWs(httpd_req_t *req) {
         s_wsSlot = slot;
         stateLock();
         g_state.wsConnected = true;
-        g_state.pc.lastRxMs = millisNow() ? millisNow() : 1;
+        g_state.pc.lastRxMs = nonZero(millisNow());
         g_state.dirtyPc = true;
         stateUnlock();
         wsSendHello(req);
@@ -796,14 +742,14 @@ esp_err_t handleWs(httpd_req_t *req) {
 
     if (pkt.type == HTTPD_WS_TYPE_PING) {
         stateLock();
-        g_state.pc.lastRxMs = millisNow() ? millisNow() : 1;
+        g_state.pc.lastRxMs = nonZero(millisNow());
         stateUnlock();
         pkt.type = HTTPD_WS_TYPE_PONG;
         return httpd_ws_send_frame(req, &pkt);
     }
     if (pkt.type == HTTPD_WS_TYPE_PONG) {
         stateLock();
-        g_state.pc.lastRxMs = millisNow() ? millisNow() : 1;
+        g_state.pc.lastRxMs = nonZero(millisNow());
         stateUnlock();
         return ESP_OK;
     }
@@ -857,7 +803,6 @@ esp_err_t handleState(httpd_req_t *req) {
     stateLock();
     UserSettings s = g_state.settings;
     bool pcOnline = wsUp || (g_state.pc.lastRxMs && millisNow() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
-    int ldr = g_state.ldrRaw;
     uint16_t drops = g_state.wifiDrops.load(std::memory_order_relaxed);
     uint8_t reason = g_state.wifiLastReason.load(std::memory_order_relaxed);
     stateUnlock();
@@ -874,15 +819,12 @@ esp_err_t handleState(httpd_req_t *req) {
     cJSON_AddStringToObject(st, "ip", ip);
     cJSON_AddNumberToObject(st, "rssi", s_apMode ? 0 : netWifiRssi());
     cJSON_AddNumberToObject(st, "wifi_drops", drops);
-    if (drops) cJSON_AddStringToObject(st, "wifi_reason", disconnectReasonStr(reason));
+    if (drops) cJSON_AddNumberToObject(st, "wifi_reason", reason);
     cJSON_AddNumberToObject(st, "uptime", millisNow() / 1000UL);
     cJSON_AddNumberToObject(st, "heap", esp_get_free_heap_size());
     cJSON_AddBoolToObject(st, "pc", pcOnline);
-    cJSON_AddNumberToObject(st, "ldr", ldr);
     cJSON_AddStringToObject(st, "fw", FW_VERSION);
-    cJSON_AddNumberToObject(st, "proto", cyd::proto::PROTO_VERSION);
     crashLogToJson(cJSON_AddObjectToObject(st, "crash"));
-    cJSON_AddStringToObject(st, "app_url", APP_RELEASES_URL);
     cJSON_AddStringToObject(st, "install_cmd", APP_INSTALL_CMD);
 
     if (!s_apMode) {
@@ -959,31 +901,23 @@ esp_err_t handleWifiSave(httpd_req_t *req) {
 }
 
 esp_err_t handlePairStart(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!sameOriginOk(req, false)) return ESP_OK;
+    if (!homeRequestOk(req, false)) return ESP_OK;
     uint32_t now = millisNow();
     uint32_t ttlSec = PAIR_CODE_TTL_MS / 1000;
     stateLock();
     bool active = g_state.pairCode[0] && (int32_t)(g_state.pairUntil - now) > 0;
     if (active) {
         ttlSec = std::max<uint32_t>(1, (uint32_t)((g_state.pairUntil - now) / 1000));
-        stateUnlock();
-        cJSON *doc = cJSON_CreateObject();
-        cJSON_AddBoolToObject(doc, "ok", true);
-        cJSON_AddNumberToObject(doc, "ttl", ttlSec);
-        return sendJson(req, doc);
-    }
-    if (g_state.pairCooldownUntil && (int32_t)(g_state.pairCooldownUntil - now) > 0) {
+    } else if (g_state.pairCooldownUntil && (int32_t)(g_state.pairCooldownUntil - now) > 0) {
         stateUnlock();
         return sendErr(req, "429 Too Many Requests", "cooldown");
+    } else {
+        snprintf(g_state.pairCode, sizeof(g_state.pairCode), "%04u", (unsigned)(esp_random() % 10000));
+        g_state.pairUntil = nonZero(now + PAIR_CODE_TTL_MS);
+        g_state.pairCooldownUntil = nonZero(now + PAIR_COOLDOWN_MS);
+        g_state.pairTries = 0;
+        g_state.dirtyPair = true;
     }
-    snprintf(g_state.pairCode, sizeof(g_state.pairCode), "%04u", (unsigned)(esp_random() % 10000));
-    uint32_t until = now + PAIR_CODE_TTL_MS;
-    uint32_t cooldown = now + PAIR_COOLDOWN_MS;
-    g_state.pairUntil = until ? until : 1;
-    g_state.pairCooldownUntil = cooldown ? cooldown : 1;
-    g_state.pairTries = 0;
-    g_state.dirtyPair = true;
     stateUnlock();
     cJSON *doc = cJSON_CreateObject();
     cJSON_AddBoolToObject(doc, "ok", true);
@@ -992,8 +926,7 @@ esp_err_t handlePairStart(httpd_req_t *req) {
 }
 
 esp_err_t handlePair(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!sameOriginOk(req, false)) return ESP_OK;
+    if (!homeRequestOk(req, false)) return ESP_OK;
     const char *errSt = "400 Bad Request";
     cJSON *body = readJsonBody(req, 512, &errSt);
     if (!body) return sendErr(req, errSt);
@@ -1013,8 +946,7 @@ esp_err_t handlePair(httpd_req_t *req) {
                  constTimeEq(code, g_state.pairCode, PAIR_CODE_LEN);
     if (active && !match && ++g_state.pairTries >= PAIR_MAX_TRIES) {
         g_state.pairCode[0] = '\0';
-        uint32_t lockout = now + PAIR_LOCKOUT_MS;
-        g_state.pairCooldownUntil = lockout ? lockout : 1;
+        g_state.pairCooldownUntil = nonZero(now + PAIR_LOCKOUT_MS);
         g_state.dirtyPair = true;
     }
     if (!match) {
@@ -1061,8 +993,7 @@ esp_err_t handlePair(httpd_req_t *req) {
 }
 
 esp_err_t handleUnpair(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!authedOrUi(req)) return ESP_OK;
+    if (!homeRequestOk(req, true)) return ESP_OK;
     const char *errSt = "400 Bad Request";
     cJSON *body = readJsonBody(req, 256, &errSt);
     if (!body) return sendErr(req, errSt);
@@ -1083,12 +1014,11 @@ esp_err_t handleUnpair(httpd_req_t *req) {
 }
 
 esp_err_t handleOta(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!authedOrUi(req)) return ESP_OK;
+    if (!homeRequestOk(req, true)) return ESP_OK;
     size_t total = req->content_len;
-    if (total == 0 || total > OTA_MAX_SIZE) {
+    if (total == 0) {
         httpd_resp_set_hdr(req, "Connection", "close");
-        return sendErr(req, "413 Payload Too Large", "bad_size");
+        return sendErr(req, "400 Bad Request", "bad_size");
     }
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
@@ -1146,22 +1076,19 @@ esp_err_t handleOta(httpd_req_t *req) {
 }
 
 esp_err_t handleTouchCal(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!authedOrUi(req)) return ESP_OK;
+    if (!homeRequestOk(req, true)) return ESP_OK;
     g_state.startTouchCal = true;
     return sendOk(req);
 }
 
 esp_err_t handleCrashClear(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!authedOrUi(req)) return ESP_OK;
+    if (!homeRequestOk(req, true)) return ESP_OK;
     crashLogClear();
     return sendOk(req);
 }
 
 esp_err_t handleWifiReset(httpd_req_t *req) {
-    if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-    if (!authedOrUi(req)) return ESP_OK;
+    if (!homeRequestOk(req, true)) return ESP_OK;
     sendOk(req);
     vTaskDelay(pdMS_TO_TICKS(250));
     netWifiClearAndRestart();
@@ -1218,8 +1145,8 @@ void pollUdpDiscovery() {
     boardId(id);
     netWifiIp(ip, sizeof(ip));
     int n = snprintf(out, sizeof(out),
-                     "{\"cydhub\":1,\"proto\":%u,\"id\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"fw\":\"%s\"}",
-                     (unsigned)cyd::proto::PROTO_VERSION, id, HOSTNAME, ip, HTTP_PORT, FW_VERSION);
+                     "{\"cydhub\":1,\"id\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"port\":%d,\"fw\":\"%s\"}",
+                     id, HOSTNAME, ip, HTTP_PORT, FW_VERSION);
     if (n > 0 && n < (int)sizeof(out)) {
         sendto(s_udpDiscFd, out, (size_t)n, 0, (sockaddr *)&src, slen);
     }

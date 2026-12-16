@@ -45,9 +45,7 @@ struct CrashInfo {
 };
 const uint8_t CRASH_INFO_VERSION = 3;
 
-const uint8_t EXC_RESTART_BASE = 0xF0;
-const char *const RESTART_NAMES[] = {"wifi_offline"};
-const uint8_t RESTART_COUNT = sizeof(RESTART_NAMES) / sizeof(RESTART_NAMES[0]);
+const uint8_t EXC_WIFI_OFFLINE = 0xF0;  // our own restart, not a panic
 
 char s_reset[12] = "";
 uint32_t s_count = 0;
@@ -164,8 +162,7 @@ void crashLogBegin() {
     esp_reset_reason_t r = esp_reset_reason();
     strlcpy(s_reset, resetName(r), sizeof(s_reset));
     bool panicKind = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT;
-    bool forced = r == ESP_RST_SW && s_panic.magic == PANIC_MAGIC && s_panic.exception >= EXC_RESTART_BASE &&
-                  s_panic.exception < EXC_RESTART_BASE + RESTART_COUNT;
+    bool forced = r == ESP_RST_SW && s_panic.magic == PANIC_MAGIC && s_panic.exception == EXC_WIFI_OFFLINE;
     bool abnormal = panicKind || forced || r == ESP_RST_BROWNOUT;
 
     nvs_handle_t h = 0;
@@ -177,7 +174,7 @@ void crashLogBegin() {
         strlcpy(s_last.exc, r == ESP_RST_BROWNOUT ? "brownout" : "unknown", sizeof(s_last.exc));
         if (forced) {
             strlcpy(s_last.reason, "watchdog", sizeof(s_last.reason));
-            strlcpy(s_last.exc, RESTART_NAMES[s_panic.exception - EXC_RESTART_BASE], sizeof(s_last.exc));
+            strlcpy(s_last.exc, "wifi_offline", sizeof(s_last.exc));
             s_last.uptimeS = s_panic.uptimeUs > 0 ? (uint32_t)(s_panic.uptimeUs / 1000000LL) : 0;
         } else if (panicKind && s_panic.magic == PANIC_MAGIC && s_panic.depth <= BT_DEPTH) {
             describeException(s_panic, s_last.exc, sizeof(s_last.exc));
@@ -208,14 +205,12 @@ void crashLogBegin() {
     if (s_hasLast) printLast();
 }
 
-void crashLogRestart(CrashRestart why) {
-    uint8_t idx = (uint8_t)why;
-    if (idx >= RESTART_COUNT) idx = 0;
+void crashLogRestartWifiOffline() {
     memset(&s_panic, 0, sizeof(s_panic));
-    s_panic.exception = (uint8_t)(EXC_RESTART_BASE + idx);
+    s_panic.exception = EXC_WIFI_OFFLINE;
     s_panic.uptimeUs = esp_timer_get_time();
     s_panic.magic = PANIC_MAGIC;
-    esp_rom_printf("[crash] restarting: %s\n", RESTART_NAMES[idx]);
+    esp_rom_printf("[crash] restarting: wifi_offline\n");
     esp_restart();
 }
 
@@ -232,7 +227,6 @@ void crashLogClear() {
 
 void crashLogToJson(cJSON *o) {
     if (!o) return;
-    cJSON_AddStringToObject(o, "reset", s_reset);
     cJSON_AddNumberToObject(o, "crashes", s_count);
     if (!s_hasLast) return;
     cJSON *l = cJSON_AddObjectToObject(o, "last");
@@ -242,12 +236,6 @@ void crashLogToJson(cJSON *o) {
     cJSON_AddStringToObject(l, "fw", s_last.fw);
     cJSON_AddNumberToObject(l, "uptime", s_last.uptimeS);
     if (!s_last.depth) return;
-
-    char hex[12];
-    snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)s_last.pc);
-    cJSON_AddStringToObject(l, "pc", hex);
-    snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)s_last.addr);
-    cJSON_AddStringToObject(l, "addr", hex);
 
     char bt[BT_DEPTH * 11 + 1];
     formatBt(s_last.bt, s_last.depth, bt, sizeof(bt));

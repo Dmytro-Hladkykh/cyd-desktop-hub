@@ -1,16 +1,15 @@
 #include "touch_cal.h"
 #include "config.h"
+#include "display.h"
 #include "i18n.h"
 #include "storage.h"
-#include "theme.h"
+#include "ui_internal.h"
 #include <cmath>
 #include <cstring>
 #include <esp_log.h>
 #include <lvgl.h>
 
-LV_FONT_DECLARE(lv_font_montserrat_12_ua);
-LV_FONT_DECLARE(lv_font_montserrat_14_ua);
-LV_FONT_DECLARE(lv_font_montserrat_20_ua);
+using namespace cyd::ui;
 
 namespace {
 
@@ -25,7 +24,6 @@ const uint32_t RETRY_DELAY_MS = 1500;
 const uint32_t DONE_DELAY_MS = 1200;
 
 ThemePalette s_th;
-TouchRawFn s_readRaw = nullptr;
 TouchCal s_cal = {};
 bool s_valid = false;
 
@@ -67,22 +65,20 @@ void applyCal(const float k[6], int rx, int ry, int &x, int &y) {
     y = (int)std::lroundf(k[3] * rx + k[4] * ry + k[5]);
 }
 
-lv_obj_t *bar(lv_obj_t *parent, int w, int h) {
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
+lv_obj_t *bar(int w, int h, int radius = 0) {
+    lv_obj_t *o = mkBox(s_target);
     lv_obj_set_size(o, w, h);
+    lv_obj_set_style_radius(o, radius, 0);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(s_th.text), 0);
     lv_obj_center(o);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
     return o;
 }
 
 void setTargetColor(uint32_t color) {
-    lv_obj_set_style_border_color(s_target, lv_color_hex(color), 0);
+    lv_obj_set_style_border_color(s_target, COL(color), 0);
     uint32_t cnt = lv_obj_get_child_count(s_target);
     for (uint32_t i = 0; i < cnt; ++i) {
-        lv_obj_set_style_bg_color(lv_obj_get_child(s_target, (int32_t)i), lv_color_hex(color), 0);
+        lv_obj_set_style_bg_color(lv_obj_get_child(s_target, (int32_t)i), COL(color), 0);
     }
 }
 
@@ -92,56 +88,33 @@ void showStep() {
     lv_obj_remove_flag(s_target, LV_OBJ_FLAG_HIDDEN);
     setTargetColor(s_th.mauve);
     lv_label_set_text_fmt(s_hint, T(S_CAL_HINT_FMT), s_step + 1);
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.subtext0), 0);
+    lv_obj_set_style_text_color(s_hint, COL(s_th.subtext0), 0);
 }
 
 void buildUi() {
-    s_root = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(s_root);
+    s_root = mkBox(lv_layer_top());
     lv_obj_set_size(s_root, SCREEN_W, SCREEN_H);
-    lv_obj_set_style_bg_color(s_root, lv_color_hex(s_th.crust), 0);
+    lv_obj_set_style_bg_color(s_root, COL(s_th.crust), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t *title = lv_label_create(s_root);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20_ua, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(s_th.text), 0);
-    lv_label_set_text(title, T(S_CAL_TITLE));
-    lv_obj_set_width(title, SCREEN_W);
-    lv_obj_set_y(title, 84);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-
-    s_hint = lv_label_create(s_root);
-    lv_obj_set_style_text_font(s_hint, &lv_font_montserrat_14_ua, 0);
-    lv_obj_set_width(s_hint, SCREEN_W - 40);
+    lv_obj_set_y(mkText(s_root, F20, s_th.text, T(S_CAL_TITLE), SCREEN_W), 84);
+    s_hint = mkText(s_root, F14, s_th.subtext0, "", SCREEN_W - 40);
     lv_obj_set_pos(s_hint, 20, 114);
-    lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(mkText(s_root, F12, s_th.overlay0, T(S_CAL_FOOTER), 210), LV_ALIGN_BOTTOM_MID, 0, -8);
 
-    lv_obj_t *foot = lv_label_create(s_root);
-    lv_obj_set_style_text_font(foot, &lv_font_montserrat_12_ua, 0);
-    lv_obj_set_style_text_color(foot, lv_color_hex(s_th.overlay0), 0);
-    lv_label_set_text(foot, T(S_CAL_FOOTER));
-    lv_obj_set_width(foot, 210);
-    lv_label_set_long_mode(foot, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(foot, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(foot, LV_ALIGN_BOTTOM_MID, 0, -8);
-
-    s_target = lv_obj_create(s_root);
-    lv_obj_remove_style_all(s_target);
+    s_target = mkBox(s_root);
     lv_obj_set_size(s_target, 36, 36);
     lv_obj_set_style_radius(s_target, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(s_target, 2, 0);
-    lv_obj_remove_flag(s_target, LV_OBJ_FLAG_CLICKABLE);
-    bar(s_target, 2, 36);
-    bar(s_target, 36, 2);
-    lv_obj_t *dot = bar(s_target, 6, 6);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    bar(2, 36);
+    bar(36, 2);
+    bar(6, 6, LV_RADIUS_CIRCLE);
 }
 
 void finish(bool saved) {
-    if (s_root) lv_obj_delete(s_root);
-    s_root = s_target = s_hint = nullptr;
+    del(s_root);
+    s_target = s_hint = nullptr;
     s_active = false;
     ESP_LOGI(TAG, "calibration %s", saved ? "saved" : "skipped");
 }
@@ -149,10 +122,9 @@ void finish(bool saved) {
 void restart() {
     s_step = 0;
     lv_label_set_text(s_hint, T(S_CAL_RETRY));
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.red), 0);
+    lv_obj_set_style_text_color(s_hint, COL(s_th.red), 0);
     lv_obj_add_flag(s_target, LV_OBJ_FLAG_HIDDEN);
-    s_retryUntilMs = millisNow() + RETRY_DELAY_MS;
-    if (s_retryUntilMs == 0) s_retryUntilMs = 1;
+    s_retryUntilMs = nonZero(millisNow() + RETRY_DELAY_MS);
 }
 
 void accept(int rx, int ry) {
@@ -187,15 +159,13 @@ void accept(int rx, int ry) {
     s_valid = true;
     lv_obj_add_flag(s_target, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(s_hint, T(S_CAL_DONE));
-    lv_obj_set_style_text_color(s_hint, lv_color_hex(s_th.green), 0);
-    s_doneAtMs = millisNow() + DONE_DELAY_MS;
-    if (s_doneAtMs == 0) s_doneAtMs = 1;
+    lv_obj_set_style_text_color(s_hint, COL(s_th.green), 0);
+    s_doneAtMs = nonZero(millisNow() + DONE_DELAY_MS);
 }
 
 }  // namespace
 
-void touchCalInit(TouchRawFn readRaw) {
-    s_readRaw = readRaw;
+void touchCalInit() {
     s_valid = storageLoadTouchCal(s_cal);
     for (int i = 0; s_valid && i < 6; ++i) {
         if (!std::isfinite(s_cal.k[i])) s_valid = false;
@@ -247,7 +217,7 @@ void touchCalTick() {
         return;
     }
     int rx = 0, ry = 0, rz = 0;
-    if (s_readRaw) s_readRaw(rx, ry, rz);
+    touchReadRaw(rx, ry, rz);
     if (rz >= MIN_PRESSURE_Z) {
         if (!s_pressed) {
             s_pressed = true;

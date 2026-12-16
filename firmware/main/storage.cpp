@@ -113,9 +113,8 @@ void storageLoad(UserSettings &s) {
     s.lang = nvsGetU8(h, "lang", s.lang) == 1 ? 1 : 0;
     s.showEnemyStats = nvsGetBool(h, "enemy", s.showEnemyStats);
 
-    uint8_t rot = nvsGetU8(h, "rot", 0xFF);
-    if (rot != 0xFF) s.rotation = rot < ROTATION_COUNT ? rot : 0;
-    else s.rotation = nvsGetBool(h, "flip180", false) ? 2 : 0;
+    uint8_t rot = nvsGetU8(h, "rot", s.rotation);
+    s.rotation = rot < ROTATION_COUNT ? rot : 0;
 
     s.nightClock = nvsGetBool(h, "nightclk", s.nightClock);
     s.pcOffClock = nvsGetBool(h, "pcoffclk", s.pcOffClock);
@@ -127,28 +126,12 @@ void storageLoad(UserSettings &s) {
         for (uint32_t &c : s.customColors) c &= 0xFFFFFF;
     }
 
-    size_t ordLen = 0;
-    if (nvs_get_blob(h, "sord", nullptr, &ordLen) == ESP_OK) {
-        if (ordLen == sizeof(s.screenOrder)) {
-            uint8_t ord[SCREEN_COUNT];
-            if (nvsGetBytesExact(h, "sord", ord, sizeof(ord)) && screenOrderValid(ord)) {
-                memcpy(s.screenOrder, ord, sizeof(ord));
-            }
-        } else if (ordLen == 5) {
-            uint8_t oldOrd[5];
-            if (nvsGetBytesExact(h, "sord", oldOrd, sizeof(oldOrd))) {
-                uint8_t ord[SCREEN_COUNT];
-                memcpy(ord, oldOrd, 5);
-                for (uint8_t i = 5; i < SCREEN_COUNT; ++i) ord[i] = i;
-                if (screenOrderValid(ord)) memcpy(s.screenOrder, ord, sizeof(ord));
-            }
-        }
-    }
+    uint8_t ord[SCREEN_COUNT];
+    if (nvsGetBytesExact(h, "sord", ord, sizeof(ord)) && screenOrderValid(ord)) memcpy(s.screenOrder, ord, sizeof(ord));
 
     uint8_t rawMask = 0;
     if (nvs_get_u8(h, "smask", &rawMask) == ESP_OK) {
         uint8_t m = rawMask & SCREEN_MASK_ALL;
-        if (ordLen == 5) m |= (uint8_t)((1U << SCR_DECK) | (1U << SCR_TICKER) | (1U << SCR_MASCOT));
         s.screenMask = m ? m : (uint8_t)(1U << SCR_WEATHER);
     }
 

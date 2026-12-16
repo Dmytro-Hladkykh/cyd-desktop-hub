@@ -163,7 +163,7 @@ void indevReadCb(lv_indev_t *, lv_indev_data_t *data) {
 uint8_t pctToDuty(uint8_t pct) {
     if (pct == 0) return 0;
     if (pct > 100) pct = 100;
-    return (uint8_t)std::max(1, (int)std::lroundf(255.0f * std::powf(pct / 100.0f, 1.6f)));
+    return (uint8_t)std::max(1, (int)std::lroundf(255.0f * std::pow(pct / 100.0f, 1.6f)));
 }
 
 void applyBrightnessHardware(uint8_t pct) {
@@ -215,7 +215,7 @@ void initGpioAndPwm(uint8_t brightness) {
     adc_oneshot_chan_cfg_t adcChan = {};
     adcChan.bitwidth = ADC_BITWIDTH_12;
     adcChan.atten = ADC_ATTEN_DB_0;
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc, ADC_CHANNEL_6, &adcChan));  // GPIO 34
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc, LDR_ADC_CHANNEL, &adcChan));
 }
 
 void initTouchSpi() {
@@ -281,11 +281,7 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
 
     esp_lcd_panel_dev_config_t panelCfg = {};
     panelCfg.reset_gpio_num = PIN_LCD_RST;
-#ifdef CONFIG_CYD_PANEL_BGR
     panelCfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
-#else
-    panelCfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
-#endif
     panelCfg.bits_per_pixel = 16;
     ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(s_io, &panelCfg, &s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
@@ -343,7 +339,7 @@ void displayUpdateLdr() {
     if (now - s_lastLdrMs < LDR_POLL_MS || !s_adc) return;
     s_lastLdrMs = now;
     int raw = 0;
-    if (adc_oneshot_read(s_adc, ADC_CHANNEL_6, &raw) != ESP_OK) return;
+    if (adc_oneshot_read(s_adc, LDR_ADC_CHANNEL, &raw) != ESP_OK) return;
     static int ema = -1;
     ema = ema < 0 ? raw : (ema * 3 + raw) / 4;
     stateLock();
