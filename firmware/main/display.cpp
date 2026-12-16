@@ -47,6 +47,43 @@ const struct {
     {false, true,  false, SCREEN_H, SCREEN_W},
 };
 
+// Power, VCOM and gamma for the CYD panel (TFT_eSPI ILI9341_2_DRIVER, used up to v2).
+// The esp_lcd_ili9341 defaults set a higher VCOM and wash the picture out.
+const uint8_t LCD_CF[] = {0x00, 0xC1, 0x30};
+const uint8_t LCD_ED[] = {0x64, 0x03, 0x12, 0x81};
+const uint8_t LCD_E8[] = {0x85, 0x00, 0x78};
+const uint8_t LCD_CB[] = {0x39, 0x2C, 0x00, 0x34, 0x02};
+const uint8_t LCD_F7[] = {0x20};
+const uint8_t LCD_EA[] = {0x00, 0x00};
+const uint8_t LCD_C0[] = {0x10};
+const uint8_t LCD_C1[] = {0x00};
+const uint8_t LCD_C5[] = {0x30, 0x30};
+const uint8_t LCD_C7[] = {0xB7};
+const uint8_t LCD_B1[] = {0x00, 0x1A};
+const uint8_t LCD_B6[] = {0x08, 0x82, 0x27};
+const uint8_t LCD_F2[] = {0x00};
+const uint8_t LCD_26[] = {0x01};
+const uint8_t LCD_E0[] = {0x0F, 0x2A, 0x28, 0x08, 0x0E, 0x08, 0x54, 0xA9, 0x43, 0x0A, 0x0F, 0x00, 0x00, 0x00, 0x00};
+const uint8_t LCD_E1[] = {0x00, 0x15, 0x17, 0x07, 0x11, 0x06, 0x2B, 0x56, 0x3C, 0x05, 0x10, 0x0F, 0x3F, 0x3F, 0x0F};
+const ili9341_lcd_init_cmd_t LCD_INIT[] = {
+    {0xCF, LCD_CF, sizeof(LCD_CF), 0},
+    {0xED, LCD_ED, sizeof(LCD_ED), 0},
+    {0xE8, LCD_E8, sizeof(LCD_E8), 0},
+    {0xCB, LCD_CB, sizeof(LCD_CB), 0},
+    {0xF7, LCD_F7, sizeof(LCD_F7), 0},
+    {0xEA, LCD_EA, sizeof(LCD_EA), 0},
+    {0xC0, LCD_C0, sizeof(LCD_C0), 0},
+    {0xC1, LCD_C1, sizeof(LCD_C1), 0},
+    {0xC5, LCD_C5, sizeof(LCD_C5), 0},
+    {0xC7, LCD_C7, sizeof(LCD_C7), 0},
+    {0xB1, LCD_B1, sizeof(LCD_B1), 0},
+    {0xB6, LCD_B6, sizeof(LCD_B6), 0},
+    {0xF2, LCD_F2, sizeof(LCD_F2), 0},
+    {0x26, LCD_26, sizeof(LCD_26), 0},
+    {0xE0, LCD_E0, sizeof(LCD_E0), 0},
+    {0xE1, LCD_E1, sizeof(LCD_E1), 0},
+};
+
 esp_lcd_panel_io_handle_t s_io = nullptr;
 esp_lcd_panel_handle_t s_panel = nullptr;
 lv_display_t *s_disp = nullptr;
@@ -283,6 +320,10 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
     panelCfg.reset_gpio_num = PIN_LCD_RST;
     panelCfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
     panelCfg.bits_per_pixel = 16;
+    ili9341_vendor_config_t vendorCfg = {};
+    vendorCfg.init_cmds = LCD_INIT;
+    vendorCfg.init_cmds_size = sizeof(LCD_INIT) / sizeof(LCD_INIT[0]);
+    panelCfg.vendor_config = &vendorCfg;
     ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(s_io, &panelCfg, &s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
