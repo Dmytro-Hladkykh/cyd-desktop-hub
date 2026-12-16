@@ -50,7 +50,9 @@ impl DaemonWake {
             unsafe {
                 use windows::Win32::Foundation::{LPARAM, WPARAM};
                 use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
-                let _ = PostThreadMessageW(self.tid, WM_APP + 1, WPARAM(0), LPARAM(0));
+                if PostThreadMessageW(self.tid, WM_APP + 1, WPARAM(0), LPARAM(0)).is_err() {
+                    self.dirty.store(false, Ordering::Release); // let the next wake try again
+                }
             }
         }
         #[cfg(not(windows))]
@@ -148,16 +150,18 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
             if ret <= 0 {
                 break;
             }
-            if msg.message == WM_APP + 1 {
-                wake.dirty.store(false, Ordering::Release);
-                process_events(&mut tray, &mut ui_child);
-                if quitting.load(Ordering::Acquire) {
-                    unsafe { PostQuitMessage(0) };
-                }
-            } else {
+            if msg.message != WM_APP + 1 {
                 unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+            }
+            // An open tray menu runs its own message loop inside DispatchMessageW, which drops our thread
+            // message. So check the flag after every message, or the tray would stay deaf for good.
+            if wake.dirty.swap(false, Ordering::AcqRel) {
+                process_events(&mut tray, &mut ui_child);
+                if quitting.load(Ordering::Acquire) {
+                    unsafe { PostQuitMessage(0) };
                 }
             }
         }
