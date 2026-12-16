@@ -34,7 +34,7 @@ fn render_raw(size: u32, status: Option<&str>) -> Vec<u8> {
     let r_outer = s * 0.25;
     let dot_col = status.and_then(|st| match st {
         "connected" => Some([166u8, 227, 161, 255]),
-        "searching" => Some([249u8, 226, 175, 255]),
+        "searching" | "outdated" => Some([249u8, 226, 175, 255]),
         "offline" => Some([243u8, 139, 168, 255]),
         "unpaired" => Some([108u8, 112, 134, 255]),
         _ => None,

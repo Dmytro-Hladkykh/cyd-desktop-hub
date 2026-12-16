@@ -17,6 +17,8 @@ const MAX_HTTP_HDR: usize = 4_096;
 #[derive(Debug)]
 pub enum WsError {
     Unauthorized,
+    /// Text frame: firmware v2 and older talk JSON.
+    OldFirmware,
     Closed,
     Io(String),
     Protocol(String),
@@ -26,6 +28,7 @@ impl std::fmt::Display for WsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WsError::Unauthorized => write!(f, "unauthorized"),
+            WsError::OldFirmware => write!(f, "display firmware is older than v3"),
             WsError::Closed => write!(f, "closed"),
             WsError::Io(s) => write!(f, "io: {s}"),
             WsError::Protocol(s) => write!(f, "protocol: {s}"),
@@ -235,7 +238,7 @@ impl WsClient {
                 }
                 0xA => return Ok(Some(WsFrame::Pong)),
                 0x2 => return Ok(Some(WsFrame::Binary(payload))),
-                0x1 => return Err(WsError::Protocol("unexpected text frame".into())),
+                0x1 => return Err(WsError::OldFirmware),
                 _ => {
                     let _ = self.stream.set_read_timeout(Some(timeout));
                 }

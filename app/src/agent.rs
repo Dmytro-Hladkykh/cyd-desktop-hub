@@ -41,6 +41,7 @@ const BIT_MASCOT: u8 = 1 << SCR_MASCOT;
 
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(1500);
 const FAST_SYNC_INTERVAL: Duration = Duration::from_millis(300);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_POLL_SLICE: Duration = Duration::from_millis(40);
 const WEATHER_EVERY: Duration = Duration::from_secs(20 * 60);
 const TICKERS_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -57,7 +58,7 @@ impl BoardSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSnapshot {
-    pub status: String, // unpaired | searching | connected | offline
+    pub status: String, // unpaired | searching | connected | offline | outdated
     pub ip: String,
     pub fw: String,
     pub telemetry: PcTelemetry,
@@ -495,7 +496,7 @@ impl Agent {
         }
     }
 
-    fn handle_ws_binary(&self, data: &[u8], gen: u64, fast_sync: &mut bool) {
+    fn handle_ws_binary(&self, data: &[u8], gen: u64, online: &mut bool, fast_sync: &mut bool) {
         let Some(frame) = proto::decode_frame(data) else { return };
         match frame {
             proto::ToPc::BoardHello(h) => {
@@ -516,6 +517,8 @@ impl Agent {
                         if c.id.is_empty() { c.id = h.id; }
                     });
                 }
+                *online = true;
+                self.set_status("connected");
                 self.sync_media_watcher();
                 self.sync_live_config();
                 self.set_feeds_connected(true);
@@ -586,8 +589,10 @@ impl Agent {
 
             match WsClient::connect(&ip, &token, Duration::from_secs(3)) {
                 Ok(mut ws) => {
-                    fails = 0;
-                    self.set_status("connected");
+                    // An open socket is not a working link yet: only the board's hello makes it "connected".
+                    let opened = Instant::now();
+                    let mut online = false;
+                    let mut outdated = false;
                     let mut next_tel = Instant::now();
                     let mut last_ping = Instant::now();
                     let mut sent_art: Option<(Option<(String, String)>, bool)> = None;
@@ -598,9 +603,14 @@ impl Agent {
                             break;
                         }
 
+                        if !online && opened.elapsed() >= HELLO_TIMEOUT {
+                            log::info!("no hello from the board");
+                            break;
+                        }
+
                         // 1. Drain outbound UI/Feed binary frames (re-queue front on transient send error)
                         let mut io_err = false;
-                        loop {
+                        while online {
                             let msg = self.inner.lock().unwrap_or_else(|e| e.into_inner()).outbox.pop_front();
                             let Some(m) = msg else { break };
                             if let Err(e) = ws.send_binary(&m) {
@@ -617,7 +627,7 @@ impl Agent {
                         // 2. Poll incoming WS frames (instant <10 ms button response!)
                         match ws.poll_frame(WS_POLL_SLICE) {
                             Ok(Some(WsFrame::Binary(bin))) => {
-                                self.handle_ws_binary(&bin, gen, &mut fast_sync);
+                                self.handle_ws_binary(&bin, gen, &mut online, &mut fast_sync);
                                 if fast_sync {
                                     next_tel = Instant::now() + FAST_SYNC_INTERVAL;
                                 }
@@ -628,14 +638,17 @@ impl Agent {
                                 break;
                             }
                             Err(e) => {
-                                log::info!("ws closed: {e}");
+                                outdated = matches!(e, WsError::OldFirmware);
+                                if !outdated || fails == 0 {
+                                    log::info!("ws closed: {e}");
+                                }
                                 break;
                             }
                         }
 
                         // 3. Push PC telemetry + binary album art on schedule
                         let now = Instant::now();
-                        if now >= next_tel {
+                        if online && now >= next_tel {
                             fast_sync = false;
                             next_tel = now + TELEMETRY_INTERVAL;
                             let (mask, macros) = {
@@ -743,8 +756,16 @@ impl Agent {
 
                     ws.close();
                     self.set_feeds_connected(false);
-                    if self.inner.lock().unwrap_or_else(|e| e.into_inner()).status == "connected" {
+                    fails = if online { 0 } else { fails + 1 };
+                    if self.inner.lock().unwrap_or_else(|e| e.into_inner()).board_gen != gen {
+                        continue;
+                    }
+                    if outdated {
+                        self.set_status("outdated");
+                    } else if online {
                         self.set_status("searching");
+                    } else if fails >= 2 {
+                        self.set_status("offline");
                     }
                 }
                 Err(WsError::Unauthorized) => {

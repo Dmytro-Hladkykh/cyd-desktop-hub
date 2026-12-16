@@ -134,6 +134,7 @@ pub fn format_status(status: &str, ip: &str) -> String {
     match status {
         "connected" => tr_fmt("st_connected", &[("{ip}", ip)]),
         "offline" => tr_fmt("st_offline", &[("{ip}", ip)]),
+        "outdated" => tr_fmt("st_outdated", &[("{ip}", ip)]),
         "searching" => tr("st_searching").to_string(),
         _ => tr("st_unpaired").to_string(),
     }

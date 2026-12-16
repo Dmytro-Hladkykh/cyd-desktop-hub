@@ -893,7 +893,11 @@ impl ControlCenterApp {
         page_title(ui, tr("tab_status"), tr("sub_status"));
 
         card(ui, None, |ui| {
-            let base_sub = if snap.agent.status == "connected" { tr("st_sub_ok") } else { tr("st_sub_wait") };
+            let base_sub = tr(match snap.agent.status.as_str() {
+                "connected" => "st_sub_ok",
+                "outdated" => "st_sub_old",
+                _ => "st_sub_wait",
+            });
             let sub = if snap.agent.fw.is_empty() {
                 base_sub.to_string()
             } else {
@@ -971,7 +975,11 @@ impl ControlCenterApp {
             return false;
         }
         // A paired display reconnects by itself; pairing again is only for another one.
-        let hint = if snap.paired { tr("need_power") } else { tr("need_display") };
+        let hint = tr(match snap.agent.status.as_str() {
+            "outdated" => "st_sub_old",
+            _ if snap.paired => "need_power",
+            _ => "need_display",
+        });
         card(ui, None, |ui| {
             row(ui, &format_status(&snap.agent.status, &snap.agent.ip), Some((hint, SUB)), |ui| {
                 let clicked = if snap.paired { btn(ui, tr("btn_switch")) } else { primary_btn(ui, tr("btn_pair")) }.clicked();
@@ -1772,7 +1780,7 @@ fn rgb(c: u32) -> Color32 {
 fn status_color(status: &str) -> Color32 {
     match status {
         "connected" => GREEN,
-        "searching" => AMBER,
+        "searching" | "outdated" => AMBER,
         "offline" => RED,
         _ => MUTED,
     }
