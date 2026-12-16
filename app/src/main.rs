@@ -14,6 +14,8 @@ mod ipc;
 mod macros;
 mod media;
 mod protocol_gen;
+#[cfg(test)]
+mod protocol_tests;
 mod single_instance;
 mod telemetry;
 mod tray;

@@ -13,36 +13,45 @@ CPP_SRC = r"""
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <string>
 #include <utility>
+#include <vector>
 
 using namespace cyd::proto;
 
-static void write_hex(FILE *f, const uint8_t *buf, size_t n) {
+template <typename T>
+static void emit(FILE *f, const T &msg) {
+    uint8_t buf[2048];
+    size_t n = encode(msg, buf, sizeof(buf));
+    assert(n > 0);
     for (size_t i = 0; i < n; ++i) std::fprintf(f, "%02x", buf[i]);
     std::fprintf(f, "\n");
 }
 
+// Next frame written by Rust must decode to exactly `want`, and no truncation of it may decode.
 template <typename T>
-static void check_and_emit(FILE *f, const T &msg) {
-    uint8_t buf[2048];
-    size_t n = encode(msg, buf, sizeof(buf));
-    assert(n > 0);
-    T dec{};
-    assert(decode(buf, n, dec));
-    uint8_t buf2[2048];
-    size_t n2 = encode(dec, buf2, sizeof(buf2));
-    assert(n2 == n && std::memcmp(buf, buf2, n) == 0);
-    for (size_t trunc = 0; trunc < n; ++trunc) {
-        T bad{};
-        assert(!decode(buf, trunc, bad));
-    }
-    write_hex(f, buf, n);
+static void expect(std::istream &in, const T &want) {
+    std::string line;
+    assert(std::getline(in, line));
+    std::vector<uint8_t> buf;
+    for (size_t i = 0; i + 1 < line.size(); i += 2) buf.push_back((uint8_t)std::stoi(line.substr(i, 2), nullptr, 16));
+    T got{};
+    assert(decode(buf.data(), buf.size(), got));
+    assert(got == want);
+    for (size_t n = 0; n < buf.size(); ++n) assert(!decode(buf.data(), n, got));
 }
 
+static void expectOp(std::istream &in, uint8_t op) {
+    std::string line;
+    assert(std::getline(in, line));
+    assert(line.size() == 2 && std::stoi(line, nullptr, 16) == op);
+}
+
+// cross emit <file>: write board frames; cross check <file>: verify PC frames.
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    FILE *f = std::fopen(argv[1], "w");
-    assert(f != nullptr);
+    assert(argc == 3);
+    const bool emitting = std::strcmp(argv[1], "emit") == 0;
 
     BoardSettings settings{};
     std::snprintf(settings.city, sizeof(settings.city), "%s", "\xD0\x9A\xD0\xB8\xD1\x97\xD0\xB2-\xD0\xA6\xD0\xB5\xD0\xBD\xD1\x82\xD1\x80");
@@ -77,6 +86,28 @@ int main(int argc, char **argv) {
         settings.macros[i].has_icon = (i == 5);
     }
 
+    if (emitting) {
+        FILE *f = std::fopen(argv[2], "w");
+        assert(f != nullptr);
+        BoardHello hello{};
+        hello.proto = PROTO_VERSION;
+        std::snprintf(hello.id, sizeof(hello.id), "aabbccddeeff");
+        std::snprintf(hello.fw, sizeof(hello.fw), "3.0.0");
+        hello.settings = settings;
+        emit(f, hello);
+
+        SettingsAck ack{};
+        ack.ok = true;
+        emit(f, ack);
+
+        BoardCmd cmd{};
+        std::snprintf(cmd.cmd, sizeof(cmd.cmd), "refresh:val");
+        emit(f, cmd);
+        std::fclose(f);
+        return 0;
+    }
+
+    std::ifstream in(argv[2]);
     PcUpdate pc{};
     pc.cpu = 42.5f;
     pc.cpu_t = 61.0f;
@@ -107,7 +138,7 @@ int main(int argc, char **argv) {
     std::snprintf(pc.media.artist, sizeof(pc.media.artist), "Artist");
     pc.media.pos = 95;
     pc.media.dur = 210;
-    check_and_emit(f, pc);
+    expect(in, pc);
 
     WeatherUpdate wx{};
     wx.valid = true;
@@ -120,7 +151,7 @@ int main(int argc, char **argv) {
     wx.days[0] = {1, 3, -5.0f, 1.5f};
     wx.days[1] = {2, 61, -1.0f, 4.0f};
     wx.days[2] = {3, 0, 0.0f, 7.5f};
-    check_and_emit(f, wx);
+    expect(in, wx);
 
     ValorantUpdate val{};
     val.busy = false;
@@ -146,7 +177,7 @@ int main(int argc, char **argv) {
     val.rr_hist[0] = 1810;
     val.rr_hist[1] = 1835;
     val.rr_hist[2] = 1817;
-    check_and_emit(f, val);
+    expect(in, val);
 
     TickersUpdate tku{};
     tku.items_count = 2;
@@ -166,62 +197,48 @@ int main(int argc, char **argv) {
     tku.items[1].price = 41.65f;
     tku.items[1].chg = 0.0f;
     tku.items[1].has_chg = false;
-    check_and_emit(f, tku);
+    expect(in, tku);
 
     SettingsPush sp{};
     sp.preview = true;
     sp.settings = settings;
-    check_and_emit(f, sp);
+    expect(in, sp);
 
-    check_and_emit(f, GetSettings{});
-    check_and_emit(f, TriggerTouchCal{});
-
-    BoardHello hello{};
-    hello.proto = PROTO_VERSION;
-    std::snprintf(hello.id, sizeof(hello.id), "aabbccddeeff");
-    std::snprintf(hello.fw, sizeof(hello.fw), "3.0.0");
-    hello.settings = settings;
-    check_and_emit(f, hello);
-
-    SettingsAck ack{};
-    ack.ok = true;
-    check_and_emit(f, ack);
-
-    BoardCmd cmd{};
-    std::snprintf(cmd.cmd, sizeof(cmd.cmd), "refresh:val");
-    check_and_emit(f, cmd);
-
-    std::fclose(f);
+    expectOp(in, OP_GET_SETTINGS);
+    expectOp(in, OP_TRIGGER_TOUCH_CAL);
     return 0;
 }
 """
 
 
 def main():
+    # Standalone rustc build avoids network fetches and Linux GTK dependencies from the app crate.
+    src = ROOT / "app" / "src"
     with tempfile.TemporaryDirectory() as td:
-        td_path = Path(td)
-        cpp_file = td_path / "cross.cpp"
-        bin_file = td_path / "cross"
-        hex_file = td_path / "vectors.hex"
-        cpp_file.write_text(CPP_SRC, "utf-8")
-
+        tmp = Path(td)
+        lib_rs = tmp / "lib.rs"
+        rs_bin = tmp / "proto_rs_test"
+        lib_rs.write_text(
+            f'#[path = "{(src / "protocol_gen.rs").as_posix()}"]\npub mod protocol_gen;\n'
+            f'#[cfg(test)]\n#[path = "{(src / "protocol_tests.rs").as_posix()}"]\nmod protocol_tests;\n',
+            "utf-8",
+        )
+        (tmp / "cross.cpp").write_text(CPP_SRC, "utf-8")
+        cross, to_pc, to_board = tmp / "cross", tmp / "to_pc.hex", tmp / "to_board.hex"
         subprocess.run(
             ["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
-             f"-I{ROOT / 'firmware' / 'main'}", str(cpp_file), "-o", str(bin_file)],
+             f"-I{ROOT / 'firmware' / 'main'}", str(tmp / "cross.cpp"), "-o", str(cross)],
             check=True,
         )
-        subprocess.run([str(bin_file), str(hex_file)], check=True)
-        print(f"C++20 cross harness OK ({len(hex_file.read_text().splitlines())} vectors)")
-
-        rs_bin = td_path / "proto_rs_test"
         subprocess.run(
-            ["rustc", "--test", "--edition", "2021",
-             str(ROOT / "app" / "src" / "protocol_gen.rs"), "-o", str(rs_bin)],
+            ["rustc", "--test", "--edition", "2021", "--cfg", "proto_standalone",
+             "--check-cfg", "cfg(proto_standalone)", "--check-cfg", "cfg(test)", str(lib_rs), "-o", str(rs_bin)],
             check=True,
         )
-        env = os.environ.copy()
-        env["CYD_PROTO_HEX_FILE"] = str(hex_file)
-        subprocess.run([str(rs_bin), "--nocapture"], env=env, check=True)
+        subprocess.run([str(cross), "emit", str(to_pc)], check=True)
+        env = {**os.environ, "CYD_PROTO_TO_PC": str(to_pc), "CYD_PROTO_TO_BOARD": str(to_board)}
+        subprocess.run([str(rs_bin), "--quiet"], env=env, check=True)
+        subprocess.run([str(cross), "check", str(to_board)], check=True)
         print("Rust <-> C++20 cross-language protocol parity PASSED")
 
 

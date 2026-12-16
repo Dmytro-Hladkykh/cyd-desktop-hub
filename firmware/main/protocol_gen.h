@@ -120,6 +120,7 @@ struct LivePlayer {
     uint8_t peak = 0;
     bool ally = false;
     bool me = false;
+    bool operator==(const LivePlayer &) const = default;
 };
 
 struct LiveData {
@@ -130,6 +131,7 @@ struct LiveData {
     uint8_t enemy = 0;
     uint8_t players_count = 0;
     LivePlayer players[10]{};
+    bool operator==(const LiveData &) const = default;
 };
 
 struct MediaData {
@@ -138,6 +140,7 @@ struct MediaData {
     char artist[36]{};
     uint16_t pos = 0;
     uint16_t dur = 0;
+    bool operator==(const MediaData &) const = default;
 };
 
 struct ForecastDay {
@@ -145,6 +148,7 @@ struct ForecastDay {
     int16_t code = 0;
     float tmin = 0;
     float tmax = 0;
+    bool operator==(const ForecastDay &) const = default;
 };
 
 struct TickerItem {
@@ -156,11 +160,13 @@ struct TickerItem {
     bool has_chg = false;
     uint8_t hist_count = 0;
     float hist[24]{};
+    bool operator==(const TickerItem &) const = default;
 };
 
 struct ScreenEntry {
     uint8_t id = 0;
     bool on = false;
+    bool operator==(const ScreenEntry &) const = default;
 };
 
 struct MacroSlot {
@@ -169,6 +175,7 @@ struct MacroSlot {
     uint8_t color = 0;
     bool toggle = false;
     bool has_icon = false;
+    bool operator==(const MacroSlot &) const = default;
 };
 
 struct BoardSettings {
@@ -190,6 +197,7 @@ struct BoardSettings {
     ScreenEntry screens[8]{};
     char tickers[4][12]{};
     MacroSlot macros[6]{};
+    bool operator==(const BoardSettings &) const = default;
 };
 
 struct PcUpdate {
@@ -207,6 +215,7 @@ struct PcUpdate {
     LiveData live{};
     bool has_media = false;
     MediaData media{};
+    bool operator==(const PcUpdate &) const = default;
 };
 
 struct WeatherUpdate {
@@ -219,6 +228,7 @@ struct WeatherUpdate {
     bool is_day = false;
     ForecastDay days[3]{};
     char error[48]{};
+    bool operator==(const WeatherUpdate &) const = default;
 };
 
 struct ValorantUpdate {
@@ -243,22 +253,27 @@ struct ValorantUpdate {
     uint8_t rr_hist_count = 0;
     int16_t rr_hist[20]{};
     char error[48]{};
+    bool operator==(const ValorantUpdate &) const = default;
 };
 
 struct TickersUpdate {
     uint8_t items_count = 0;
     TickerItem items[4]{};
+    bool operator==(const TickersUpdate &) const = default;
 };
 
 struct SettingsPush {
     bool preview = false;
     BoardSettings settings{};
+    bool operator==(const SettingsPush &) const = default;
 };
 
 struct GetSettings {
+    bool operator==(const GetSettings &) const = default;
 };
 
 struct TriggerTouchCal {
+    bool operator==(const TriggerTouchCal &) const = default;
 };
 
 struct BoardHello {
@@ -266,24 +281,18 @@ struct BoardHello {
     char id[13]{};
     char fw[24]{};
     BoardSettings settings{};
+    bool operator==(const BoardHello &) const = default;
 };
 
 struct SettingsAck {
     bool ok = false;
+    bool operator==(const SettingsAck &) const = default;
 };
 
 struct BoardCmd {
     char cmd[24]{};
+    bool operator==(const BoardCmd &) const = default;
 };
-
-inline void encode_fields(detail::Writer &w, const LivePlayer &v) {
-    w.str(v.agent, 15);
-    w.f32(v.kd);
-    w.u8(v.tier);
-    w.u8(v.peak);
-    w.b(v.ally);
-    w.b(v.me);
-}
 
 inline void decode_fields(detail::Reader &r, LivePlayer &v) {
     r.str(v.agent, 15);
@@ -292,21 +301,6 @@ inline void decode_fields(detail::Reader &r, LivePlayer &v) {
     v.peak = r.u8();
     v.ally = r.b();
     v.me = r.b();
-}
-
-inline void encode_fields(detail::Writer &w, const LiveData &v) {
-    w.b(v.pregame);
-    w.str(v.map, 23);
-    w.str(v.mode, 23);
-    w.u8(v.ally);
-    w.u8(v.enemy);
-    {
-        uint8_t n = (v.players_count <= 10) ? v.players_count : 10;
-        w.u8(n);
-        for (uint8_t i = 0; i < n; ++i) {
-            encode_fields(w, v.players[i]);
-        }
-    }
 }
 
 inline void decode_fields(detail::Reader &r, LiveData &v) {
@@ -322,14 +316,6 @@ inline void decode_fields(detail::Reader &r, LiveData &v) {
     }
 }
 
-inline void encode_fields(detail::Writer &w, const MediaData &v) {
-    w.b(v.playing);
-    w.str(v.title, 47);
-    w.str(v.artist, 35);
-    w.u16(v.pos);
-    w.u16(v.dur);
-}
-
 inline void decode_fields(detail::Reader &r, MediaData &v) {
     v.playing = r.b();
     r.str(v.title, 47);
@@ -338,34 +324,11 @@ inline void decode_fields(detail::Reader &r, MediaData &v) {
     v.dur = r.u16();
 }
 
-inline void encode_fields(detail::Writer &w, const ForecastDay &v) {
-    w.i8(v.wday);
-    w.i16(v.code);
-    w.f32(v.tmin);
-    w.f32(v.tmax);
-}
-
 inline void decode_fields(detail::Reader &r, ForecastDay &v) {
     v.wday = r.i8();
     v.code = r.i16();
     v.tmin = r.f32();
     v.tmax = r.f32();
-}
-
-inline void encode_fields(detail::Writer &w, const TickerItem &v) {
-    w.str(v.id, 11);
-    w.b(v.valid);
-    w.b(v.is_fiat);
-    w.f32(v.price);
-    w.f32(v.chg);
-    w.b(v.has_chg);
-    {
-        uint8_t n = (v.hist_count <= 24) ? v.hist_count : 24;
-        w.u8(n);
-        for (uint8_t i = 0; i < n; ++i) {
-            w.f32(v.hist[i]);
-        }
-    }
 }
 
 inline void decode_fields(detail::Reader &r, TickerItem &v) {
@@ -466,23 +429,6 @@ inline void decode_fields(detail::Reader &r, BoardSettings &v) {
     }
 }
 
-inline void encode_fields(detail::Writer &w, const PcUpdate &v) {
-    w.f32(v.cpu);
-    w.f32(v.cpu_t);
-    w.b(v.cpu_t_approx);
-    w.f32(v.gpu);
-    w.f32(v.gpu_t);
-    w.f32(v.ram);
-    w.str(v.ram_gb, 15);
-    w.f32(v.net_up);
-    w.f32(v.net_down);
-    w.u8(v.flags);
-    w.b(v.has_live);
-    if (v.has_live) encode_fields(w, v.live);
-    w.b(v.has_media);
-    if (v.has_media) encode_fields(w, v.media);
-}
-
 inline void decode_fields(detail::Reader &r, PcUpdate &v) {
     v.cpu = r.f32();
     v.cpu_t = r.f32();
@@ -500,20 +446,6 @@ inline void decode_fields(detail::Reader &r, PcUpdate &v) {
     if (v.has_media) decode_fields(r, v.media);
 }
 
-inline void encode_fields(detail::Writer &w, const WeatherUpdate &v) {
-    w.b(v.valid);
-    w.f32(v.temp);
-    w.f32(v.feels);
-    w.u8(v.humidity);
-    w.f32(v.wind);
-    w.i16(v.code);
-    w.b(v.is_day);
-    for (size_t i = 0; i < 3; ++i) {
-        encode_fields(w, v.days[i]);
-    }
-    w.str(v.error, 47);
-}
-
 inline void decode_fields(detail::Reader &r, WeatherUpdate &v) {
     v.valid = r.b();
     v.temp = r.f32();
@@ -526,37 +458,6 @@ inline void decode_fields(detail::Reader &r, WeatherUpdate &v) {
         decode_fields(r, v.days[i]);
     }
     r.str(v.error, 47);
-}
-
-inline void encode_fields(detail::Writer &w, const ValorantUpdate &v) {
-    w.b(v.busy);
-    w.b(v.configured);
-    w.b(v.valid);
-    w.str(v.rank, 23);
-    w.u8(v.tier);
-    w.u16(v.rr);
-    w.i16(v.last_change);
-    w.b(v.has_matches);
-    w.f32(v.kd);
-    w.f32(v.hs);
-    w.u8(v.winrate);
-    w.u8(v.sess_w);
-    w.u8(v.sess_l);
-    w.b(v.sess_valid);
-    w.i16(v.sess_rr);
-    w.b(v.sess_rr_valid);
-    w.i16(v.act_delta);
-    for (size_t i = 0; i < 5; ++i) {
-        w.i8(v.last5[i]);
-    }
-    {
-        uint8_t n = (v.rr_hist_count <= 20) ? v.rr_hist_count : 20;
-        w.u8(n);
-        for (uint8_t i = 0; i < n; ++i) {
-            w.i16(v.rr_hist[i]);
-        }
-    }
-    w.str(v.error, 47);
 }
 
 inline void decode_fields(detail::Reader &r, ValorantUpdate &v) {
@@ -588,27 +489,12 @@ inline void decode_fields(detail::Reader &r, ValorantUpdate &v) {
     r.str(v.error, 47);
 }
 
-inline void encode_fields(detail::Writer &w, const TickersUpdate &v) {
-    {
-        uint8_t n = (v.items_count <= 4) ? v.items_count : 4;
-        w.u8(n);
-        for (uint8_t i = 0; i < n; ++i) {
-            encode_fields(w, v.items[i]);
-        }
-    }
-}
-
 inline void decode_fields(detail::Reader &r, TickersUpdate &v) {
     v.items_count = r.u8();
     if (v.items_count > 4) { r.ok = false; return; }
     for (uint8_t i = 0; i < v.items_count; ++i) {
         decode_fields(r, v.items[i]);
     }
-}
-
-inline void encode_fields(detail::Writer &w, const SettingsPush &v) {
-    w.b(v.preview);
-    encode_fields(w, v.settings);
 }
 
 inline void decode_fields(detail::Reader &r, SettingsPush &v) {
@@ -623,122 +509,52 @@ inline void encode_fields(detail::Writer &w, const BoardHello &v) {
     encode_fields(w, v.settings);
 }
 
-inline void decode_fields(detail::Reader &r, BoardHello &v) {
-    v.proto = r.u8();
-    r.str(v.id, 12);
-    r.str(v.fw, 23);
-    decode_fields(r, v.settings);
-}
-
 inline void encode_fields(detail::Writer &w, const SettingsAck &v) {
     w.b(v.ok);
-}
-
-inline void decode_fields(detail::Reader &r, SettingsAck &v) {
-    v.ok = r.b();
 }
 
 inline void encode_fields(detail::Writer &w, const BoardCmd &v) {
     w.str(v.cmd, 23);
 }
 
-inline void decode_fields(detail::Reader &r, BoardCmd &v) {
-    r.str(v.cmd, 23);
-}
-
-inline size_t encode(const PcUpdate &v, uint8_t *buf, size_t cap) {
-    detail::Writer w{buf, cap};
-    w.u8(OP_PC_UPDATE);
-    encode_fields(w, v);
-    return w.ok ? w.pos : 0;
-}
-
 inline bool decode(const uint8_t *buf, size_t len, PcUpdate &out) {
-    out = {};
+    out = PcUpdate{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_PC_UPDATE || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
 }
 
-inline size_t encode(const WeatherUpdate &v, uint8_t *buf, size_t cap) {
-    detail::Writer w{buf, cap};
-    w.u8(OP_WEATHER_UPDATE);
-    encode_fields(w, v);
-    return w.ok ? w.pos : 0;
-}
-
 inline bool decode(const uint8_t *buf, size_t len, WeatherUpdate &out) {
-    out = {};
+    out = WeatherUpdate{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_WEATHER_UPDATE || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
 }
 
-inline size_t encode(const ValorantUpdate &v, uint8_t *buf, size_t cap) {
-    detail::Writer w{buf, cap};
-    w.u8(OP_VALORANT_UPDATE);
-    encode_fields(w, v);
-    return w.ok ? w.pos : 0;
-}
-
 inline bool decode(const uint8_t *buf, size_t len, ValorantUpdate &out) {
-    out = {};
+    out = ValorantUpdate{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_VALORANT_UPDATE || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
 }
 
-inline size_t encode(const TickersUpdate &v, uint8_t *buf, size_t cap) {
-    detail::Writer w{buf, cap};
-    w.u8(OP_TICKERS_UPDATE);
-    encode_fields(w, v);
-    return w.ok ? w.pos : 0;
-}
-
 inline bool decode(const uint8_t *buf, size_t len, TickersUpdate &out) {
-    out = {};
+    out = TickersUpdate{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_TICKERS_UPDATE || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
 }
 
-inline size_t encode(const SettingsPush &v, uint8_t *buf, size_t cap) {
-    detail::Writer w{buf, cap};
-    w.u8(OP_SETTINGS_PUSH);
-    encode_fields(w, v);
-    return w.ok ? w.pos : 0;
-}
-
 inline bool decode(const uint8_t *buf, size_t len, SettingsPush &out) {
-    out = {};
+    out = SettingsPush{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_SETTINGS_PUSH || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
-}
-
-inline size_t encode(const GetSettings &, uint8_t *buf, size_t cap) {
-    if (!buf || cap < 1) return 0;
-    buf[0] = OP_GET_SETTINGS;
-    return 1;
-}
-
-inline bool decode(const uint8_t *buf, size_t len, GetSettings &) {
-    return buf && len == 1 && buf[0] == OP_GET_SETTINGS;
-}
-
-inline size_t encode(const TriggerTouchCal &, uint8_t *buf, size_t cap) {
-    if (!buf || cap < 1) return 0;
-    buf[0] = OP_TRIGGER_TOUCH_CAL;
-    return 1;
-}
-
-inline bool decode(const uint8_t *buf, size_t len, TriggerTouchCal &) {
-    return buf && len == 1 && buf[0] == OP_TRIGGER_TOUCH_CAL;
 }
 
 inline size_t encode(const BoardHello &v, uint8_t *buf, size_t cap) {
@@ -748,14 +564,6 @@ inline size_t encode(const BoardHello &v, uint8_t *buf, size_t cap) {
     return w.ok ? w.pos : 0;
 }
 
-inline bool decode(const uint8_t *buf, size_t len, BoardHello &out) {
-    out = {};
-    detail::Reader r{buf, len};
-    if (r.u8() != OP_BOARD_HELLO || !r.ok) return false;
-    decode_fields(r, out);
-    return r.ok && r.pos == r.len;
-}
-
 inline size_t encode(const SettingsAck &v, uint8_t *buf, size_t cap) {
     detail::Writer w{buf, cap};
     w.u8(OP_SETTINGS_ACK);
@@ -763,27 +571,11 @@ inline size_t encode(const SettingsAck &v, uint8_t *buf, size_t cap) {
     return w.ok ? w.pos : 0;
 }
 
-inline bool decode(const uint8_t *buf, size_t len, SettingsAck &out) {
-    out = {};
-    detail::Reader r{buf, len};
-    if (r.u8() != OP_SETTINGS_ACK || !r.ok) return false;
-    decode_fields(r, out);
-    return r.ok && r.pos == r.len;
-}
-
 inline size_t encode(const BoardCmd &v, uint8_t *buf, size_t cap) {
     detail::Writer w{buf, cap};
     w.u8(OP_BOARD_CMD);
     encode_fields(w, v);
     return w.ok ? w.pos : 0;
-}
-
-inline bool decode(const uint8_t *buf, size_t len, BoardCmd &out) {
-    out = {};
-    detail::Reader r{buf, len};
-    if (r.u8() != OP_BOARD_CMD || !r.ok) return false;
-    decode_fields(r, out);
-    return r.ok && r.pos == r.len;
 }
 
 }  // namespace cyd::proto
