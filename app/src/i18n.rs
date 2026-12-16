@@ -109,7 +109,7 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("theme", "Theme", "Тема"),
     ("sec_screens", "Screens and order", "Екрани та порядок"),
     ("slide", "Slideshow", "Слайдшоу"),
-    ("slide_hint", "Switches the screens by itself while the PC is connected", "Сам перемикає екрани, поки ПК підключено"),
+    ("slide_hint", "Switches the screens while the PC is connected. Applies at once", "Перемикає екрани, поки ПК підключено. Діє одразу"),
     ("slide_old", "Update the display firmware to 3.1 or newer", "Оновіть прошивку дисплея до 3.1 або новішої"),
     ("slide_time", "Time per screen", "Час на екран"),
     ("slide_time_hint", "A touch pauses the slideshow for at least 15 seconds", "Дотик зупиняє слайдшоу щонайменше на 15 секунд"),
