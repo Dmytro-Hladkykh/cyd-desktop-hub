@@ -52,6 +52,9 @@ fn main() {
     }
 
     if ui_child {
+        if verbose {
+            init_ui_stderr_log();
+        }
         let port = arg_val(&args, "--ipc-port").and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
         let pairing = arg_val(&args, "--ipc-mode").is_some_and(|s| s == "pairing");
         let token = std::env::var("CYD_IPC_TOKEN").unwrap_or_default();
@@ -60,6 +63,7 @@ fn main() {
         }
         if let Err(e) = ui::run_ui_process(port, token, pairing) {
             log::error!("UI process exited with error: {e}");
+            eprintln!("UI process exited with error: {e}");
         }
         return;
     }
@@ -97,6 +101,25 @@ fn main() {
 
 fn arg_val<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
+}
+
+fn init_ui_stderr_log() {
+    struct StderrLogger;
+    impl log::Log for StderrLogger {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Debug
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                eprintln!("[ui {}] {}", r.level(), r.args());
+            }
+        }
+        fn flush(&self) {}
+    }
+    static LOGGER: StderrLogger = StderrLogger;
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
 }
 
 fn run_sensor_smoke() {

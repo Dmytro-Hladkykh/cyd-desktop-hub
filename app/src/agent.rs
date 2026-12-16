@@ -1,4 +1,4 @@
-//! v2 WebSocket coordinator bridging Windows sensors/media/audio/Discord/VALORANT/feeds to the CYD display.
+//! v3 binary WebSocket coordinator bridging Windows sensors/media/audio/Discord/VALORANT/feeds to the CYD display.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};

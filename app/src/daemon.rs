@@ -17,6 +17,8 @@ use crate::tray::{TrayAction, TrayController};
 struct DaemonWake {
     #[cfg(windows)]
     tid: u32,
+    #[cfg(windows)]
+    dirty: Arc<AtomicBool>,
     #[cfg(not(windows))]
     sig: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
@@ -29,7 +31,10 @@ impl DaemonWake {
             use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_NOREMOVE};
             let mut msg = MSG::default();
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            Self { tid: GetCurrentThreadId() }
+            Self {
+                tid: GetCurrentThreadId(),
+                dirty: Arc::new(AtomicBool::new(false)),
+            }
         }
         #[cfg(not(windows))]
         {
@@ -41,10 +46,12 @@ impl DaemonWake {
 
     fn wake(&self) {
         #[cfg(windows)]
-        unsafe {
-            use windows::Win32::Foundation::{LPARAM, WPARAM};
-            use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
-            let _ = PostThreadMessageW(self.tid, WM_APP + 1, WPARAM(0), LPARAM(0));
+        if !self.dirty.swap(true, Ordering::AcqRel) {
+            unsafe {
+                use windows::Win32::Foundation::{LPARAM, WPARAM};
+                use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+                let _ = PostThreadMessageW(self.tid, WM_APP + 1, WPARAM(0), LPARAM(0));
+            }
         }
         #[cfg(not(windows))]
         {
@@ -75,7 +82,7 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
     let tray_actions = Arc::new(Mutex::new(VecDeque::new()));
     let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { agent.cfg.snapshot().autostart };
     let w_tray = wake.clone();
-    let tray_wake: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |_| w_tray.wake());
+    let tray_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || w_tray.wake());
     let mut tray = match TrayController::new(agent.clone(), autostart_on, tray_actions.clone(), tray_wake) {
         Ok(t) => Some(t),
         Err(e) => {
@@ -136,8 +143,13 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
             DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG, WM_APP,
         };
         let mut msg = MSG::default();
-        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        loop {
+            let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+            if ret <= 0 {
+                break;
+            }
             if msg.message == WM_APP + 1 {
+                wake.dirty.store(false, Ordering::Release);
                 process_events(&mut tray, &mut ui_child);
                 if quitting.load(Ordering::Acquire) {
                     unsafe { PostQuitMessage(0) };
@@ -186,15 +198,31 @@ pub fn run_daemon(agent: Agent, open_ui_on_start: bool, verbose: bool) {
     let _ = agent_thread.join();
 }
 
+fn allow_foreground(pid: u32) {
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 fn open_ui(ipc: &IpcServer, ui_child: &mut Option<(Child, Instant)>, pairing: bool, verbose: bool) {
     if let Some((child, spawned_at)) = ui_child.as_mut() {
         if let Ok(Some(_)) = child.try_wait() {
             *ui_child = None;
-        } else if ipc.send_event(DaemonEvent::Focus { pairing }) {
-            return;
-        } else if spawned_at.elapsed() < Duration::from_secs(3) {
-            // Child process is still starting and completing IPC handshake.
-            return;
+        } else {
+            allow_foreground(child.id());
+            if ipc.send_event(DaemonEvent::Focus { pairing }) {
+                return;
+            }
+            if spawned_at.elapsed() < Duration::from_secs(3) {
+                // Child process is still starting and completing IPC handshake.
+                return;
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            *ui_child = None;
         }
     }
 
@@ -212,7 +240,10 @@ fn open_ui(ipc: &IpcServer, ui_child: &mut Option<(Child, Instant)>, pairing: bo
         cmd.arg("--verbose");
     }
     match cmd.spawn() {
-        Ok(child) => *ui_child = Some((child, Instant::now())),
+        Ok(child) => {
+            allow_foreground(child.id());
+            *ui_child = Some((child, Instant::now()));
+        }
         Err(e) => log::error!("failed to spawn UI process: {e}"),
     }
 }

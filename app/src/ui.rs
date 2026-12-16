@@ -478,7 +478,10 @@ impl ControlCenterApp {
         std::thread::spawn(move || {
             let res = BoardClient::new(&host)
                 .and_then(|b| b.pair_start().map(|_| ()))
-                .map_err(|_| tr_fmt("d_unreach", &[("{ip}", &host)]));
+                .map_err(|e| match e {
+                    BoardError::RateLimited => tr("d_cooldown").into(),
+                    _ => tr_fmt("d_unreach", &[("{ip}", &host)]),
+                });
             let _ = tx.send(PairOpMsg::CodeShown(res));
             ctx_c.request_repaint();
         });
@@ -646,7 +649,7 @@ impl ControlCenterApp {
         let now = Instant::now();
         if self.last_preview.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(140)) {
             self.last_preview = Some(now);
-            let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true });
+            let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true, notify: false });
         }
     }
 
@@ -726,14 +729,21 @@ impl ControlCenterApp {
         self.close_asked = false;
         self.geo_info.clear();
         // Undo any live brightness preview still shown on the board.
-        let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true });
+        let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true, notify: false });
     }
 
     fn render_save_bar(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         let busy = self.geo_rx.is_some();
         ui.horizontal(|ui| {
             draw_dot(ui, AMBER);
-            ui.label(RichText::new(tr(if self.quit_asked || self.close_asked { "save_quit" } else { "save_dirty" })).size(13.5).color(TEXT));
+            let msg_key = if self.quit_asked {
+                "save_quit"
+            } else if self.close_asked {
+                "save_close"
+            } else {
+                "save_dirty"
+            };
+            ui.label(RichText::new(tr(msg_key)).size(13.5).color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if primary_btn(ui, tr("save_btn")).clicked() {
@@ -775,7 +785,7 @@ impl ControlCenterApp {
     fn commit_board_settings(&mut self) {
         // Board UI language always follows the app's language switch.
         self.draft.lang = if current_lang() == Lang::Uk { "uk" } else { "en" }.into();
-        if !self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: false }) {
+        if !self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: false, notify: true }) {
             self.toast_err(tr("save_offline"));
         }
     }
@@ -787,10 +797,10 @@ impl ControlCenterApp {
         set_lang(code);
         let _ = self.ipc.send(UiCmd::SetLang(code.into()));
         self.draft.lang = code.into();
-        // Push only the language on top of the board's saved settings, so unsaved drafts stay drafts.
+        // Push only the language on top of the board's saved settings without notifying so unsaved drafts stay drafts.
         if let Some(mut bs) = snap.agent.settings.clone() {
             bs.lang = code.into();
-            let _ = self.ipc.send(UiCmd::PushSettings { settings: bs, preview: false });
+            let _ = self.ipc.send(UiCmd::PushSettings { settings: bs, preview: false, notify: false });
         }
     }
 

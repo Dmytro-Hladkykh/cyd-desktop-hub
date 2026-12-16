@@ -23,6 +23,7 @@ pub struct DiscoveredBoard {
 #[derive(Debug)]
 pub enum BoardError {
     PairRejected(String),
+    RateLimited,
     Other(String),
 }
 
@@ -30,6 +31,7 @@ impl std::fmt::Display for BoardError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BoardError::PairRejected(r) => write!(f, "pair rejected: {r}"),
+            BoardError::RateLimited => write!(f, "rate limited"),
             BoardError::Other(s) => write!(f, "{s}"),
         }
     }
@@ -158,12 +160,15 @@ impl BoardClient {
     }
 
     pub fn pair_start(&self) -> Result<Value, BoardError> {
-        Self::handle_resp(
-            self.http
-                .post(&self.url("/api/pair/start"))
-                .set("Connection", "close")
-                .call(),
-        )
+        let res = self
+            .http
+            .post(&self.url("/api/pair/start"))
+            .set("Connection", "close")
+            .call();
+        match res {
+            Err(ureq::Error::Status(429, _)) => Err(BoardError::RateLimited),
+            other => Self::handle_resp(other),
+        }
     }
 
     pub fn pair(&self, code: &str, name: &str) -> Result<Value, BoardError> {

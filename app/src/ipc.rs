@@ -68,7 +68,7 @@ pub enum DaemonEvent {
 pub enum UiCmd {
     SetAutostart(bool),
     SetBoard { ip: String, token: String, id: String },
-    PushSettings { settings: BoardSettings, preview: bool },
+    PushSettings { settings: BoardSettings, preview: bool, notify: bool },
     PushMacroIcon { slot: u8, rgb565_b64: Option<String> },
     SetLang(String),
     RefreshAllFeeds,
@@ -269,9 +269,9 @@ fn dispatch_cmd(
     match cmd {
         UiCmd::SetAutostart(on) => agent.set_autostart(on),
         UiCmd::SetBoard { ip, token, id: bid } => agent.set_board(ip, token, bid),
-        UiCmd::PushSettings { settings, preview } => {
+        UiCmd::PushSettings { settings, preview, notify } => {
             let ok = agent.push_settings(settings, preview);
-            if !preview {
+            if !preview && notify {
                 let _ = send_to_slot_id(slot, id, &DaemonEvent::SettingsPushed { ok });
             }
         }
@@ -336,7 +336,8 @@ impl IpcClient {
                         cb();
                     }
                 }
-                // Wake UI if daemon closed IPC so it can exit promptly.
+                drop(tx);
+                // Wake UI after dropping `tx` so rx.try_recv() deterministically sees Disconnected.
                 if let Some(ref cb) = *on_ev_c.lock().unwrap_or_else(|e| e.into_inner()) {
                     cb();
                 }

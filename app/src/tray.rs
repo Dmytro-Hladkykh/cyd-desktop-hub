@@ -41,7 +41,7 @@ impl TrayController {
         agent: Agent,
         autostart_on: bool,
         actions: Arc<Mutex<VecDeque<TrayAction>>>,
-        wake_ui: Arc<dyn Fn(bool) + Send + Sync>,
+        wake_ui: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
         let snap = agent.snapshot();
         let menu = Menu::new();
@@ -91,10 +91,10 @@ impl TrayController {
                 while let Ok(ev) = rx.recv() {
                     if ev.id == id_open {
                         act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowDashboard);
-                        wake_m(true);
+                        wake_m();
                     } else if ev.id == id_pair {
                         act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowPair);
-                        wake_m(true);
+                        wake_m();
                     } else if ev.id == id_panel {
                         let ip = agent_m.snapshot().ip;
                         if !ip.is_empty() {
@@ -109,7 +109,7 @@ impl TrayController {
                         }
                     } else if ev.id == id_quit {
                         act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::Quit);
-                        wake_m(false);
+                        wake_m();
                     }
                 }
             })
@@ -129,7 +129,7 @@ impl TrayController {
                         }
                     ) {
                         actions.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowDashboard);
-                        wake_ui(true);
+                        wake_ui();
                     }
                 }
             })

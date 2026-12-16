@@ -35,8 +35,6 @@ impl std::fmt::Display for WsError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WsFrame {
-    #[allow(dead_code)]
-    Text(String),
     Binary(Vec<u8>),
     Pong,
 }
@@ -229,11 +227,6 @@ impl WsClient {
         Ok(Self { stream, buf: leftover })
     }
 
-    #[allow(dead_code)]
-    pub fn send_text(&mut self, text: &str) -> Result<(), WsError> {
-        self.send_raw(0x1, text.as_bytes())
-    }
-
     pub fn send_binary(&mut self, data: &[u8]) -> Result<(), WsError> {
         self.send_raw(0x2, data)
     }
@@ -342,7 +335,7 @@ impl WsClient {
                         return Ok(Some(WsFrame::Pong));
                     }
                 }
-                0x0 | 0x1 | 0x2 => {
+                0x0 | 0x2 => {
                     let eff_op = if opcode == 0x0 {
                         frag_op.ok_or_else(|| WsError::Protocol("unexpected continuation".into()))?
                     } else {
@@ -351,6 +344,7 @@ impl WsClient {
                         }
                         opcode
                     };
+                    let _ = eff_op;
                     if frag_buf.len() + payload.len() > MAX_FRAME_BYTES {
                         return Err(WsError::Protocol("fragmented frame exceeds cap".into()));
                     }
@@ -361,18 +355,13 @@ impl WsClient {
                             frag_buf.extend_from_slice(&payload);
                             frag_buf
                         };
-                        return if eff_op == 0x1 {
-                            String::from_utf8(data)
-                                .map(|s| Some(WsFrame::Text(s)))
-                                .map_err(|_| WsError::Protocol("invalid utf-8".into()))
-                        } else {
-                            Ok(Some(WsFrame::Binary(data)))
-                        };
+                        return Ok(Some(WsFrame::Binary(data)));
                     } else {
                         frag_op = Some(eff_op);
                         frag_buf.extend_from_slice(&payload);
                     }
                 }
+                0x1 => return Err(WsError::Protocol("unexpected text frame".into())),
                 _ => {
                     if frag_op.is_none() {
                         let _ = self.stream.set_read_timeout(Some(timeout));
