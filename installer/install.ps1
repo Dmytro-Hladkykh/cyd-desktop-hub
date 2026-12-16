@@ -17,7 +17,23 @@ $RunKey    = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $UninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CYDDesktopHub"
 
 function Stop-App {
-    Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 10; $i++) {
+        $procs = @(Get-Process -Name $AppName -ErrorAction SilentlyContinue)
+        if ($procs.Count -eq 0) { break }
+        $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+        $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 150
+    }
+}
+
+function Remove-InstallDir {
+    for ($i = 0; $i -lt 15; $i++) {
+        if (-not (Test-Path -LiteralPath $InstallDir)) { return }
+        Stop-App
+        Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $InstallDir)) { return }
+        Start-Sleep -Milliseconds 200
+    }
 }
 
 function Get-Asset([string]$Name, [string]$Target) {
@@ -58,9 +74,17 @@ function Install-App {
     $downloaded = Get-VerifiedApp
     $tmpDir = Split-Path $downloaded
     try {
-        Stop-App
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        Move-Item -LiteralPath $downloaded -Destination $ExePath -Force
+        for ($i = 0; $i -lt 5; $i++) {
+            Stop-App
+            try {
+                Move-Item -LiteralPath $downloaded -Destination $ExePath -Force
+                break
+            } catch {
+                if ($i -eq 4) { throw }
+                Start-Sleep -Milliseconds 200
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -88,12 +112,15 @@ function Install-App {
     $uninstaller = Join-Path $InstallDir "uninstall.ps1"
     $self = @"
 `$ErrorActionPreference = 'SilentlyContinue'
-Get-Process -Name '$qApp' | Stop-Process -Force -PassThru | Wait-Process -Timeout 5
 Remove-ItemProperty -Path '$qRun' -Name '$qApp'
 Remove-Item -LiteralPath '$qLnk' -Force
 Remove-Item -Path '$qUni' -Recurse -Force
 Set-Location `$env:TEMP
-Remove-Item -LiteralPath '$qDir' -Recurse -Force
+for (`$i = 0; `$i -lt 15 -and (Test-Path -LiteralPath '$qDir'); `$i++) {
+    Get-Process -Name '$qApp' | Stop-Process -Force -PassThru | Wait-Process -Timeout 5
+    Remove-Item -LiteralPath '$qDir' -Recurse -Force
+    if (Test-Path -LiteralPath '$qDir') { Start-Sleep -Milliseconds 200 }
+}
 "@
     Set-Content -LiteralPath $uninstaller -Value $self -Encoding UTF8
 
@@ -131,7 +158,10 @@ function Uninstall-App {
     Remove-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Shortcut -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $UninstKey -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-InstallDir
+    if (Test-Path -LiteralPath $InstallDir) {
+        throw "Could not remove $InstallDir (a file is still in use)"
+    }
     Write-Host "CYD Desktop Hub removed. Settings in %APPDATA%\CYD Desktop Hub were kept." -ForegroundColor Green
 }
 

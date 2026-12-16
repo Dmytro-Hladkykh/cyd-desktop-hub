@@ -117,6 +117,7 @@ jobs:
             if (-not (Test-Path "$env:LOCALAPPDATA\Programs\CYD Desktop Hub\CYD Desktop Hub.exe")) { throw "irm|iex install failed" }
             Get-Process "CYD Desktop Hub" -ErrorAction SilentlyContinue | Stop-Process -Force
             ./installer/install.ps1 -Uninstall
+            if (Test-Path "$env:LOCALAPPDATA\Programs\CYD Desktop Hub") { throw "uninstall after irm|iex left folder" }
             "irm|iex OK"
           } finally { Stop-Process $srv -Force }
       - name: Tampered download is rejected
