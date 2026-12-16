@@ -1,4 +1,5 @@
 file(GLOB FONT_SRCS "fonts/*.c")
+file(GLOB UI_SRCS "ui/*.cpp")
 
 idf_component_register(
     SRCS
@@ -12,10 +13,16 @@ idf_component_register(
         "net_feeds.cpp"
         "macro_icons.cpp"
         "rank_icons.cpp"
+        "ui.cpp"
+        ${UI_SRCS}
         ${FONT_SRCS}
     INCLUDE_DIRS "."
 )
 
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    FW_VERSION="${PROJECT_VER}"
+    GITHUB_REPO="${GITHUB_REPO}"
+)
 target_compile_options(${COMPONENT_LIB} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20>
 )
