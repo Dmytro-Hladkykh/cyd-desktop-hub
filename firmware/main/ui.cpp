@@ -20,7 +20,7 @@ bool s_nightAwake = false;
 lv_obj_t *sb_wifi = nullptr, *sb_ip = nullptr, *sb_time = nullptr, *sb_pc = nullptr;
 char s_ipText[20] = "";
 
-lv_obj_t *tv = nullptr, *tabs[SCREEN_COUNT]{}, *tabImg[SCREEN_COUNT]{}, *tabBar[SCREEN_COUNT]{};
+lv_obj_t *tv = nullptr, *tabs[SCREEN_COUNT]{}, *tabImg[SCREEN_COUNT]{};
 lv_image_dsc_t s_tabIconDsc[SCREEN_COUNT]{};
 uint32_t s_tabAccent[SCREEN_COUNT]{};
 
@@ -79,9 +79,6 @@ void tabsSync(int idx) {
         if (tabImg[i]) {
             lv_obj_set_style_image_recolor(tabImg[i], COL(i == idx ? s_tabAccent[i] : g_ui.th.overlay0), 0);
         }
-        if (tabBar[i]) {
-            lv_obj_update_flag(tabBar[i], LV_OBJ_FLAG_HIDDEN, i != idx);
-        }
         if (i == idx) {
             lv_obj_add_state(tabs[i], LV_STATE_CHECKED);
             lv_obj_scroll_to_view(tabs[i], LV_ANIM_ON);
@@ -107,7 +104,7 @@ void clearPtrsFor(uint8_t id) {
 
 void clearScreenPtrs() {
     for (int i = 0; i < SCREEN_COUNT; ++i) {
-        tabs[i] = tabImg[i] = tabBar[i] = nullptr;
+        tabs[i] = tabImg[i] = nullptr;
         g_ui.tiles[i] = nullptr;
         g_ui.tileBuilt[i] = false;
         clearPtrsFor((uint8_t)i);
@@ -313,12 +310,8 @@ void buildTabs(lv_obj_t *scr, int startTile = 0) {
         lv_image_set_src(im, &d);
         lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
         lv_obj_set_style_image_recolor(im, COL(th.overlay0), 0);
-        lv_obj_align(im, LV_ALIGN_CENTER, 0, -1);
+        lv_obj_center(im);
         tabImg[i] = im;
-
-        tabBar[i] = pill(b, 0, 0, 14, 2, accents[sid]);
-        lv_obj_align(tabBar[i], LV_ALIGN_BOTTOM_MID, 0, -1);
-        lv_obj_add_flag(tabBar[i], LV_OBJ_FLAG_HIDDEN);
 
         if (sid == SCR_LIVE) {
             g_ui.tabLiveDot = circle(b, 0, 0, 6, th.red);
