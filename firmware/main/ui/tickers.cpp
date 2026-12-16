@@ -5,8 +5,10 @@ namespace cyd::ui {
 
 namespace {
 
-lv_obj_t *tk_cards[TICKER_COUNT]{}, *tk_sym[TICKER_COUNT]{};
-lv_obj_t *tk_price[TICKER_COUNT]{}, *tk_chgBg[TICKER_COUNT]{}, *tk_chg[TICKER_COUNT]{};
+struct Widgets {
+    lv_obj_t *cards[TICKER_COUNT], *sym[TICKER_COUNT];
+    lv_obj_t *price[TICKER_COUNT], *chgBg[TICKER_COUNT], *chg[TICKER_COUNT];
+} S;
 TickerData s_tickersCache{};
 
 void fmtTickerPrice(char *buf, size_t n, float price, bool isFiat) {
@@ -40,19 +42,18 @@ void onShowTickerChart(lv_event_t *e) {
 
     const ThemePalette &th = g_ui.th;
     char rightTxt[32] = "";
-    uint32_t col = it.hasChange ? (it.change24h >= 0.0f ? th.green : th.red) : tickerAccent(idx);
-    if (it.hasChange) snprintf(rightTxt, sizeof(rightTxt), "%+.1f%%", it.change24h);
-    else fmtTickerPrice(rightTxt, sizeof(rightTxt), it.price, it.isFiat);
+    uint32_t col = it.has_chg ? (it.chg >= 0.0f ? th.green : th.red) : tickerAccent(idx);
+    if (it.has_chg) snprintf(rightTxt, sizeof(rightTxt), "%+.1f%%", it.chg);
+    else fmtTickerPrice(rightTxt, sizeof(rightTxt), it.price, it.is_fiat);
 
     lv_obj_t *box = openChartModal(col, it.id, rightTxt, col);
-    if (it.histN < 2) {
-        lv_obj_t *em = mkLabel(box, F14, th.subtext0, T(S_CHART_PRICE_NONE));
-        lv_obj_center(em);
+    if (it.hist_count < 2) {
+        mkChartNote(box, T(S_CHART_PRICE_NONE));
         return;
     }
 
     float lo = it.hist[0], hi = it.hist[0];
-    for (int i = 1; i < it.histN; ++i) {
+    for (int i = 1; i < it.hist_count; ++i) {
         if (it.hist[i] < lo) lo = it.hist[i];
         if (it.hist[i] > hi) hi = it.hist[i];
     }
@@ -68,18 +69,18 @@ void onShowTickerChart(lv_event_t *e) {
     int inW = g_ui.scrW - 38;
     int inH = g_ui.scrH - 46;
     int chX = 58, chY = 22, chW = inW - chX, chH = inH - 54;
-    lv_obj_t *ch = createStyledChart(box, chX, chY, chW, chH, it.histN, 0, 1000, 0);
+    lv_obj_t *ch = createStyledChart(box, chX, chY, chW, chH, it.hist_count, 0, 1000, 0);
     lv_chart_series_t *ser = lv_chart_add_series(ch, COL(col), LV_CHART_AXIS_PRIMARY_Y);
-    for (int i = 0; i < it.histN; ++i) {
+    for (int i = 0; i < it.hist_count; ++i) {
         int32_t pt = std::clamp((int)std::lroundf((it.hist[i] - lo) * 1000.0f / span), 0, 1000);
         lv_chart_set_value_by_id(ch, ser, (uint32_t)i, pt);
     }
     lv_chart_refresh(ch);
 
     char yt[16], ym[16], yb[16];
-    fmtTickerPrice(yt, sizeof(yt), hi, it.isFiat);
-    fmtTickerPrice(ym, sizeof(ym), mid, it.isFiat);
-    fmtTickerPrice(yb, sizeof(yb), lo, it.isFiat);
+    fmtTickerPrice(yt, sizeof(yt), hi, it.is_fiat);
+    fmtTickerPrice(ym, sizeof(ym), mid, it.is_fiat);
+    fmtTickerPrice(yb, sizeof(yb), lo, it.is_fiat);
     char xl[12], xm[12];
     snprintf(xl, sizeof(xl), T(S_CHART_DAY_FMT), 7);
     snprintf(xm, sizeof(xm), T(S_CHART_DAY_FMT), 3);
@@ -92,9 +93,7 @@ void onShowTickerChart(lv_event_t *e) {
 }  // namespace
 
 void uiTickerReset() {
-    for (int i = 0; i < TICKER_COUNT; ++i) {
-        tk_cards[i] = tk_sym[i] = tk_price[i] = tk_chgBg[i] = tk_chg[i] = nullptr;
-    }
+    S = Widgets{};
 }
 
 void uiTickerBuild(lv_obj_t *tile) {
@@ -110,9 +109,7 @@ void uiTickerBuild(lv_obj_t *tile) {
         lv_obj_t *c = mkCard(tile, x, y, cw, ch);
         lv_obj_set_style_pad_hor(c, g_ui.portrait ? 10 : 9, 0);
         lv_obj_set_style_pad_ver(c, g_ui.portrait ? 7 : 8, 0);
-        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(c, COL(th.surface0), LV_STATE_PRESSED);
-        lv_obj_add_event_cb(c, onShowTickerChart, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        onTap(c, onShowTickerChart, (void *)(intptr_t)i);
 
         lv_obj_t *dot = mkBox(c);
         lv_obj_set_size(dot, g_ui.portrait ? 4 : 3, g_ui.portrait ? 34 : 16);
@@ -122,8 +119,8 @@ void uiTickerBuild(lv_obj_t *tile) {
         lv_obj_align(dot, g_ui.portrait ? LV_ALIGN_LEFT_MID : LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 0 : 2);
 
         lv_obj_t *sym = mkLabel(c, F16, th.text, "---");
-        lv_label_set_long_mode(sym, LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(sym, g_ui.portrait ? 92 : 82);
+        lv_label_set_long_mode(sym, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(sym, g_ui.portrait ? 96 : 76);
         lv_obj_align(sym, LV_ALIGN_TOP_LEFT, g_ui.portrait ? 10 : 8, g_ui.portrait ? 1 : 0);
 
         lv_obj_t *p = mkBox(c);
@@ -139,14 +136,14 @@ void uiTickerBuild(lv_obj_t *tile) {
         lv_obj_t *chg = mkLabel(p, F12, th.subtext0, "");
         lv_obj_center(chg);
 
-        lv_obj_t *pr = mkLabel(c, F14, th.overlay0, T(S_TICKER_LOADING));
+        lv_obj_t *pr = mkLabel(c, F12, th.overlay0, T(S_TICKER_LOADING));
         lv_obj_align(pr, g_ui.portrait ? LV_ALIGN_RIGHT_MID : LV_ALIGN_BOTTOM_LEFT, 0, g_ui.portrait ? 1 : 3);
 
-        tk_cards[i] = c;
-        tk_sym[i] = sym;
-        tk_price[i] = pr;
-        tk_chgBg[i] = p;
-        tk_chg[i] = chg;
+        S.cards[i] = c;
+        S.sym[i] = sym;
+        S.price[i] = pr;
+        S.chgBg[i] = p;
+        S.chg[i] = chg;
     }
 }
 
@@ -162,35 +159,36 @@ void uiSetTickers(const TickerData &td) {
     const ThemePalette &th = g_ui.th;
     char buf[32];
     for (int i = 0; i < TICKER_COUNT; ++i) {
-        if (!tk_cards[i]) continue;
+        if (!S.cards[i]) continue;
         const TickerItem &it = td.items[i];
-        lv_label_set_text(tk_sym[i], it.id[0] ? it.id : "---");
+        lv_obj_set_style_text_font(S.sym[i], (!g_ui.portrait && strlen(it.id) >= 6) ? F14 : F16, 0);
+        lv_label_set_text(S.sym[i], it.id[0] ? it.id : "---");
         if (!it.valid) {
-            lv_obj_set_style_text_font(tk_price[i], F14, 0);
-            lv_label_set_text(tk_price[i], td.error ? "--" : T(S_TICKER_LOADING));
-            lv_obj_set_style_text_color(tk_price[i], COL(th.overlay0), 0);
-            lv_obj_add_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_text_font(S.price[i], F12, 0);
+            lv_label_set_text(S.price[i], td.error ? "--" : T(S_TICKER_LOADING));
+            lv_obj_set_style_text_color(S.price[i], COL(th.overlay0), 0);
+            lv_obj_add_flag(S.chgBg[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
-        fmtTickerPrice(buf, sizeof(buf), it.price, it.isFiat);
-        const lv_font_t *pf = (strlen(buf) <= 8) ? &lv_font_montserrat_28 : F20;
-        lv_obj_set_style_text_font(tk_price[i], pf, 0);
-        lv_label_set_text(tk_price[i], buf);
-        lv_obj_set_style_text_color(tk_price[i], COL(th.text), 0);
-        lv_obj_remove_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
-        if (it.hasChange) {
-            uint32_t col = it.change24h >= 0.0f ? th.green : th.red;
-            if (std::fabs(it.change24h) >= 100.0f) snprintf(buf, sizeof(buf), "%+d%%", (int)std::lroundf(it.change24h));
-            else snprintf(buf, sizeof(buf), "%+.1f%%", it.change24h);
-            lv_label_set_text(tk_chg[i], buf);
-            lv_obj_set_style_text_color(tk_chg[i], COL(col), 0);
-            lv_obj_set_style_bg_color(tk_chgBg[i], COL(col), 0);
-            lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_20, 0);
+        fmtTickerPrice(buf, sizeof(buf), it.price, it.is_fiat);
+        const lv_font_t *pf = (strlen(buf) <= (g_ui.portrait ? 6u : 8u)) ? &lv_font_montserrat_28 : F20;
+        lv_obj_set_style_text_font(S.price[i], pf, 0);
+        lv_label_set_text(S.price[i], buf);
+        lv_obj_set_style_text_color(S.price[i], COL(th.text), 0);
+        lv_obj_remove_flag(S.chgBg[i], LV_OBJ_FLAG_HIDDEN);
+        if (it.has_chg) {
+            uint32_t col = it.chg >= 0.0f ? th.green : th.red;
+            if (std::fabs(it.chg) >= 100.0f) snprintf(buf, sizeof(buf), "%+d%%", (int)std::lroundf(it.chg));
+            else snprintf(buf, sizeof(buf), "%+.1f%%", it.chg);
+            lv_label_set_text(S.chg[i], buf);
+            lv_obj_set_style_text_color(S.chg[i], COL(col), 0);
+            lv_obj_set_style_bg_color(S.chgBg[i], COL(col), 0);
+            lv_obj_set_style_bg_opa(S.chgBg[i], LV_OPA_20, 0);
         } else {
-            lv_label_set_text(tk_chg[i], "FX");
-            lv_obj_set_style_text_color(tk_chg[i], COL(th.subtext0), 0);
-            lv_obj_set_style_bg_color(tk_chgBg[i], COL(th.surface0), 0);
-            lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_80, 0);
+            lv_label_set_text(S.chg[i], "FX");
+            lv_obj_set_style_text_color(S.chg[i], COL(th.subtext0), 0);
+            lv_obj_set_style_bg_color(S.chgBg[i], COL(th.surface0), 0);
+            lv_obj_set_style_bg_opa(S.chgBg[i], LV_OPA_80, 0);
         }
     }
 }

@@ -73,12 +73,24 @@ extern UiShared g_ui;
 
 inline bool tileBuilt(uint8_t scr) { return scr < SCREEN_COUNT && g_ui.tileBuilt[scr]; }
 
+/// Layout constant for the current orientation.
+template <typename T>
+T pl(T portrait, T landscape) { return g_ui.portrait ? portrait : landscape; }
+
 int activeTile();
 uint8_t activeScreen();
 void queueBoardCmd(const char *cmd);
 
 lv_obj_t *mkBox(lv_obj_t *parent);
 lv_obj_t *mkCard(lv_obj_t *parent, int x, int y, int w, int h);
+/// Makes a card react to taps: pressed color plus a click handler.
+void onTap(lv_obj_t *card, lv_event_cb_t cb, void *user = nullptr);
+/// Centered card on the top layer (charts, pairing code, OTA).
+lv_obj_t *mkModalCard(lv_obj_t *parent, int w, int h, uint32_t border);
+/// Centered text wrapped to width `w`.
+lv_obj_t *mkText(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text, int w);
+/// Deletes an object and clears the pointer to it.
+void del(lv_obj_t *&obj);
 lv_obj_t *mkLabel(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text);
 lv_obj_t *mkBar(lv_obj_t *parent, int w, int h, uint32_t c1, uint32_t c2);
 lv_obj_t *circle(lv_obj_t *p, int x, int y, int d, uint32_t color, lv_opa_t opa = LV_OPA_COVER);
@@ -87,6 +99,8 @@ lv_obj_t *metricCard(lv_obj_t *tile, int x, int y, int w, int h, const char *tit
 lv_obj_t *mkOverlay(lv_obj_t *tile, uint32_t accent, const char *icon, const char *title,
                     lv_obj_t **ipLabel, const char *hint);
 
+/// Centered note in a chart modal that has nothing to plot yet.
+void mkChartNote(lv_obj_t *box, const char *text);
 lv_obj_t *openChartModal(uint32_t borderCol, const char *title, const char *rightTxt, uint32_t rightCol);
 void addChartAxes(lv_obj_t *box, int chX, int chY, int chW, int chH,
                   const char *yTop, const char *yMid, const char *yBot,

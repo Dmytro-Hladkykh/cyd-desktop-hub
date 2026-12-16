@@ -4,21 +4,24 @@ namespace cyd::ui {
 
 namespace {
 
-struct MascotSkin { uint32_t ear, face, paw, cheek; };
+struct MascotSkin { uint32_t fur, face; };  // fur = ears and paws
 const MascotSkin MC_SKINS[] = {
-    {0xF5EFE6, 0xF5EFE6, 0xF5EFE6, 0xF38BA8},
-    {0xF5B971, 0xFAD4A5, 0xF5B971, 0xF38BA8},
-    {0x313244, 0xE6EAF5, 0x313244, 0xF38BA8},
-    {0xF5C2E7, 0xFCE4F5, 0xF5C2E7, 0xF38BA8},
-    {0x94E2D5, 0xD2F5EE, 0x94E2D5, 0xF38BA8},
+    {0xF5EFE6, 0xF5EFE6},
+    {0xF5B971, 0xFAD4A5},
+    {0x313244, 0xE6EAF5},
+    {0xF5C2E7, 0xFCE4F5},
+    {0x94E2D5, 0xD2F5EE},
 };
+constexpr uint32_t CHEEK = 0xF38BA8;
 constexpr uint8_t MC_SKIN_COUNT = sizeof(MC_SKINS) / sizeof(MC_SKINS[0]);
 
-lv_obj_t *mc_head = nullptr, *mc_ear_l = nullptr, *mc_ear_r = nullptr, *mc_face = nullptr;
-lv_obj_t *mc_ck_l = nullptr, *mc_ck_r = nullptr, *mc_eyes = nullptr, *mc_hp = nullptr;
-lv_obj_t *mc_paw_l = nullptr, *mc_paw_r = nullptr, *mc_keys[8]{}, *mc_kbGlow = nullptr;
-lv_obj_t *mc_steam = nullptr, *mc_treat = nullptr, *mc_fx = nullptr, *mc_lvl = nullptr;
-lv_obj_t *mc_xpbar = nullptr, *mc_mood = nullptr, *mc_sub = nullptr;
+struct Widgets {
+    lv_obj_t *head, *ear_l, *ear_r, *face;
+    lv_obj_t *ck_l, *ck_r, *eyes, *hp;
+    lv_obj_t *paw_l, *paw_r, *keys[8], *kbGlow;
+    lv_obj_t *steam, *treat, *fx, *lvl;
+    lv_obj_t *xpbar, *mood, *sub;
+} S;
 
 bool s_mcOnline = false, s_mcMusic = false;
 float s_mcLoad = 0.0f, s_mcCpu = 0.0f, s_mcGpu = -1.0f;
@@ -30,24 +33,19 @@ uint8_t s_mcSkin = 0;
 uint8_t s_mcFrame = 0;
 
 void updateMascotXp() {
-    if (!mc_lvl || !mc_xpbar) return;
+    if (!S.lvl || !S.xpbar) return;
     unsigned lvl = 1U + (s_mcXp / 10U);
     int pct = (int)((s_mcXp % 10U) * 10U);
     char buf[16];
     snprintf(buf, sizeof(buf), T(S_MASCOT_LVL), lvl);
-    lv_label_set_text(mc_lvl, buf);
-    lv_bar_set_value(mc_xpbar, pct, LV_ANIM_ON);
+    lv_label_set_text(S.lvl, buf);
+    lv_bar_set_value(S.xpbar, pct, LV_ANIM_ON);
 }
 
 void applyMascotSkin() {
     const MascotSkin &sk = MC_SKINS[s_mcSkin % MC_SKIN_COUNT];
-    if (mc_ear_l) lv_obj_set_style_bg_color(mc_ear_l, COL(sk.ear), 0);
-    if (mc_ear_r) lv_obj_set_style_bg_color(mc_ear_r, COL(sk.ear), 0);
-    if (mc_face)  lv_obj_set_style_bg_color(mc_face, COL(sk.face), 0);
-    if (mc_paw_l) lv_obj_set_style_bg_color(mc_paw_l, COL(sk.paw), 0);
-    if (mc_paw_r) lv_obj_set_style_bg_color(mc_paw_r, COL(sk.paw), 0);
-    if (mc_ck_l)  lv_obj_set_style_bg_color(mc_ck_l, COL(sk.cheek), 0);
-    if (mc_ck_r)  lv_obj_set_style_bg_color(mc_ck_r, COL(sk.cheek), 0);
+    for (lv_obj_t *o : {S.ear_l, S.ear_r, S.paw_l, S.paw_r}) lv_obj_set_style_bg_color(o, COL(sk.fur), 0);
+    lv_obj_set_style_bg_color(S.face, COL(sk.face), 0);
 }
 
 void addMascotXp(uint8_t pts) {
@@ -57,28 +55,37 @@ void addMascotXp(uint8_t pts) {
 
 void onPetMascot(lv_event_t *) {
     s_mcPetCount++;
-    uint32_t until = millisNow() + 2600UL;
-    s_mcPetUntil = until ? until : 1;
+    s_mcPetUntil = nonZero(millisNow() + 2600UL);
     addMascotXp(2);
 }
 
 void onFeedMascot(lv_event_t *) {
-    uint32_t until = millisNow() + 3000UL;
-    s_mcFeedUntil = until ? until : 1;
+    s_mcFeedUntil = nonZero(millisNow() + 3000UL);
     addMascotXp(3);
 }
 
 void onBongoMascot(lv_event_t *) {
-    uint32_t until = millisNow() + 2200UL;
-    s_mcBongoUntil = until ? until : 1;
+    s_mcBongoUntil = nonZero(millisNow() + 2200UL);
     addMascotXp(1);
 }
 
 void onSkinMascot(lv_event_t *) {
     s_mcSkin = (uint8_t)((s_mcSkin + 1) % MC_SKIN_COUNT);
     applyMascotSkin();
-    uint32_t until = millisNow() + 1400UL;
-    s_mcPetUntil = until ? until : 1;
+    s_mcPetUntil = nonZero(millisNow() + 1400UL);
+}
+
+/// Rounded box: position, size, radius, fill. The whole scene is made of these.
+lv_obj_t *rbox(lv_obj_t *p, int x, int y, int w, int h, int r, uint32_t color, lv_opa_t opa = LV_OPA_COVER) {
+    lv_obj_t *o = pill(p, x, y, w, h, color);
+    lv_obj_set_style_radius(o, r, 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    return o;
+}
+
+void outline(lv_obj_t *o, int w, uint32_t color) {
+    lv_obj_set_style_border_width(o, w, 0);
+    lv_obj_set_style_border_color(o, COL(color), 0);
 }
 
 lv_obj_t *mkCatPillBtn(lv_obj_t *parent, const char *txt, uint32_t col, lv_event_cb_t cb) {
@@ -103,10 +110,7 @@ lv_obj_t *mkCatPillBtn(lv_obj_t *parent, const char *txt, uint32_t col, lv_event
 }  // namespace
 
 void uiMascotReset() {
-    mc_head = mc_ear_l = mc_ear_r = mc_face = mc_ck_l = mc_ck_r = mc_eyes = nullptr;
-    mc_hp = mc_paw_l = mc_paw_r = mc_kbGlow = mc_steam = mc_treat = nullptr;
-    mc_fx = mc_lvl = mc_xpbar = mc_mood = mc_sub = nullptr;
-    for (int i = 0; i < 8; ++i) mc_keys[i] = nullptr;
+    S = Widgets{};
 }
 
 void uiMascotBuild(lv_obj_t *tile) {
@@ -115,6 +119,7 @@ void uiMascotBuild(lv_obj_t *tile) {
     int stageH = g_ui.portrait ? 202 : 140;
     lv_obj_t *stage = mkCard(tile, 5, 5, cw, stageH);
     lv_obj_set_style_pad_all(stage, 0, 0);
+    lv_obj_set_style_clip_corner(stage, true, 0);
     lv_obj_add_flag(stage, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(stage, onPetMascot, LV_EVENT_CLICKED, nullptr);
 
@@ -132,226 +137,123 @@ void uiMascotBuild(lv_obj_t *tile) {
     lv_obj_t *btnCoat = mkCatPillBtn(stage, T(S_MASCOT_COAT), th.mauve, onSkinMascot);
     lv_obj_align(btnCoat, LV_ALIGN_TOP_RIGHT, -7, 6);
 
-    mc_lvl = mkLabel(stage, F12, th.yellow, "");
-    lv_obj_align(mc_lvl, LV_ALIGN_TOP_MID, -26, 9);
-    mc_xpbar = mkBar(stage, 44, 5, th.yellow, th.peach);
-    lv_obj_align(mc_xpbar, LV_ALIGN_TOP_MID, 18, 14);
+    lv_obj_t *lvlRow = mkBox(stage);
+    lv_obj_set_size(lvlRow, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(lvlRow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(lvlRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(lvlRow, 5, 0);
+    lv_obj_align(lvlRow, LV_ALIGN_TOP_MID, 0, 9);
+    S.lvl = mkLabel(lvlRow, F12, th.yellow, "");
+    S.xpbar = mkBar(lvlRow, 42, 5, th.yellow, th.peach);
     updateMascotXp();
 
-    mc_head = mkBox(stage);
-    lv_obj_set_size(mc_head, 92, 74);
-    lv_obj_set_pos(mc_head, cx - 46, deskY - 54);
-    lv_obj_add_flag(mc_head, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(mc_head, onPetMascot, LV_EVENT_CLICKED, nullptr);
+    S.head = mkBox(stage);
+    lv_obj_set_size(S.head, 92, 74);
+    lv_obj_set_pos(S.head, cx - 46, deskY - 54);
+    lv_obj_add_flag(S.head, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(S.head, onPetMascot, LV_EVENT_CLICKED, nullptr);
 
-    mc_ear_l = mkBox(mc_head);
-    lv_obj_set_size(mc_ear_l, 22, 22);
-    lv_obj_set_pos(mc_ear_l, 12, 8);
-    lv_obj_set_style_radius(mc_ear_l, 5, 0);
-    lv_obj_set_style_bg_opa(mc_ear_l, LV_OPA_COVER, 0);
-    lv_obj_t *eLi = mkBox(mc_ear_l);
-    lv_obj_set_size(eLi, 10, 10);
-    lv_obj_center(eLi);
-    lv_obj_set_style_radius(eLi, 3, 0);
-    lv_obj_set_style_bg_color(eLi, COL(th.red), 0);
-    lv_obj_set_style_bg_opa(eLi, LV_OPA_60, 0);
+    for (lv_obj_t **ear : {&S.ear_l, &S.ear_r}) {
+        *ear = rbox(S.head, ear == &S.ear_l ? 12 : 58, 8, 22, 22, 5, 0);
+        lv_obj_center(rbox(*ear, 0, 0, 10, 10, 3, th.red, LV_OPA_60));
+    }
+    S.face = rbox(S.head, 7, 18, 78, 56, 26, 0);
+    outline(S.face, 2, th.surface2);
+    S.ck_l = circle(S.face, 9, 27, 8, CHEEK, LV_OPA_40);
+    S.ck_r = circle(S.face, 57, 27, 8, CHEEK, LV_OPA_40);
+    pill(S.head, 1, 41, 10, 2, th.surface2);
+    pill(S.head, 2, 46, 9, 2, th.surface2);
+    pill(S.head, 81, 41, 10, 2, th.surface2);
+    pill(S.head, 81, 46, 9, 2, th.surface2);
 
-    mc_ear_r = mkBox(mc_head);
-    lv_obj_set_size(mc_ear_r, 22, 22);
-    lv_obj_set_pos(mc_ear_r, 58, 8);
-    lv_obj_set_style_radius(mc_ear_r, 5, 0);
-    lv_obj_set_style_bg_opa(mc_ear_r, LV_OPA_COVER, 0);
-    lv_obj_t *eRi = mkBox(mc_ear_r);
-    lv_obj_set_size(eRi, 10, 10);
-    lv_obj_center(eRi);
-    lv_obj_set_style_radius(eRi, 3, 0);
-    lv_obj_set_style_bg_color(eRi, COL(th.red), 0);
-    lv_obj_set_style_bg_opa(eRi, LV_OPA_60, 0);
+    S.eyes = mkLabel(S.face, F16, 0x1E1E2E, "-  w  -");
+    lv_obj_align(S.eyes, LV_ALIGN_CENTER, 0, -1);
 
-    mc_face = mkBox(mc_head);
-    lv_obj_set_size(mc_face, 78, 56);
-    lv_obj_set_pos(mc_face, 7, 18);
-    lv_obj_set_style_radius(mc_face, 26, 0);
-    lv_obj_set_style_bg_opa(mc_face, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(mc_face, 2, 0);
-    lv_obj_set_style_border_color(mc_face, COL(th.surface2), 0);
-
-    mc_ck_l = circle(mc_face, 9, 27, 8, th.red);
-    lv_obj_set_style_bg_opa(mc_ck_l, LV_OPA_40, 0);
-    mc_ck_r = circle(mc_face, 57, 27, 8, th.red);
-    lv_obj_set_style_bg_opa(mc_ck_r, LV_OPA_40, 0);
-    pill(mc_head, 1, 41, 10, 2, th.surface2);
-    pill(mc_head, 2, 46, 9, 2, th.surface2);
-    pill(mc_head, 81, 41, 10, 2, th.surface2);
-    pill(mc_head, 81, 46, 9, 2, th.surface2);
-
-    mc_eyes = mkLabel(mc_face, F16, 0x1E1E2E, "-  w  -");
-    lv_obj_align(mc_eyes, LV_ALIGN_CENTER, 0, -1);
-
-    mc_hp = mkBox(mc_head);
-    lv_obj_set_size(mc_hp, 92, 52);
-    lv_obj_set_pos(mc_hp, 0, 2);
-    lv_obj_remove_flag(mc_hp, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *band = mkBox(mc_hp);
-    lv_obj_set_size(band, 82, 36);
-    lv_obj_set_pos(band, 5, 0);
-    lv_obj_set_style_radius(band, 28, 0);
-    lv_obj_set_style_border_width(band, 3, 0);
-    lv_obj_set_style_border_color(band, COL(th.teal), 0);
+    S.hp = mkBox(S.head);
+    lv_obj_set_size(S.hp, 92, 52);
+    lv_obj_set_pos(S.hp, 0, 2);
+    lv_obj_remove_flag(S.hp, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *band = rbox(S.hp, 5, 0, 82, 36, 28, 0, LV_OPA_TRANSP);
+    outline(band, 3, th.teal);
     lv_obj_set_style_border_side(
         band, (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_RIGHT), 0);
-    lv_obj_t *cupL = pill(mc_hp, 1, 24, 9, 20, th.teal);
-    lv_obj_set_style_border_width(cupL, 1, 0);
-    lv_obj_set_style_border_color(cupL, COL(th.sky), 0);
-    lv_obj_t *cupR = pill(mc_hp, 82, 24, 9, 20, th.teal);
-    lv_obj_set_style_border_width(cupR, 1, 0);
-    lv_obj_set_style_border_color(cupR, COL(th.sky), 0);
-    lv_obj_add_flag(mc_hp, LV_OBJ_FLAG_HIDDEN);
+    for (int x : {1, 82}) outline(pill(S.hp, x, 24, 9, 20, th.teal), 1, th.sky);
+    lv_obj_add_flag(S.hp, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *desk = mkBox(stage);
-    lv_obj_set_size(desk, cw - 2, stageH - deskY - 1);
-    lv_obj_set_pos(desk, 1, deskY);
+    lv_obj_t *desk = rbox(stage, 1, deskY, cw - 2, stageH - deskY - 1, 0, 0);
     lv_obj_set_style_bg_color(desk, lv_color_mix(COL(th.surface0), COL(th.mantle), 95), 0);
-    lv_obj_set_style_bg_opa(desk, LV_OPA_COVER, 0);
     lv_obj_set_style_border_side(desk, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(desk, 2, 0);
-    lv_obj_set_style_border_color(desk, COL(th.surface1), 0);
+    outline(desk, 2, th.surface1);
     lv_obj_add_flag(desk, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(desk, onBongoMascot, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *edge = mkBox(desk);
-    lv_obj_set_size(edge, cw - 2, 6);
-    lv_obj_align(edge, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(edge, COL(th.crust), 0);
-    lv_obj_set_style_bg_opa(edge, LV_OPA_COVER, 0);
+    lv_obj_align(rbox(desk, 0, 0, cw - 2, 6, 0, th.crust), LV_ALIGN_BOTTOM_MID, 0, 0);
 
-    int matW = g_ui.portrait ? 132 : 164;
-    lv_obj_t *mat = mkBox(desk);
-    lv_obj_set_size(mat, matW, 25);
-    lv_obj_set_pos(mat, (cw - 2 - matW) / 2, 3);
-    lv_obj_set_style_radius(mat, 6, 0);
-    lv_obj_set_style_bg_color(mat, COL(th.crust), 0);
-    lv_obj_set_style_bg_opa(mat, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(mat, 1, 0);
-    lv_obj_set_style_border_color(mat, COL(th.surface1), 0);
+    int matW = pl(132, 164);
+    lv_obj_t *mat = rbox(desk, (cw - 2 - matW) / 2, 3, matW, 25, 6, th.crust);
+    outline(mat, 1, th.surface1);
     lv_obj_set_style_border_opa(mat, LV_OPA_50, 0);
 
     const int kbW = 96, kbH = 21;
     int kbX = (matW - kbW) / 2;
-    mc_kbGlow = pill(mat, kbX + 4, 21, kbW - 8, 2, th.surface1);
-    lv_obj_set_style_bg_opa(mc_kbGlow, LV_OPA_70, 0);
+    S.kbGlow = pill(mat, kbX + 4, 21, kbW - 8, 2, th.surface1);
+    lv_obj_set_style_bg_opa(S.kbGlow, LV_OPA_70, 0);
 
-    lv_obj_t *kb = mkBox(mat);
-    lv_obj_set_size(kb, kbW, kbH);
-    lv_obj_set_pos(kb, kbX, 2);
-    lv_obj_set_style_radius(kb, 5, 0);
-    lv_obj_set_style_bg_color(kb, COL(th.surface0), 0);
-    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(kb, 1, 0);
-    lv_obj_set_style_border_color(kb, COL(th.surface2), 0);
-
-    lv_obj_t *esc = mkBox(kb);
-    lv_obj_set_size(esc, 8, 6);
-    lv_obj_set_pos(esc, 4, 3);
-    lv_obj_set_style_radius(esc, 2, 0);
-    lv_obj_set_style_bg_color(esc, COL(th.red), 0);
-    lv_obj_set_style_bg_opa(esc, LV_OPA_80, 0);
-    for (int k = 0; k < 7; ++k) {
-        mc_keys[k] = mkBox(kb);
-        lv_obj_set_size(mc_keys[k], 8, 6);
-        lv_obj_set_pos(mc_keys[k], 15 + k * 11, 3);
-        lv_obj_set_style_radius(mc_keys[k], 2, 0);
-        lv_obj_set_style_bg_color(mc_keys[k], COL(th.surface2), 0);
-        lv_obj_set_style_bg_opa(mc_keys[k], LV_OPA_COVER, 0);
-    }
-
+    lv_obj_t *kb = rbox(mat, kbX, 2, kbW, kbH, 5, th.surface0);
+    outline(kb, 1, th.surface2);
+    rbox(kb, 4, 3, 8, 6, 2, th.red, LV_OPA_80);
+    for (int k = 0; k < 7; ++k) S.keys[k] = rbox(kb, 15 + k * 11, 3, 8, 6, 2, th.surface2);
     const int r2[4][2] = {{4, 13}, {19, 9}, {68, 9}, {79, 13}};
-    for (int j = 0; j < 4; ++j) {
-        lv_obj_t *mk = mkBox(kb);
-        lv_obj_set_size(mk, r2[j][1], 6);
-        lv_obj_set_pos(mk, r2[j][0], 11);
-        lv_obj_set_style_radius(mk, 2, 0);
-        lv_obj_set_style_bg_color(mk, COL(th.surface1), 0);
-        lv_obj_set_style_bg_opa(mk, LV_OPA_COVER, 0);
-    }
-    mc_keys[7] = mkBox(kb);
-    lv_obj_set_size(mc_keys[7], 36, 6);
-    lv_obj_set_pos(mc_keys[7], 30, 11);
-    lv_obj_set_style_radius(mc_keys[7], 2, 0);
-    lv_obj_set_style_bg_color(mc_keys[7], COL(th.surface2), 0);
-    lv_obj_set_style_bg_opa(mc_keys[7], LV_OPA_COVER, 0);
+    for (const auto &k : r2) rbox(kb, k[0], 11, k[1], 6, 2, th.surface1);
+    S.keys[7] = rbox(kb, 30, 11, 36, 6, 2, th.surface2);
 
     int mugX = g_ui.portrait ? 14 : 26;
     pill(stage, mugX - 3, deskY + 4, 22, 3, th.surface2);
-    lv_obj_t *mug = mkBox(stage);
-    lv_obj_set_size(mug, 16, 15);
-    lv_obj_set_pos(mug, mugX, deskY - 9);
-    lv_obj_set_style_radius(mug, 4, 0);
-    lv_obj_set_style_bg_color(mug, COL(th.blue), 0);
-    lv_obj_set_style_bg_opa(mug, LV_OPA_COVER, 0);
+    lv_obj_t *mug = rbox(stage, mugX, deskY - 9, 16, 15, 4, th.blue);
     pill(mug, 2, 2, 12, 3, th.crust);
-    lv_obj_t *hdl = mkBox(stage);
-    lv_obj_set_size(hdl, 6, 8);
-    lv_obj_set_pos(hdl, mugX + 14, deskY - 6);
-    lv_obj_set_style_radius(hdl, 3, 0);
-    lv_obj_set_style_border_width(hdl, 2, 0);
-    lv_obj_set_style_border_color(hdl, COL(th.blue), 0);
-    mc_steam = mkLabel(stage, F12, th.overlay0, "~");
-    lv_obj_set_pos(mc_steam, mugX + 4, deskY - 23);
+    outline(rbox(stage, mugX + 14, deskY - 6, 6, 8, 3, 0, LV_OPA_TRANSP), 2, th.blue);
+    S.steam = mkLabel(stage, F12, th.overlay0, "~");
+    lv_obj_set_pos(S.steam, mugX + 4, deskY - 23);
 
     int dishX = cw - (g_ui.portrait ? 38 : 50);
     pill(stage, dishX + 2, deskY + 5, 22, 3, th.crust);
-    lv_obj_t *dish = mkBox(stage);
-    lv_obj_set_size(dish, 26, 9);
-    lv_obj_set_pos(dish, dishX, deskY - 2);
-    lv_obj_set_style_radius(dish, 4, 0);
-    lv_obj_set_style_bg_color(dish, COL(th.surface1), 0);
-    lv_obj_set_style_bg_opa(dish, LV_OPA_COVER, 0);
+    lv_obj_t *dish = rbox(stage, dishX, deskY - 2, 26, 9, 4, th.surface1);
     lv_obj_set_style_border_side(dish, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_width(dish, 2, 0);
-    lv_obj_set_style_border_color(dish, COL(th.surface2), 0);
-    mc_treat = pill(stage, dishX + 6, deskY - 7, 14, 7, th.peach);
-    lv_obj_add_flag(mc_treat, LV_OBJ_FLAG_HIDDEN);
+    outline(dish, 2, th.surface2);
+    S.treat = pill(stage, dishX + 6, deskY - 7, 14, 7, th.peach);
+    lv_obj_add_flag(S.treat, LV_OBJ_FLAG_HIDDEN);
 
-    mc_paw_l = mkBox(stage);
-    lv_obj_set_size(mc_paw_l, 22, 15);
-    lv_obj_set_pos(mc_paw_l, cx - 42, deskY - 3);
-    lv_obj_set_style_radius(mc_paw_l, 8, 0);
-    lv_obj_set_style_bg_opa(mc_paw_l, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(mc_paw_l, 2, 0);
-    lv_obj_set_style_border_color(mc_paw_l, COL(th.surface2), 0);
-
-    mc_paw_r = mkBox(stage);
-    lv_obj_set_size(mc_paw_r, 22, 15);
-    lv_obj_set_pos(mc_paw_r, cx + 20, deskY - 3);
-    lv_obj_set_style_radius(mc_paw_r, 8, 0);
-    lv_obj_set_style_bg_opa(mc_paw_r, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(mc_paw_r, 2, 0);
-    lv_obj_set_style_border_color(mc_paw_r, COL(th.surface2), 0);
+    S.paw_l = rbox(stage, cx - 42, deskY - 3, 22, 15, 8, 0);
+    S.paw_r = rbox(stage, cx + 20, deskY - 3, 22, 15, 8, 0);
+    for (lv_obj_t *paw : {S.paw_l, S.paw_r}) outline(paw, 2, th.surface2);
 
     applyMascotSkin();
 
-    mc_fx = mkLabel(stage, F16, th.blue, "z Z");
-    lv_obj_set_pos(mc_fx, cx + 48, deskY - 56);
+    S.fx = mkLabel(stage, F16, th.blue, "z Z");
+    lv_obj_set_pos(S.fx, cx + 48, deskY - 56);
 
     int barY = 5 + stageH + 6;
     int barH = g_ui.workH - barY - 5;
     lv_obj_t *bar = mkCard(tile, 5, barY, cw, barH);
     lv_obj_set_style_pad_hor(bar, 10, 0);
     lv_obj_set_style_pad_ver(bar, g_ui.portrait ? 6 : 4, 0);
-    mc_mood = mkLabel(bar, F14, th.text, T(S_MASCOT_SLEEP));
-    lv_obj_align(mc_mood, g_ui.portrait ? LV_ALIGN_TOP_LEFT : LV_ALIGN_LEFT_MID, 0, 0);
-    mc_sub = mkLabel(bar, F12, th.subtext0, T(S_MASCOT_TAP));
-    lv_obj_set_width(mc_sub, g_ui.portrait ? cw - 20 : 148);
-    lv_label_set_long_mode(mc_sub, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_align(mc_sub, g_ui.portrait ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_align(mc_sub, g_ui.portrait ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_RIGHT_MID, 0, 0);
+    S.mood = mkLabel(bar, F14, th.text, T(S_MASCOT_SLEEP));
+    if (!g_ui.portrait) {
+        lv_obj_set_width(S.mood, 134);
+        lv_label_set_long_mode(S.mood, LV_LABEL_LONG_DOT);
+    }
+    lv_obj_align(S.mood, g_ui.portrait ? LV_ALIGN_TOP_LEFT : LV_ALIGN_LEFT_MID, 0, 0);
+    S.sub = mkLabel(bar, F12, th.subtext0, T(S_MASCOT_TAP));
+    lv_obj_set_width(S.sub, g_ui.portrait ? cw - 20 : 148);
+    lv_label_set_long_mode(S.sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(S.sub, g_ui.portrait ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(S.sub, g_ui.portrait ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_RIGHT_MID, 0, 0);
 }
 
 void uiMascotApplySub() {
-    if (!mc_sub) return;
+    if (!S.sub) return;
     if (s_mcOnline && s_mcMusic && s_mcTrack[0]) {
-        lv_label_set_text(mc_sub, s_mcTrack);
+        lv_label_set_text(S.sub, s_mcTrack);
     } else if (s_mcOnline) {
         char buf[32];
         if (s_mcGpu >= 0.0f) {
@@ -359,14 +261,14 @@ void uiMascotApplySub() {
         } else {
             snprintf(buf, sizeof(buf), "CPU %d%%", (int)std::lroundf(s_mcCpu));
         }
-        lv_label_set_text(mc_sub, buf);
+        lv_label_set_text(S.sub, buf);
     } else {
-        lv_label_set_text(mc_sub, T(S_MASCOT_TAP));
+        lv_label_set_text(S.sub, T(S_MASCOT_TAP));
     }
 }
 
 void uiMascotTick() {
-    if (!mc_head || activeScreen() != SCR_MASCOT) return;
+    if (!S.head || activeScreen() != SCR_MASCOT) return;
     const ThemePalette &th = g_ui.th;
     uint32_t now = millisNow();
     bool feeding = s_mcFeedUntil && (int32_t)(s_mcFeedUntil - now) > 0;
@@ -387,20 +289,11 @@ void uiMascotTick() {
     bool vibe = s_mcOnline && s_mcMusic;
     bool blink = (s_mcFrame % 24) == 0;
 
-    if (mc_hp) {
-        if (vibe) lv_obj_remove_flag(mc_hp, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(mc_hp, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (mc_treat) {
-        if (feeding) lv_obj_remove_flag(mc_treat, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(mc_treat, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (mc_steam) {
-        int mugX = g_ui.portrait ? 14 : 26;
-        int stOff = (s_mcFrame / 2) % 3;
-        lv_obj_set_pos(mc_steam, mugX + 4 + ((stOff == 1) ? 2 : 0), deskY - 22 - stOff * 2);
-        lv_obj_set_style_text_opa(mc_steam, stOff == 2 ? LV_OPA_30 : LV_OPA_70, 0);
-    }
+    lv_obj_update_flag(S.hp, LV_OBJ_FLAG_HIDDEN, !vibe);
+    lv_obj_update_flag(S.treat, LV_OBJ_FLAG_HIDDEN, !feeding);
+    int stOff = (s_mcFrame / 2) % 3;
+    lv_obj_set_pos(S.steam, pl(14, 26) + 4 + ((stOff == 1) ? 2 : 0), deskY - 22 - stOff * 2);
+    lv_obj_set_style_text_opa(S.steam, stOff == 2 ? LV_OPA_30 : LV_OPA_70, 0);
 
     int headBob = 0;
     int pawLY = deskY - 3, pawRY = deskY - 3;
@@ -408,97 +301,93 @@ void uiMascotTick() {
     lv_opa_t cheekOpa = LV_OPA_40;
 
     if (feeding) {
-        lv_label_set_text(mc_eyes, (s_mcFrame & 1) ? "o  3  o" : "^  w  ^");
-        lv_label_set_text(mc_fx, "*");
-        lv_obj_set_style_text_color(mc_fx, COL(th.peach), 0);
+        lv_label_set_text(S.eyes, (s_mcFrame & 1) ? "o  3  o" : "^  w  ^");
+        lv_label_set_text(S.fx, "*");
+        lv_obj_set_style_text_color(S.fx, COL(th.peach), 0);
         headBob = (s_mcFrame & 1) ? 2 : -1;
         pawRY = deskY - ((s_mcFrame & 1) ? 14 : 6);
         cheekOpa = LV_OPA_70;
-        lv_label_set_text(mc_mood, T(S_MASCOT_NOM));
-        lv_obj_set_style_text_color(mc_mood, COL(th.peach), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_NOM));
+        lv_obj_set_style_text_color(S.mood, COL(th.peach), 0);
     } else if (bongo) {
-        lv_label_set_text(mc_eyes, ">  w  <");
-        lv_label_set_text(mc_fx, (s_mcFrame & 1) ? LV_SYMBOL_AUDIO : "!");
-        lv_obj_set_style_text_color(mc_fx, COL(th.yellow), 0);
+        lv_label_set_text(S.eyes, ">  w  <");
+        lv_label_set_text(S.fx, (s_mcFrame & 1) ? LV_SYMBOL_AUDIO : "!");
+        lv_obj_set_style_text_color(S.fx, COL(th.yellow), 0);
         headBob = (s_mcFrame & 1) ? -3 : 1;
         pawLY = deskY - ((s_mcFrame & 1) ? 16 : 3);
         pawRY = deskY - ((s_mcFrame & 1) ? 3 : 16);
         drumming = true;
         cheekOpa = LV_OPA_60;
-        lv_label_set_text(mc_mood, T(S_MASCOT_BONGO));
-        lv_obj_set_style_text_color(mc_mood, COL(th.yellow), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_BONGO));
+        lv_obj_set_style_text_color(S.mood, COL(th.yellow), 0);
     } else if (petted) {
-        lv_label_set_text(mc_eyes, "^  w  ^");
-        lv_label_set_text(mc_fx, "<3");
-        lv_obj_set_style_text_color(mc_fx, COL(th.red), 0);
+        lv_label_set_text(S.eyes, "^  w  ^");
+        lv_label_set_text(S.fx, "<3");
+        lv_obj_set_style_text_color(S.fx, COL(th.red), 0);
         headBob = (s_mcFrame & 1) ? -3 : 0;
         pawLY = deskY - ((s_mcFrame & 1) ? 14 : 6);
         pawRY = deskY - ((s_mcFrame & 1) ? 6 : 14);
         cheekOpa = LV_OPA_80;
         char buf[32];
         snprintf(buf, sizeof(buf), T(S_MASCOT_PURR), (unsigned long)s_mcPetCount);
-        lv_label_set_text(mc_mood, buf);
-        lv_obj_set_style_text_color(mc_mood, COL(th.red), 0);
+        lv_label_set_text(S.mood, buf);
+        lv_obj_set_style_text_color(S.mood, COL(th.red), 0);
     } else if (turbo) {
-        lv_label_set_text(mc_eyes, ">  w  <");
-        lv_label_set_text(mc_fx, (s_mcFrame & 1) ? "!!" : "!");
-        lv_obj_set_style_text_color(mc_fx, COL(th.peach), 0);
+        lv_label_set_text(S.eyes, ">  w  <");
+        lv_label_set_text(S.fx, (s_mcFrame & 1) ? "!!" : "!");
+        lv_obj_set_style_text_color(S.fx, COL(th.peach), 0);
         headBob = (s_mcFrame & 1) ? -2 : 1;
         pawLY = deskY - ((s_mcFrame & 1) ? 16 : 4);
         pawRY = deskY - ((s_mcFrame & 1) ? 4 : 16);
         drumming = true;
-        lv_label_set_text(mc_mood, T(S_MASCOT_TURBO));
-        lv_obj_set_style_text_color(mc_mood, COL(th.peach), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_TURBO));
+        lv_obj_set_style_text_color(S.mood, COL(th.peach), 0);
     } else if (vibe) {
-        lv_label_set_text(mc_eyes, blink ? "-  w  -" : "^  w  ^");
-        lv_label_set_text(mc_fx, LV_SYMBOL_AUDIO);
-        lv_obj_set_style_text_color(mc_fx, COL(th.teal), 0);
+        lv_label_set_text(S.eyes, blink ? "-  w  -" : "^  w  ^");
+        lv_label_set_text(S.fx, LV_SYMBOL_AUDIO);
+        lv_obj_set_style_text_color(S.fx, COL(th.teal), 0);
         bool beat = (s_mcFrame % 2) == 0;
         headBob = beat ? -3 : 0;
         pawLY = deskY - (beat ? 15 : 5);
         pawRY = deskY - (beat ? 5 : 15);
         drumming = true;
-        lv_label_set_text(mc_mood, T(S_MASCOT_VIBE));
-        lv_obj_set_style_text_color(mc_mood, COL(th.teal), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_VIBE));
+        lv_obj_set_style_text_color(S.mood, COL(th.teal), 0);
     } else if (work) {
-        lv_label_set_text(mc_eyes, blink ? "-  w  -" : "o  w  o");
-        lv_label_set_text(mc_fx, (s_mcFrame & 2) ? "*" : "");
-        lv_obj_set_style_text_color(mc_fx, COL(th.blue), 0);
+        lv_label_set_text(S.eyes, blink ? "-  w  -" : "o  w  o");
+        lv_label_set_text(S.fx, (s_mcFrame & 2) ? "*" : "");
+        lv_obj_set_style_text_color(S.fx, COL(th.blue), 0);
         bool step = (s_mcFrame % 2) == 0;
         pawLY = deskY - (step ? 14 : 5);
         pawRY = deskY - (step ? 5 : 14);
         drumming = true;
-        lv_label_set_text(mc_mood, T(S_MASCOT_WORK));
-        lv_obj_set_style_text_color(mc_mood, COL(th.blue), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_WORK));
+        lv_obj_set_style_text_color(S.mood, COL(th.blue), 0);
     } else {
-        lv_label_set_text(mc_eyes, "-  w  -");
+        lv_label_set_text(S.eyes, "-  w  -");
         static const char *const ZZZ[3] = {"z", "z Z", "z Z z"};
-        lv_label_set_text(mc_fx, ZZZ[(s_mcFrame / 3) % 3]);
-        lv_obj_set_style_text_color(mc_fx, COL(th.lavender), 0);
+        lv_label_set_text(S.fx, ZZZ[(s_mcFrame / 3) % 3]);
+        lv_obj_set_style_text_color(S.fx, COL(th.lavender), 0);
         headBob = ((s_mcFrame / 4) & 1) ? -2 : 0;
-        lv_label_set_text(mc_mood, T(S_MASCOT_SLEEP));
-        lv_obj_set_style_text_color(mc_mood, COL(th.lavender), 0);
+        lv_label_set_text(S.mood, T(S_MASCOT_SLEEP));
+        lv_obj_set_style_text_color(S.mood, COL(th.lavender), 0);
     }
 
-    if (mc_ck_l) lv_obj_set_style_bg_opa(mc_ck_l, cheekOpa, 0);
-    if (mc_ck_r) lv_obj_set_style_bg_opa(mc_ck_r, cheekOpa, 0);
+    lv_obj_set_style_bg_opa(S.ck_l, cheekOpa, 0);
+    lv_obj_set_style_bg_opa(S.ck_r, cheekOpa, 0);
 
     const uint32_t rgb[8] = {th.sky, th.blue, th.mauve, th.teal, th.green, th.yellow, th.peach, th.teal};
     for (int k = 0; k < 8; ++k) {
-        if (!mc_keys[k]) continue;
         bool lit = drumming && (((s_mcFrame + k) % 3) == 0);
-        lv_obj_set_style_bg_color(mc_keys[k], COL(lit ? rgb[k] : th.surface2), 0);
+        lv_obj_set_style_bg_color(S.keys[k], COL(lit ? rgb[k] : th.surface2), 0);
     }
-    if (mc_kbGlow) {
-        uint32_t gcol = drumming ? rgb[s_mcFrame % 7] : th.surface1;
-        lv_obj_set_style_bg_color(mc_kbGlow, COL(gcol), 0);
-        lv_obj_set_style_bg_opa(mc_kbGlow, drumming ? LV_OPA_80 : LV_OPA_40, 0);
-    }
+    lv_obj_set_style_bg_color(S.kbGlow, COL(drumming ? rgb[s_mcFrame % 7] : th.surface1), 0);
+    lv_obj_set_style_bg_opa(S.kbGlow, drumming ? LV_OPA_80 : LV_OPA_40, 0);
 
-    lv_obj_set_pos(mc_head, cx - 46, deskY - 54 + headBob);
-    lv_obj_set_pos(mc_paw_l, cx - 42, pawLY);
-    lv_obj_set_pos(mc_paw_r, cx + 20, pawRY);
-    lv_obj_set_pos(mc_fx, cx + 48, deskY - 56 + headBob);
+    lv_obj_set_pos(S.head, cx - 46, deskY - 54 + headBob);
+    lv_obj_set_pos(S.paw_l, cx - 42, pawLY);
+    lv_obj_set_pos(S.paw_r, cx + 20, pawRY);
+    lv_obj_set_pos(S.fx, cx + 48, deskY - 56 + headBob);
 }
 
 }  // namespace cyd::ui

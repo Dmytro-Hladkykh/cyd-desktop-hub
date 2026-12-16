@@ -9,17 +9,16 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_NO_WIFI,          "no Wi-Fi",                                                "немає Wi-Fi") \
     X(S_PC_ON,            "PC: ON",                                                  "ПК онлайн") \
     X(S_PC_OFF,           "PC: OFF",                                                 "ПК офлайн") \
-    X(S_PC_USB,           "PC: USB",                                                 "ПК: USB") \
     X(S_FEELS_FMT,        "Feels %s",                                                "Відчув. %s") \
     X(S_WEATHER_META_FMT, LV_SYMBOL_TINT " %d%%   wind %.1f m/s",                    LV_SYMBOL_TINT " %d%%   вітер %.1f м/с") \
     X(S_WAITING_DATA,     "waiting for data",                                        "очікування даних") \
     X(S_UPDATING,         "updating...",                                             "оновлення...") \
     X(S_JUST_NOW,         LV_SYMBOL_REFRESH "  just now",                            LV_SYMBOL_REFRESH "  щойно") \
     X(S_MIN_AGO_FMT,      LV_SYMBOL_REFRESH "  %lu min ago",                         LV_SYMBOL_REFRESH "  %lu хв тому") \
-    X(S_RR_LAST_FMT,      "%+d RR last game",                                        "%+d RR за гру") \
-    X(S_RR_LAST_ZERO,     "0 RR last game",                                          "0 RR за гру") \
+    X(S_RR_LAST_FMT,      "%+d RR last",                                             "%+d RR за гру") \
+    X(S_RR_LAST_ZERO,     "0 RR last",                                               "0 RR за гру") \
     X(S_HS,               "HS %",                                                    "HS %") \
-    X(S_WINRATE,          "WINRATE",                                                 "ПЕРЕМОГИ") \
+    X(S_WINRATE,          "WIN %",                                                   "WIN %") \
     X(S_SESSION,          "SESSION  \xE2\x80\xA2  TODAY",                            "СЕСІЯ  \xE2\x80\xA2  СЬОГОДНІ") \
     X(S_NO_GAMES,         "no games yet",                                            "ще немає ігор") \
     X(S_SESSION_WL_FMT,   "%dW - %dL",                                               "%dВ - %dП") \
@@ -31,6 +30,9 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_PICKING,          "picking",                                                 "обирає") \
     X(S_AGENT_SELECT,     "AGENT SELECT",                                            "ВИБІР АГЕНТІВ") \
     X(S_ROUND_FMT,        "\xE2\x80\xA2 RND %d",                                     "\xE2\x80\xA2 РАУНД %d") \
+    X(S_ROUND_SHORT_FMT,  "\xE2\x80\xA2 R%d",                                       "\xE2\x80\xA2 Р%d") \
+    X(S_WIN_SHORT,        "W",                                                       "В") \
+    X(S_LOSS_SHORT,       "L",                                                       "П") \
     X(S_NO_MATCH,         "No live match",                                           "Матчу зараз немає") \
     X(S_NO_MATCH_HINT,    "Switches automatically when a match starts",              "Відкриється сам, коли почнеться матч") \
     X(S_WAITING_MATCH,    "Waiting for a match...",                                  "Очікування матчу...") \
@@ -40,7 +42,6 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_NETWORK,          "NETWORK",                                                 "МЕРЕЖА") \
     X(S_KBS,              "KB/s",                                                    "КБ/с") \
     X(S_MBS,              "MB/s",                                                    "МБ/с") \
-    X(S_LIVE_USB,         LV_SYMBOL_USB "  Live \xE2\x80\xA2 USB",                   LV_SYMBOL_USB "  Онлайн \xE2\x80\xA2 USB") \
     X(S_LIVE_WIFI,        LV_SYMBOL_WIFI "  Live \xE2\x80\xA2 Wi-Fi",                LV_SYMBOL_WIFI "  Онлайн \xE2\x80\xA2 Wi-Fi") \
     X(S_PC_OFFLINE,       "PC not connected",                                        "ПК не підключено") \
     X(S_PC_OFFLINE_HINT,  "Launch CYD Desktop Hub on your PC",                       "Запустіть CYD Desktop Hub на ПК") \
@@ -60,7 +61,7 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_MEDIA_STREAM,     "LIVE",                                                    "ЕФІР") \
     X(S_CHART_PRICE_SUB,  "7-day trend",                                             "Тренд за 7 днів") \
     X(S_CHART_PRICE_NONE, "No chart data for this ticker",                           "Немає графіка для цього тікера") \
-    X(S_TICKER_LOADING,   "Loading rates...",                                        "Завантаження курсів...") \
+    X(S_TICKER_LOADING,   "Loading...",                                              "Завантаження...") \
     X(S_MASCOT_SLEEP,     "Sleeping...",                                             "Спить...") \
     X(S_MASCOT_VIBE,      "Vibing to music",                                         "Кайфує під музику") \
     X(S_MASCOT_WORK,      "Working hard!",                                           "Працює щосили!") \
@@ -74,7 +75,7 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_MASCOT_TAP,       "Tap cat, desk or pills",                                  "Торкнись кота чи столу") \
     X(S_OTA_TITLE,        "Updating firmware",                                       "Оновлення прошивки") \
     X(S_OTA_HINT,         "Do not unplug power...",                                  "Не вимикайте живлення...") \
-    X(S_TAP_CLOSE,        "Tap anywhere to close",                                   "Торкніться, щоб закрити") \
+    X(S_TAP_CLOSE,        "Tap to close",                                            "Закрити") \
     X(S_NIGHT_TAP,        "Tap to wake",                                             "Торкніться, щоб увімкнути") \
     X(S_WIFI_SETUP,       "Wi-Fi setup",                                             "Налаштування Wi-Fi") \
     X(S_SETUP_STEP1,      "1. Connect your phone to network",                        "1. Підключіть телефон до мережі") \

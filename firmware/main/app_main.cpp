@@ -96,10 +96,10 @@ void onWifiConnected() {
 
 void startApPortal() {
     s_portalActive = true;
-    s_portalStartMs = millisNow() ? millisNow() : 1;
+    s_portalStartMs = nonZero(millisNow());
     netWifiStartAp();
     webBegin(true);
-    uiShowSetupScreen(AP_NAME, AP_IP);
+    uiShowSetupScreen();
     lv_timer_handler();
     ESP_LOGI(TAG, "setup AP '%s' at %s", AP_NAME, AP_IP);
 }
@@ -221,7 +221,7 @@ void applyUpdates() {
         offlineSince = 0;
     } else {
         uint32_t now = millisNow();
-        if (!offlineSince) offlineSince = now ? now : 1;
+        if (!offlineSince) offlineSince = nonZero(now);
         if (!wentHome && now - offlineSince >= PC_OFFLINE_HOME_MS) {
             wentHome = true;
             uiShowScreen(SCR_WEATHER);
@@ -230,11 +230,11 @@ void applyUpdates() {
 
     stateLock();
     if (wentHome && g_state.live.active) {
-        memset(&g_state.live, 0, sizeof(g_state.live));
+        g_state.live = LiveData{};
         g_state.dirtyLive = true;
     }
     if (!pcOnline && g_state.media.valid) {
-        memset(&g_state.media, 0, sizeof(g_state.media));
+        g_state.media = MediaData{};
         g_state.dirtyMedia = true;
         if (g_state.mediaArtValid) {
             g_state.mediaArtValid = false;
@@ -277,7 +277,7 @@ void applyUpdates() {
     stateUnlock();
 
     if (liveDirty) uiSetLive(live, showEnemy);
-    if (mediaDirty || pcOnline != lastPcOnline) uiSetMedia(media, pcOnline);
+    if (mediaDirty || pcDirty || pcOnline != lastPcOnline) uiSetMedia(media, pcOnline, pc.audioMuted);
     if (pcDirty || mediaDirty || pcOnline != lastPcOnline) {
         uiSetMascotState(pcOnline, pc.cpu, pc.gpu, media.valid && media.playing, media.title);
     }
@@ -312,7 +312,7 @@ void applyUpdates() {
         if (pcOnline && valEn && (lastScreen == SCR_LIVE || screen == SCR_VALORANT)) {
             uint32_t now = millisNow();
             if (!lastValAutoMs || now - lastValAutoMs >= 60000UL) {
-                lastValAutoMs = now ? now : 1;
+                lastValAutoMs = nonZero(now);
                 stateLock();
                 pushPendingCmd("refresh:val");
                 stateUnlock();
@@ -364,13 +364,13 @@ extern "C" void app_main(void) {
 
     s_rotation = g_state.settings.rotation & 3;
     displayInit(s_rotation, 0);
-    touchCalInit(touchReadRaw);
+    touchCalInit();
 
     uiInit(g_state.settings, isPortraitRot(s_rotation));
     uiSetWeather(g_state.weather, g_state.settings.city);
     uiSetValorant(g_state.val, false, false);
     uiSetPc(g_state.pc, false, "...");
-    uiSetMedia(g_state.media, false);
+    uiSetMedia(g_state.media, false, false);
     for (int i = 0; i < TICKER_COUNT; ++i) {
         strlcpy(g_state.tickers.items[i].id, g_state.settings.tickers[i], sizeof(g_state.tickers.items[i].id));
     }
@@ -466,7 +466,7 @@ extern "C" void app_main(void) {
             char ssid[33], pass[65];
             if (webTakeWifiSaved(ssid, sizeof(ssid), pass, sizeof(pass))) {
                 s_hasSavedWifi = true;
-                s_portalStartMs = millisNow() ? millisNow() : 1;
+                s_portalStartMs = nonZero(millisNow());
                 netWifiConnectCreds(ssid, pass);
             }
             if (netWifiConnected()) {
@@ -490,11 +490,11 @@ extern "C" void app_main(void) {
                 lostSince = 0;
                 lastBegin = 0;
             } else {
-                if (!lostSince) lostSince = now ? now : 1;
+                if (!lostSince) lostSince = nonZero(now);
                 uint32_t down = now - lostSince;
-                if (down >= WIFI_OFFLINE_REBOOT_MS) crashLogRestart(CrashRestart::WifiOffline);
+                if (down >= WIFI_OFFLINE_REBOOT_MS) crashLogRestartWifiOffline();
                 if (down >= WIFI_REBEGIN_MS + stagger && (!lastBegin || now - lastBegin >= WIFI_REBEGIN_MS)) {
-                    lastBegin = now ? now : 1;
+                    lastBegin = nonZero(now);
                     ESP_LOGW(TAG, "wifi still down after %lus, restarting station", (unsigned long)(down / 1000));
                     netWifiRebegin();
                 }

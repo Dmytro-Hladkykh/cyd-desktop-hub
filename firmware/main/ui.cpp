@@ -13,7 +13,6 @@ constexpr int TILE_KEEP = 1;
 
 lv_style_t st_card, st_tab, st_tab_checked, st_bar_bg, st_bar_ind;
 lv_obj_t *scr_main = nullptr, *scr_setup = nullptr, *scr_night = nullptr;
-lv_obj_t *lbl_setup_ap = nullptr, *lbl_setup_ip = nullptr;
 lv_obj_t *n_clock = nullptr, *n_date = nullptr, *n_temp = nullptr;
 bool s_nightActive = false;
 bool s_nightAwake = false;
@@ -21,7 +20,7 @@ bool s_nightAwake = false;
 lv_obj_t *sb_wifi = nullptr, *sb_ip = nullptr, *sb_time = nullptr, *sb_pc = nullptr;
 char s_ipText[20] = "";
 
-lv_obj_t *tv = nullptr, *tabs[SCREEN_COUNT]{}, *tabImg[SCREEN_COUNT]{};
+lv_obj_t *tv = nullptr, *tabs[SCREEN_COUNT]{}, *tabImg[SCREEN_COUNT]{}, *tabBar[SCREEN_COUNT]{};
 lv_image_dsc_t s_tabIconDsc[SCREEN_COUNT]{};
 uint32_t s_tabAccent[SCREEN_COUNT]{};
 
@@ -53,16 +52,13 @@ void initStyles() {
 
     lv_style_set_bg_color(&st_card, COL(th.base));
     lv_style_set_bg_opa(&st_card, LV_OPA_COVER);
+    lv_style_set_radius(&st_card, 10);
     lv_style_set_border_color(&st_card, COL(th.surface0));
-    lv_style_set_border_width(&st_card, 0);
-    lv_style_set_radius(&st_card, 0);
+    lv_style_set_border_width(&st_card, 1);
     lv_style_set_pad_all(&st_card, 8);
 
     lv_style_set_bg_opa(&st_tab, LV_OPA_TRANSP);
     lv_style_set_radius(&st_tab, 9);
-    lv_style_set_text_color(&st_tab, COL(th.overlay0));
-    lv_style_set_text_font(&st_tab, F12);
-    lv_style_set_text_letter_space(&st_tab, 0);
 
     lv_style_set_bg_opa(&st_tab_checked, LV_OPA_20);
     lv_style_set_border_width(&st_tab_checked, 1);
@@ -82,6 +78,9 @@ void tabsSync(int idx) {
         if (!tabs[i]) continue;
         if (tabImg[i]) {
             lv_obj_set_style_image_recolor(tabImg[i], COL(i == idx ? s_tabAccent[i] : g_ui.th.overlay0), 0);
+        }
+        if (tabBar[i]) {
+            lv_obj_update_flag(tabBar[i], LV_OBJ_FLAG_HIDDEN, i != idx);
         }
         if (i == idx) {
             lv_obj_add_state(tabs[i], LV_STATE_CHECKED);
@@ -108,7 +107,7 @@ void clearPtrsFor(uint8_t id) {
 
 void clearScreenPtrs() {
     for (int i = 0; i < SCREEN_COUNT; ++i) {
-        tabs[i] = tabImg[i] = nullptr;
+        tabs[i] = tabImg[i] = tabBar[i] = nullptr;
         g_ui.tiles[i] = nullptr;
         g_ui.tileBuilt[i] = false;
         clearPtrsFor((uint8_t)i);
@@ -144,7 +143,7 @@ void buildTile(int idx) {
         case SCR_DECK:     uiDeckBuild(t);    break;
         case SCR_TICKER:   uiTickerBuild(t);  break;
         case SCR_MASCOT:   uiMascotBuild(t);  break;
-        default: break;
+        default: return;
     }
     g_ui.tileBuilt[id] = true;
     afterTileBuilt(id);
@@ -191,12 +190,14 @@ void onTileChanged(lv_event_t *) {
 
 void hideIpCb(lv_timer_t *) {
     if (sb_ip) lv_obj_add_flag(sb_ip, LV_OBJ_FLAG_HIDDEN);
+    if (sb_time) lv_obj_remove_flag(sb_time, LV_OBJ_FLAG_HIDDEN);
     s_ipTimer = nullptr;
 }
 
 void onWifiTap(lv_event_t *) {
     lv_label_set_text(sb_ip, s_ipText[0] ? s_ipText : T(S_NO_WIFI));
     lv_obj_remove_flag(sb_ip, LV_OBJ_FLAG_HIDDEN);
+    if (sb_time) lv_obj_add_flag(sb_time, LV_OBJ_FLAG_HIDDEN);
     if (s_ipTimer) {
         lv_timer_reset(s_ipTimer);
     } else {
@@ -205,18 +206,13 @@ void onWifiTap(lv_event_t *) {
     }
 }
 
-void closeChartCb(lv_event_t *) {
-    if (g_ui.chartBox) {
-        lv_obj_delete(g_ui.chartBox);
-        g_ui.chartBox = nullptr;
-    }
-}
+void closeChartCb(lv_event_t *) { del(g_ui.chartBox); }
 
 void onNightTap(lv_event_t *) {
     s_nightAwake = true;
     s_nightActive = false;
     if (lv_screen_active() == scr_night) {
-        lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 220, 0, false);
+        lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_IN, 220, 0, false);
     }
 }
 
@@ -231,7 +227,8 @@ void buildStatusBar(lv_obj_t *scr) {
     lv_obj_set_style_border_width(bar, 1, 0);
 
     lv_obj_t *hit = mkBox(bar);
-    lv_obj_set_size(hit, g_ui.portrait ? 96 : 110, STATUS_H);
+    lv_obj_set_size(hit, g_ui.portrait ? 150 : 165, STATUS_H);
+    lv_obj_set_ext_click_area(hit, 8);
     lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(hit, onWifiTap, LV_EVENT_CLICKED, nullptr);
 
@@ -297,7 +294,7 @@ void buildTabs(lv_obj_t *scr, int startTile = 0) {
         lv_obj_set_style_bg_opa(b, LV_OPA_10, LV_STATE_PRESSED);
         lv_obj_set_style_bg_color(b, COL(th.text), LV_STATE_PRESSED);
         lv_obj_set_size(b, tabW, TABS_H - 4);
-        lv_obj_set_ext_click_area(b, 2);
+        lv_obj_set_ext_click_area(b, 4);
         lv_obj_set_style_pad_all(b, 0, 0);
 
         lv_image_dsc_t &d = s_tabIconDsc[i];
@@ -316,8 +313,12 @@ void buildTabs(lv_obj_t *scr, int startTile = 0) {
         lv_image_set_src(im, &d);
         lv_obj_set_style_image_recolor_opa(im, LV_OPA_COVER, 0);
         lv_obj_set_style_image_recolor(im, COL(th.overlay0), 0);
-        lv_obj_center(im);
+        lv_obj_align(im, LV_ALIGN_CENTER, 0, -1);
         tabImg[i] = im;
+
+        tabBar[i] = pill(b, 0, 0, 14, 2, accents[sid]);
+        lv_obj_align(tabBar[i], LV_ALIGN_BOTTOM_MID, 0, -1);
+        lv_obj_add_flag(tabBar[i], LV_OBJ_FLAG_HIDDEN);
 
         if (sid == SCR_LIVE) {
             g_ui.tabLiveDot = circle(b, 0, 0, 6, th.red);
@@ -363,29 +364,27 @@ void buildSetup() {
 
     int cw = g_ui.scrW - 40, ch = g_ui.scrH - 40, tw = cw - 24;
     lv_obj_t *c = mkCard(scr_setup, 20, 20, cw, ch);
-    lv_obj_set_style_border_color(c, COL(th.blue), 0);
-    lv_obj_set_style_border_opa(c, LV_OPA_40, 0);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(c, 6, 0);
     mkLabel(c, &lv_font_montserrat_28, th.blue, LV_SYMBOL_WIFI);
 
-    lv_obj_t *st = mkLabel(c, g_ui.portrait ? F16 : F20, th.text, T(S_WIFI_SETUP));
-    lv_obj_set_width(st, tw);
-    lv_label_set_long_mode(st, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(st, LV_TEXT_ALIGN_CENTER, 0);
+    mkText(c, g_ui.portrait ? F16 : F20, th.text, T(S_WIFI_SETUP), tw);
 
-    lv_obj_t *s1 = mkLabel(c, F12, th.subtext0, T(S_SETUP_STEP1));
-    lv_obj_set_width(s1, tw);
-    lv_label_set_long_mode(s1, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s1, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_setup_ap = mkLabel(c, F16, th.yellow, AP_NAME);
+    auto styleSetupPill = [&](lv_obj_t *l) {
+        lv_obj_set_style_bg_color(l, COL(th.surface0), 0);
+        lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(l, 8, 0);
+        lv_obj_set_style_pad_hor(l, 10, 0);
+        lv_obj_set_style_pad_ver(l, 3, 0);
+        lv_obj_set_style_border_width(l, 1, 0);
+        lv_obj_set_style_border_color(l, COL(th.surface1), 0);
+    };
+    mkText(c, F12, th.subtext0, T(S_SETUP_STEP1), tw);
+    styleSetupPill(mkLabel(c, F16, th.yellow, AP_NAME));
 
-    lv_obj_t *s2 = mkLabel(c, F12, th.subtext0, T(S_SETUP_STEP2));
-    lv_obj_set_width(s2, tw);
-    lv_label_set_long_mode(s2, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s2, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_setup_ip = mkLabel(c, F16, th.green, AP_IP);
+    mkText(c, F12, th.subtext0, T(S_SETUP_STEP2), tw);
+    styleSetupPill(mkLabel(c, F16, th.green, AP_IP));
 }
 
 void rebuildScreenList(const uint8_t order[SCREEN_COUNT], uint8_t mask) {
@@ -481,12 +480,43 @@ lv_obj_t *mkCard(lv_obj_t *parent, int x, int y, int w, int h) {
     return o;
 }
 
+void onTap(lv_obj_t *card, lv_event_cb_t cb, void *user) {
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(card, COL(g_ui.th.surface0), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(card, cb, LV_EVENT_CLICKED, user);
+}
+
+lv_obj_t *mkModalCard(lv_obj_t *parent, int w, int h, uint32_t border) {
+    lv_obj_t *c = mkCard(parent, 0, 0, w, h);
+    lv_obj_center(c);
+    lv_obj_set_style_radius(c, 12, 0);
+    lv_obj_set_style_border_color(c, COL(border), 0);
+    lv_obj_set_style_border_width(c, 2, 0);
+    lv_obj_set_style_shadow_color(c, COL(0x000000), 0);
+    lv_obj_set_style_shadow_width(c, 28, 0);
+    lv_obj_set_style_shadow_opa(c, LV_OPA_80, 0);
+    return c;
+}
+
 lv_obj_t *mkLabel(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text) {
     lv_obj_t *l = lv_label_create(parent);
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, COL(color), 0);
     lv_label_set_text(l, text);
     return l;
+}
+
+lv_obj_t *mkText(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text, int w) {
+    lv_obj_t *l = mkLabel(parent, font, color, text);
+    lv_obj_set_width(l, w);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    return l;
+}
+
+void del(lv_obj_t *&obj) {
+    if (obj) lv_obj_delete(obj);
+    obj = nullptr;
 }
 
 lv_obj_t *mkBar(lv_obj_t *parent, int w, int h, uint32_t c1, uint32_t c2) {
@@ -539,54 +569,44 @@ lv_obj_t *mkOverlay(lv_obj_t *tile, uint32_t accent, const char *icon, const cha
                     lv_obj_t **ipLabel, const char *hint) {
     int ow = g_ui.scrW - 10, oh = g_ui.workH - 10, tw = ow - 20;
     lv_obj_t *o = mkCard(tile, 5, 5, ow, oh);
-    lv_obj_set_style_border_color(o, COL(accent), 0);
-    lv_obj_set_style_border_opa(o, LV_OPA_40, 0);
     lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(o, 6, 0);
 
     lv_obj_t *ic = mkLabel(o, &lv_font_montserrat_28, accent, icon);
     lv_obj_set_style_pad_bottom(ic, 2, 0);
-    lv_obj_t *tl = mkLabel(o, g_ui.portrait ? F16 : F20, g_ui.th.text, title);
-    lv_obj_set_width(tl, tw);
-    lv_label_set_long_mode(tl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
-    *ipLabel = mkLabel(o, F14, g_ui.th.blue, "");
-    lv_obj_set_width(*ipLabel, tw);
-    lv_label_set_long_mode(*ipLabel, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(*ipLabel, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t *h = mkLabel(o, F12, g_ui.th.subtext0, hint);
-    lv_obj_set_width(h, tw);
-    lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+    mkText(o, g_ui.portrait ? F16 : F20, g_ui.th.text, title, tw);
+    *ipLabel = mkText(o, F14, g_ui.th.blue, "", tw);
+    mkText(o, F12, g_ui.th.subtext0, hint, tw);
     return o;
 }
 
 lv_obj_t *openChartModal(uint32_t borderCol, const char *title, const char *rightTxt, uint32_t rightCol) {
-    if (g_ui.chartBox) {
-        lv_obj_delete(g_ui.chartBox);
-        g_ui.chartBox = nullptr;
-    }
-    g_ui.chartBox = mkCard(lv_layer_top(), 0, 0, g_ui.scrW - 14, g_ui.scrH - 22);
-    lv_obj_center(g_ui.chartBox);
-    lv_obj_set_style_pad_all(g_ui.chartBox, 10, 0);
-    lv_obj_set_style_border_color(g_ui.chartBox, COL(borderCol), 0);
-    lv_obj_set_style_border_width(g_ui.chartBox, 2, 0);
-    lv_obj_set_style_shadow_color(g_ui.chartBox, COL(0x000000), 0);
-    lv_obj_set_style_shadow_width(g_ui.chartBox, 28, 0);
-    lv_obj_set_style_shadow_opa(g_ui.chartBox, LV_OPA_80, 0);
+    del(g_ui.chartBox);
+    g_ui.chartBox = mkBox(lv_layer_top());
+    lv_obj_set_size(g_ui.chartBox, g_ui.scrW, g_ui.scrH);
+    lv_obj_set_pos(g_ui.chartBox, 0, 0);
+    lv_obj_set_style_bg_color(g_ui.chartBox, COL(0x000000), 0);
+    lv_obj_set_style_bg_opa(g_ui.chartBox, LV_OPA_60, 0);
     lv_obj_add_flag(g_ui.chartBox, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(g_ui.chartBox, closeChartCb, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *t = mkLabel(g_ui.chartBox, g_ui.portrait ? F12 : F14, g_ui.th.text, title);
+    lv_obj_t *card = mkModalCard(g_ui.chartBox, g_ui.scrW - 14, g_ui.scrH - 22, borderCol);
+    lv_obj_set_style_pad_all(card, 10, 0);
+
+    lv_obj_t *t = mkLabel(card, g_ui.portrait ? F12 : F14, g_ui.th.text, title);
     lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, -2);
     if (rightTxt && rightTxt[0]) {
-        lv_obj_t *r = mkLabel(g_ui.chartBox, g_ui.portrait ? F12 : F14, rightCol, rightTxt);
+        lv_obj_t *r = mkLabel(card, g_ui.portrait ? F12 : F14, rightCol, rightTxt);
         lv_obj_align(r, LV_ALIGN_TOP_RIGHT, 0, -2);
     }
-    lv_obj_t *hint = mkLabel(g_ui.chartBox, F12, g_ui.th.overlay0, T(S_TAP_CLOSE));
+    lv_obj_t *hint = mkLabel(card, F12, g_ui.th.overlay0, T(S_TAP_CLOSE));
     lv_obj_align(hint, LV_ALIGN_BOTTOM_RIGHT, 0, 2);
-    return g_ui.chartBox;
+    return card;
+}
+
+void mkChartNote(lv_obj_t *box, const char *text) {
+    lv_obj_center(mkText(box, F14, g_ui.th.subtext0, text, g_ui.scrW - 38));
 }
 
 void addChartAxes(lv_obj_t *box, int chX, int chY, int chW, int chH,
@@ -701,18 +721,9 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
         lv_timer_delete(s_ipTimer);
         s_ipTimer = nullptr;
     }
-    if (g_ui.chartBox) {
-        lv_obj_delete(g_ui.chartBox);
-        g_ui.chartBox = nullptr;
-    }
-    if (s_pairBox) {
-        lv_obj_delete(s_pairBox);
-        s_pairBox = nullptr;
-    }
-    if (s_otaBox) {
-        lv_obj_delete(s_otaBox);
-        s_otaBox = s_otaBar = s_otaPctLbl = nullptr;
-    }
+    del(g_ui.chartBox);
+    del(s_pairBox);
+    del(s_otaBox);
 
     initStyles();
     lv_anim_delete(scr_main, nullptr);
@@ -734,16 +745,14 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     return true;
 }
 
-void uiShowSetupScreen(const char *apName, const char *apIp) {
-    if (lbl_setup_ap) lv_label_set_text(lbl_setup_ap, apName);
-    if (lbl_setup_ip) lv_label_set_text(lbl_setup_ip, apIp);
-    lv_screen_load_anim(scr_setup, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
+void uiShowSetupScreen() {
+    lv_screen_load_anim(scr_setup, LV_SCR_LOAD_ANIM_FADE_IN, 250, 0, false);
 }
 
 void uiShowMainScreen() {
     s_nightActive = false;
     if (lv_screen_active() != scr_main) {
-        lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
+        lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_IN, 250, 0, false);
     }
 }
 
@@ -762,7 +771,7 @@ void uiTick() {
             strftime(buf, sizeof(buf), "%H:%M", &t);
             if (sb_time) lv_label_set_text(sb_time, buf);
             if (n_clock) lv_label_set_text(n_clock, buf);
-            snprintf(buf, sizeof(buf), "%02d %s %d", t.tm_mday, i18nMonthDate(t.tm_mon), t.tm_year + 1900);
+            snprintf(buf, sizeof(buf), "%s, %d %s", i18nWeekdayShort(t.tm_wday), t.tm_mday, i18nMonthDate(t.tm_mon));
             if (n_date) lv_label_set_text(n_date, buf);
         }
         uiWeatherClockTick(t, secChg, minChg);
@@ -830,31 +839,26 @@ void uiAutoScreen(int screen, bool enabled) {
 }
 
 void uiShowPairCode(const char *code) {
-    if (s_pairBox) {
-        lv_obj_delete(s_pairBox);
-        s_pairBox = nullptr;
-    }
+    del(s_pairBox);
     if (!code || strlen(code) < 4) return;
     const ThemePalette &th = g_ui.th;
-    s_pairBox = mkCard(lv_layer_top(), 0, 0, g_ui.portrait ? 222 : 270, 160);
-    lv_obj_center(s_pairBox);
-    lv_obj_set_style_border_color(s_pairBox, COL(th.mauve), 0);
-    lv_obj_set_style_border_width(s_pairBox, 2, 0);
-    lv_obj_set_style_shadow_color(s_pairBox, COL(th.crust), 0);
-    lv_obj_set_style_shadow_width(s_pairBox, 30, 0);
-    lv_obj_set_style_shadow_opa(s_pairBox, LV_OPA_80, 0);
-    lv_obj_set_flex_flow(s_pairBox, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_pairBox, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_pairBox, 4, 0);
-    mkLabel(s_pairBox, g_ui.portrait ? F16 : F20, th.text, T(S_PAIR_TITLE));
+    s_pairBox = mkBox(lv_layer_top());
+    lv_obj_set_size(s_pairBox, g_ui.scrW, g_ui.scrH);
+    lv_obj_set_pos(s_pairBox, 0, 0);
+    lv_obj_set_style_bg_color(s_pairBox, COL(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_pairBox, LV_OPA_60, 0);
+    lv_obj_add_flag(s_pairBox, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *card = mkModalCard(s_pairBox, g_ui.portrait ? 222 : 270, 160, th.mauve);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(card, 4, 0);
+    mkLabel(card, g_ui.portrait ? F16 : F20, th.text, T(S_PAIR_TITLE));
     char spaced[12];
     snprintf(spaced, sizeof(spaced), "%c %c %c %c", code[0], code[1], code[2], code[3]);
-    lv_obj_t *c = mkLabel(s_pairBox, &lv_font_montserrat_44, th.yellow, spaced);
+    lv_obj_t *c = mkLabel(card, &lv_font_montserrat_44, th.yellow, spaced);
     lv_obj_set_style_text_letter_space(c, g_ui.portrait ? 0 : 2, 0);
-    lv_obj_t *h = mkLabel(s_pairBox, F12, th.subtext0, T(S_PAIR_HINT));
-    lv_obj_set_width(h, g_ui.portrait ? 196 : 230);
-    lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+    mkText(card, F12, th.subtext0, T(S_PAIR_HINT), g_ui.portrait ? 196 : 230);
 }
 
 uint8_t uiTakeRefreshMask() {
@@ -865,10 +869,7 @@ uint8_t uiTakeRefreshMask() {
 
 void uiSetOtaProgress(bool active, uint8_t pct) {
     if (!active) {
-        if (s_otaBox) {
-            lv_obj_delete(s_otaBox);
-            s_otaBox = s_otaBar = s_otaPctLbl = nullptr;
-        }
+        del(s_otaBox);
         return;
     }
     const ThemePalette &th = g_ui.th;
@@ -879,13 +880,7 @@ void uiSetOtaProgress(bool active, uint8_t pct) {
         lv_obj_set_style_bg_color(s_otaBox, COL(0x000000), 0);
         lv_obj_set_style_bg_opa(s_otaBox, LV_OPA_70, 0);
         lv_obj_add_flag(s_otaBox, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *card = mkCard(s_otaBox, 0, 0, g_ui.portrait ? 222 : 270, 146);
-        lv_obj_center(card);
-        lv_obj_set_style_border_color(card, COL(th.blue), 0);
-        lv_obj_set_style_border_width(card, 2, 0);
-        lv_obj_set_style_shadow_color(card, COL(th.crust), 0);
-        lv_obj_set_style_shadow_width(card, 30, 0);
-        lv_obj_set_style_shadow_opa(card, LV_OPA_80, 0);
+        lv_obj_t *card = mkModalCard(s_otaBox, g_ui.portrait ? 222 : 270, 146, th.blue);
         lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_row(card, 10, 0);
@@ -906,7 +901,7 @@ void uiSetNight(bool on, uint32_t wakeMs) {
         if (s_nightActive) {
             s_nightActive = false;
             if (lv_screen_active() == scr_night) {
-                lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
+                lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_IN, 250, 0, false);
             }
         }
         return;
@@ -915,12 +910,9 @@ void uiSetNight(bool on, uint32_t wakeMs) {
     s_nightAwake = false;
     if (!s_nightActive) {
         s_nightActive = true;
-        if (g_ui.chartBox) {
-            lv_obj_delete(g_ui.chartBox);
-            g_ui.chartBox = nullptr;
-        }
+        del(g_ui.chartBox);
         if (lv_screen_active() == scr_main) {
-            lv_screen_load_anim(scr_night, LV_SCREEN_LOAD_ANIM_FADE_IN, 350, 0, false);
+            lv_screen_load_anim(scr_night, LV_SCR_LOAD_ANIM_FADE_IN, 350, 0, false);
         }
     }
 }

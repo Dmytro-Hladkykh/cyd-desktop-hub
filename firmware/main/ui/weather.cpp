@@ -6,9 +6,11 @@ namespace {
 
 enum WxKind { WX_CLEAR, WX_PARTLY, WX_CLOUDY, WX_FOG, WX_DRIZZLE, WX_RAIN, WX_SNOW, WX_THUNDER };
 
-lv_obj_t *w_city = nullptr, *w_clock = nullptr, *w_secbar = nullptr, *w_wday = nullptr, *w_date = nullptr;
-lv_obj_t *w_temp = nullptr, *w_feels = nullptr, *w_icon = nullptr, *w_meta = nullptr;
-lv_obj_t *f_day[3]{}, *f_icon[3]{}, *f_temp[3]{};
+struct Widgets {
+    lv_obj_t *city, *clock, *secbar, *wday, *date;
+    lv_obj_t *temp, *feels, *icon, *meta;
+    lv_obj_t *f_day[3], *f_icon[3], *f_tmax[3], *f_tmin[3];
+} S;
 
 int s_wxLastCode = -1, s_wxLastDay = -1, s_wxPrevSec = -1;
 int s_fLastCode[3] = {-1, -1, -1};
@@ -123,142 +125,90 @@ void drawWeatherIcon(lv_obj_t *box, int code, bool day, int sz) {
 }  // namespace
 
 void uiWeatherReset() {
-    w_city = w_clock = w_secbar = w_wday = w_date = nullptr;
-    w_temp = w_feels = w_icon = w_meta = nullptr;
-    for (int i = 0; i < 3; ++i) f_day[i] = f_icon[i] = f_temp[i] = nullptr;
     s_wxLastCode = s_wxLastDay = s_wxPrevSec = -1;
     s_fLastCode[0] = s_fLastCode[1] = s_fLastCode[2] = -1;
+    S = Widgets{};
 }
 
 void uiWeatherBuild(lv_obj_t *tile) {
     const ThemePalette &th = g_ui.th;
-    if (g_ui.portrait) {
-        lv_obj_t *c = mkCard(tile, 5, 5, 230, 108);
-        w_city = mkLabel(c, F12, th.subtext0, LV_SYMBOL_GPS " ---");
-        lv_obj_set_width(w_city, 212);
-        lv_label_set_long_mode(w_city, LV_LABEL_LONG_DOT);
-        lv_obj_align(w_city, LV_ALIGN_TOP_LEFT, 0, -2);
+    lv_obj_t *c = mkCard(tile, pl(5, 7), pl(5, 7), pl(230, 150), pl(108, 170));
+    S.city = mkLabel(c, F12, th.subtext0, LV_SYMBOL_GPS " ---");
+    lv_obj_set_width(S.city, pl(212, 134));
+    lv_label_set_long_mode(S.city, LV_LABEL_LONG_DOT);
+    lv_obj_align(S.city, LV_ALIGN_TOP_LEFT, 0, pl(-2, 0));
+    S.clock = mkLabel(c, &lv_font_montserrat_44, th.text, "--:--");
+    lv_obj_set_style_text_letter_space(S.clock, -1, 0);
+    lv_obj_align(S.clock, LV_ALIGN_TOP_MID, 0, pl(14, 22));
+    S.secbar = mkBar(c, pl(150, 112), 4, th.blue, th.sky);
+    lv_bar_set_range(S.secbar, 0, 59);
+    lv_obj_align(S.secbar, LV_ALIGN_TOP_MID, 0, pl(64, 76));
+    S.wday = mkLabel(c, pl(F14, F16), th.yellow, "---");
+    lv_obj_align(S.wday, pl(LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_TOP_MID), pl(2, 0), pl(2, 94));
+    S.date = mkLabel(c, F12, th.subtext0, "--");
+    lv_obj_align(S.date, pl(LV_ALIGN_BOTTOM_RIGHT, LV_ALIGN_TOP_MID), pl(-2, 0), pl(1, 118));
 
-        w_clock = mkLabel(c, &lv_font_montserrat_44, th.text, "--:--");
-        lv_obj_set_style_text_letter_space(w_clock, -1, 0);
-        lv_obj_align(w_clock, LV_ALIGN_TOP_MID, 0, 14);
+    lv_obj_t *n = mkCard(tile, pl(5, 163), pl(118, 7), pl(230, 150), pl(68, 82));
+    S.temp = mkLabel(n, &lv_font_montserrat_28, th.text, "--\xC2\xB0");
+    lv_obj_align(S.temp, LV_ALIGN_TOP_LEFT, 0, -4);
+    S.feels = mkLabel(n, F12, th.subtext0, "");
+    lv_obj_set_width(S.feels, pl(96, 88));
+    lv_label_set_long_mode(S.feels, LV_LABEL_LONG_DOT);
+    lv_obj_align(S.feels, LV_ALIGN_TOP_LEFT, pl(72, 0), pl(4, 28));
+    S.meta = mkLabel(n, F12, th.subtext0, "");
+    lv_obj_set_width(S.meta, pl(210, 132));
+    lv_label_set_long_mode(S.meta, LV_LABEL_LONG_DOT);
+    lv_obj_align(S.meta, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+    S.icon = mkBox(n);
+    lv_obj_set_size(S.icon, 40, 40);
+    lv_obj_align(S.icon, LV_ALIGN_TOP_RIGHT, pl(0, 2), -2);
 
-        w_secbar = mkBar(c, 150, 4, th.blue, th.sky);
-        lv_bar_set_range(w_secbar, 0, 59);
-        lv_obj_align(w_secbar, LV_ALIGN_TOP_MID, 0, 64);
-
-        w_wday = mkLabel(c, F14, th.yellow, "---");
-        lv_obj_align(w_wday, LV_ALIGN_BOTTOM_LEFT, 2, 2);
-
-        w_date = mkLabel(c, F12, th.subtext0, "--");
-        lv_obj_align(w_date, LV_ALIGN_BOTTOM_RIGHT, -2, 1);
-
-        lv_obj_t *n = mkCard(tile, 5, 118, 230, 68);
-        w_temp = mkLabel(n, &lv_font_montserrat_28, th.text, "--\xC2\xB0");
-        lv_obj_align(w_temp, LV_ALIGN_TOP_LEFT, 0, -4);
-        w_feels = mkLabel(n, F12, th.subtext0, "");
-        lv_obj_set_width(w_feels, 102);
-        lv_label_set_long_mode(w_feels, LV_LABEL_LONG_DOT);
-        lv_obj_align(w_feels, LV_ALIGN_TOP_LEFT, 74, 4);
-        w_meta = mkLabel(n, F12, th.subtext0, "");
-        lv_obj_set_width(w_meta, 210);
-        lv_label_set_long_mode(w_meta, LV_LABEL_LONG_DOT);
-        lv_obj_align(w_meta, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-        w_icon = mkBox(n);
-        lv_obj_set_size(w_icon, 40, 40);
-        lv_obj_align(w_icon, LV_ALIGN_TOP_RIGHT, 0, -2);
-
-        lv_obj_t *f = mkCard(tile, 5, 191, 230, 68);
-        lv_obj_set_style_pad_hor(f, 4, 0);
-        lv_obj_set_style_pad_ver(f, 6, 0);
-        for (int i = 0; i < 3; ++i) {
-            lv_obj_t *col = mkBox(f);
-            lv_obj_set_size(col, 72, 54);
-            lv_obj_set_pos(col, i * 74, 0);
-            if (i > 0) {
-                lv_obj_set_style_border_side(col, LV_BORDER_SIDE_LEFT, 0);
-                lv_obj_set_style_border_color(col, COL(th.surface0), 0);
-                lv_obj_set_style_border_width(col, 1, 0);
-            }
-            f_day[i] = mkLabel(col, F12, th.subtext0, "---");
-            lv_obj_align(f_day[i], LV_ALIGN_TOP_MID, 0, 0);
-            f_icon[i] = mkBox(col);
-            lv_obj_set_size(f_icon[i], 20, 20);
-            lv_obj_align(f_icon[i], LV_ALIGN_TOP_MID, 0, 15);
-            f_temp[i] = mkLabel(col, F12, th.text, "--");
-            lv_obj_align(f_temp[i], LV_ALIGN_BOTTOM_MID, 0, 2);
-        }
-        return;
-    }
-
-    lv_obj_t *c = mkCard(tile, 7, 7, 150, 170);
-    w_city = mkLabel(c, F12, th.subtext0, LV_SYMBOL_GPS " ---");
-    lv_obj_set_width(w_city, 134);
-    lv_label_set_long_mode(w_city, LV_LABEL_LONG_DOT);
-    lv_obj_align(w_city, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    w_clock = mkLabel(c, &lv_font_montserrat_44, th.text, "--:--");
-    lv_obj_set_style_text_letter_space(w_clock, -1, 0);
-    lv_obj_align(w_clock, LV_ALIGN_TOP_MID, 0, 22);
-
-    w_secbar = mkBar(c, 112, 4, th.blue, th.sky);
-    lv_bar_set_range(w_secbar, 0, 59);
-    lv_obj_align(w_secbar, LV_ALIGN_TOP_MID, 0, 76);
-
-    w_wday = mkLabel(c, F16, th.yellow, "---");
-    lv_obj_align(w_wday, LV_ALIGN_TOP_MID, 0, 94);
-
-    w_date = mkLabel(c, F12, th.subtext0, "--");
-    lv_obj_align(w_date, LV_ALIGN_TOP_MID, 0, 118);
-
-    lv_obj_t *n = mkCard(tile, 163, 7, 150, 82);
-    w_temp = mkLabel(n, &lv_font_montserrat_28, th.text, "--\xC2\xB0");
-    lv_obj_align(w_temp, LV_ALIGN_TOP_LEFT, 0, -4);
-    w_feels = mkLabel(n, F12, th.subtext0, "");
-    lv_obj_set_width(w_feels, 96);
-    lv_label_set_long_mode(w_feels, LV_LABEL_LONG_DOT);
-    lv_obj_align(w_feels, LV_ALIGN_TOP_LEFT, 0, 28);
-    w_meta = mkLabel(n, F12, th.subtext0, "");
-    lv_obj_set_width(w_meta, 132);
-    lv_label_set_long_mode(w_meta, LV_LABEL_LONG_DOT);
-    lv_obj_align(w_meta, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-    w_icon = mkBox(n);
-    lv_obj_set_size(w_icon, 40, 40);
-    lv_obj_align(w_icon, LV_ALIGN_TOP_RIGHT, 2, -2);
-
-    lv_obj_t *f = mkCard(tile, 163, 95, 150, 82);
-    lv_obj_set_style_pad_hor(f, 3, 0);
+    lv_obj_t *f = mkCard(tile, pl(5, 163), pl(191, 95), pl(230, 150), pl(68, 82));
+    lv_obj_set_style_pad_hor(f, pl(4, 3), 0);
+    lv_obj_set_style_pad_ver(f, pl(5, 6), 0);
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *col = mkBox(f);
-        lv_obj_set_size(col, 47, 66);
-        lv_obj_set_pos(col, i * 48, 0);
+        lv_obj_set_size(col, pl(72, 47), pl(54, 66));
+        lv_obj_set_pos(col, i * pl(74, 48), 0);
         if (i > 0) {
             lv_obj_set_style_border_side(col, LV_BORDER_SIDE_LEFT, 0);
             lv_obj_set_style_border_color(col, COL(th.surface0), 0);
             lv_obj_set_style_border_width(col, 1, 0);
         }
-        f_day[i] = mkLabel(col, F12, th.subtext0, "---");
-        lv_obj_align(f_day[i], LV_ALIGN_TOP_MID, 0, 0);
-        f_icon[i] = mkBox(col);
-        lv_obj_set_size(f_icon[i], 20, 20);
-        lv_obj_align(f_icon[i], LV_ALIGN_TOP_MID, 0, 19);
-        f_temp[i] = mkLabel(col, F12, th.text, "--");
-        lv_obj_align(f_temp[i], LV_ALIGN_TOP_MID, 0, 46);
+        S.f_day[i] = mkLabel(col, F12, th.subtext0, "---");
+        lv_obj_align(S.f_day[i], LV_ALIGN_TOP_MID, 0, 0);
+        S.f_icon[i] = mkBox(col);
+        lv_obj_set_size(S.f_icon[i], 20, 20);
+        lv_obj_align(S.f_icon[i], LV_ALIGN_TOP_MID, 0, pl(15, 14));
+        if (g_ui.portrait) {
+            lv_obj_t *trow = mkBox(col);
+            lv_obj_set_size(trow, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(trow, LV_FLEX_FLOW_ROW);
+            lv_obj_set_style_pad_column(trow, 4, 0);
+            lv_obj_align(trow, LV_ALIGN_BOTTOM_MID, 0, 1);
+            S.f_tmax[i] = mkLabel(trow, F12, th.text, "--");
+            S.f_tmin[i] = mkLabel(trow, F12, th.subtext0, "--");
+        } else {
+            S.f_tmax[i] = mkLabel(col, F12, th.text, "--");
+            lv_obj_align(S.f_tmax[i], LV_ALIGN_TOP_MID, 0, 36);
+            S.f_tmin[i] = mkLabel(col, F12, th.subtext0, "--");
+            lv_obj_align(S.f_tmin[i], LV_ALIGN_TOP_MID, 0, 50);
+        }
     }
 }
 
 void uiWeatherClockTick(const struct tm &t, bool secChanged, bool minChanged) {
-    if (secChanged && w_secbar) {
-        lv_bar_set_value(w_secbar, t.tm_sec, (s_wxPrevSec >= 0 && t.tm_sec > s_wxPrevSec) ? LV_ANIM_ON : LV_ANIM_OFF);
+    if (secChanged && S.secbar) {
+        lv_bar_set_value(S.secbar, t.tm_sec, (s_wxPrevSec >= 0 && t.tm_sec > s_wxPrevSec) ? LV_ANIM_ON : LV_ANIM_OFF);
         s_wxPrevSec = t.tm_sec;
     }
     if (minChanged) {
         char buf[32];
         strftime(buf, sizeof(buf), "%H:%M", &t);
-        if (w_clock) lv_label_set_text(w_clock, buf);
-        if (w_wday) lv_label_set_text(w_wday, i18nWeekdayLong(t.tm_wday));
+        if (S.clock) lv_label_set_text(S.clock, buf);
+        if (S.wday) lv_label_set_text(S.wday, i18nWeekdayLong(t.tm_wday));
         snprintf(buf, sizeof(buf), "%02d %s %d", t.tm_mday, i18nMonthDate(t.tm_mon), t.tm_year + 1900);
-        if (w_date) lv_label_set_text(w_date, buf);
+        if (S.date) lv_label_set_text(S.date, buf);
     }
 }
 
@@ -274,37 +224,36 @@ void uiSetWeather(const WeatherData &w, const char *city) {
     }
     if (!tileBuilt(SCR_WEATHER)) return;
     snprintf(buf, sizeof(buf), LV_SYMBOL_GPS "  %s", city);
-    lv_label_set_text(w_city, buf);
+    lv_label_set_text(S.city, buf);
     if (!w.valid) {
-        if (w.error[0]) lv_label_set_text(w_feels, i18nError(w.error));
+        if (w.error[0]) lv_label_set_text(S.feels, i18nError(w.error));
         return;
     }
     fmtTemp(buf, sizeof(buf), w.temp);
-    lv_label_set_text(w_temp, buf);
+    lv_label_set_text(S.temp, buf);
     char ft[12];
     fmtTemp(ft, sizeof(ft), w.feels);
     snprintf(buf, sizeof(buf), T(S_FEELS_FMT), ft);
-    lv_label_set_text(w_feels, buf);
+    lv_label_set_text(S.feels, buf);
     snprintf(buf, sizeof(buf), T(S_WEATHER_META_FMT), w.humidity, w.wind);
-    lv_label_set_text(w_meta, buf);
+    lv_label_set_text(S.meta, buf);
 
-    if (w.code != s_wxLastCode || (int)w.isDay != s_wxLastDay) {
-        drawWeatherIcon(w_icon, w.code, w.isDay, 40);
+    if (w.code != s_wxLastCode || (int)w.is_day != s_wxLastDay) {
+        drawWeatherIcon(S.icon, w.code, w.is_day, 40);
         s_wxLastCode = w.code;
-        s_wxLastDay = w.isDay;
+        s_wxLastDay = w.is_day;
     }
 
     for (int i = 0; i < 3; ++i) {
-        const ForecastDay &d = w.days[i];
-        lv_label_set_text(f_day[i], i18nWeekdayShort(d.wday));
+        const auto &d = w.days[i];
+        lv_label_set_text(S.f_day[i], i18nWeekdayShort(d.wday));
         char mx[12], mn[12];
         fmtTemp(mx, sizeof(mx), d.tmax, false);
         fmtTemp(mn, sizeof(mn), d.tmin, false);
-        const char *sep = (!g_ui.portrait && (strlen(mx) + strlen(mn) >= 7)) ? "/" : " ";
-        snprintf(buf, sizeof(buf), "%s%s%s", mx, sep, mn);
-        lv_label_set_text(f_temp[i], buf);
+        lv_label_set_text(S.f_tmax[i], mx);
+        lv_label_set_text(S.f_tmin[i], mn);
         if (d.code != s_fLastCode[i]) {
-            drawWeatherIcon(f_icon[i], d.code, true, 20);
+            drawWeatherIcon(S.f_icon[i], d.code, true, 20);
             s_fLastCode[i] = d.code;
         }
     }

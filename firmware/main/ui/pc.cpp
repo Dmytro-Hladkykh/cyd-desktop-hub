@@ -4,10 +4,12 @@ namespace cyd::ui {
 
 namespace {
 
-struct Gauge { lv_obj_t *card, *arc, *pct, *title, *big, *sub; };
+struct Gauge { lv_obj_t *card, *arc, *pct, *title, *big, *sub; uint32_t accent; };
 Gauge g_cpu{}, g_gpu{}, g_ram{};
-lv_obj_t *n_down = nullptr, *n_up = nullptr, *n_link = nullptr;
-lv_obj_t *pc_overlay = nullptr, *pc_overlay_ip = nullptr;
+struct Widgets {
+    lv_obj_t *down, *up, *link;
+    lv_obj_t *overlay, *overlay_ip;
+} S;
 
 void arcAnimCb(void *obj, int32_t v) { lv_arc_set_value((lv_obj_t *)obj, v); }
 
@@ -65,8 +67,7 @@ void onShowTempChart(lv_event_t *) {
     }
 
     if (n < 2) {
-        lv_obj_t *em = mkLabel(box, F14, thPal.subtext0, T(S_CHART_TEMP_EMPTY));
-        lv_obj_center(em);
+        mkChartNote(box, T(S_CHART_TEMP_EMPTY));
         return;
     }
 
@@ -107,7 +108,7 @@ void onShowTempChart(lv_event_t *) {
     }
     lv_chart_refresh(ch);
 
-    char yt[12], ym[12], yb[12], xl[16], xm[16];
+    char yt[16], ym[16], yb[16], xl[16], xm[16];
     snprintf(yt, sizeof(yt), "%d\xC2\xB0", yMax);
     snprintf(ym, sizeof(ym), "%d\xC2\xB0", yMid);
     snprintf(yb, sizeof(yb), "%d\xC2\xB0", yMin);
@@ -116,7 +117,7 @@ void onShowTempChart(lv_event_t *) {
     fmtSecAgo(xm, sizeof(xm), spanSec / 2);
     addChartAxes(box, chX, chY, chW, chH, yt, ym, yb, xl, xm, T(S_CHART_NOW));
 
-    char sub[40], mcStr[12], mgStr[12];
+    char sub[40], mcStr[16], mgStr[16];
     if (maxCpu > 0) snprintf(mcStr, sizeof(mcStr), "%d\xC2\xB0", maxCpu);
     else strlcpy(mcStr, "--", sizeof(mcStr));
     if (maxGpu > 0) snprintf(mgStr, sizeof(mgStr), "%d\xC2\xB0", maxGpu);
@@ -130,6 +131,7 @@ void buildGauge(lv_obj_t *tile, int x, int y, int w, int h, uint32_t accent, con
     const ThemePalette &th = g_ui.th;
     lv_obj_t *c = mkCard(tile, x, y, w, h);
     g.card = c;
+    g.accent = accent;
     g.arc = lv_arc_create(c);
     int arcSz = g_ui.portrait ? 56 : 64;
     int arcW = g_ui.portrait ? 6 : 7;
@@ -175,17 +177,25 @@ void setGaugeTemp(Gauge &g, float load, float temp, bool approx = false) {
     if (load < 0) {
         lv_label_set_text(g.pct, "N/A");
         arcAnimateTo(g.arc, 0);
+        lv_obj_set_style_arc_color(g.arc, COL(g.accent), LV_PART_INDICATOR);
     } else {
         snprintf(buf, sizeof(buf), "%d%%", (int)std::lroundf(load));
         lv_label_set_text(g.pct, buf);
         arcAnimateTo(g.arc, (int)std::lroundf(load));
+        lv_obj_set_style_arc_color(g.arc, COL(load >= 90.0f ? th.red : g.accent), LV_PART_INDICATOR);
     }
     if (temp > 0) {
         snprintf(buf, sizeof(buf), approx ? "~%d\xC2\xB0" "C" : "%d\xC2\xB0" "C", (int)std::lroundf(temp));
+        if (!g_ui.portrait) {
+            lv_obj_set_style_text_font(g.big, strlen(buf) >= 5 ? F16 : F20, 0);
+        }
         lv_label_set_text(g.big, buf);
         uint32_t c = temp >= TEMP_HOT_C ? th.red : temp >= TEMP_WARN_C ? th.peach : th.text;
         lv_obj_set_style_text_color(g.big, COL(c), 0);
     } else {
+        if (!g_ui.portrait) {
+            lv_obj_set_style_text_font(g.big, F20, 0);
+        }
         lv_label_set_text(g.big, "--\xC2\xB0" "C");
         lv_obj_set_style_text_color(g.big, COL(th.overlay0), 0);
     }
@@ -200,10 +210,8 @@ void fmtRate(char *buf, size_t n, const char *sym, float kbs) {
 }  // namespace
 
 void uiPcReset() {
-    g_cpu = {};
-    g_gpu = {};
-    g_ram = {};
-    n_down = n_up = n_link = pc_overlay = pc_overlay_ip = nullptr;
+    g_cpu = g_gpu = g_ram = Gauge{};
+    S = Widgets{};
 }
 
 void uiPcBuild(lv_obj_t *tile) {
@@ -217,11 +225,7 @@ void uiPcBuild(lv_obj_t *tile) {
         buildGauge(tile, 163, 5, 152, 84, th.mauve, "GPU", g_gpu);
         buildGauge(tile, 5, 95, 152, 84, th.peach, "RAM", g_ram);
     }
-    for (lv_obj_t *gc : {g_cpu.card, g_gpu.card}) {
-        lv_obj_add_flag(gc, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(gc, COL(th.surface0), LV_STATE_PRESSED);
-        lv_obj_add_event_cb(gc, onShowTempChart, LV_EVENT_CLICKED, nullptr);
-    }
+    for (lv_obj_t *gc : {g_cpu.card, g_gpu.card}) onTap(gc, onShowTempChart);
     lv_label_set_text(g_cpu.sub, T(S_TEMP));
     lv_label_set_text(g_gpu.sub, T(S_TEMP));
     lv_label_set_text(g_ram.sub, T(S_GB_USED));
@@ -230,20 +234,20 @@ void uiPcBuild(lv_obj_t *tile) {
                          g_ui.portrait ? 112 : 152, g_ui.portrait ? 124 : 84);
     lv_obj_t *t = mkLabel(n, F14, th.green, T(S_NETWORK));
     lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, -2);
-    n_down = mkLabel(n, F14, th.text, LV_SYMBOL_DOWNLOAD "  --");
-    lv_obj_align(n_down, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 26 : 20);
-    n_up = mkLabel(n, F14, th.text, LV_SYMBOL_UPLOAD "  --");
-    lv_obj_align(n_up, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 50 : 38);
-    n_link = mkLabel(n, F12, th.green, "");
-    lv_obj_set_width(n_link, g_ui.portrait ? 96 : 136);
-    lv_label_set_long_mode(n_link, LV_LABEL_LONG_DOT);
-    lv_obj_align(n_link, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+    S.down = mkLabel(n, F14, th.sky, LV_SYMBOL_DOWNLOAD "  --");
+    lv_obj_align(S.down, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 26 : 20);
+    S.up = mkLabel(n, F14, th.mauve, LV_SYMBOL_UPLOAD "  --");
+    lv_obj_align(S.up, LV_ALIGN_TOP_LEFT, 0, g_ui.portrait ? 50 : 38);
+    S.link = mkLabel(n, F12, th.green, "");
+    lv_obj_set_width(S.link, g_ui.portrait ? 96 : 136);
+    lv_label_set_long_mode(S.link, LV_LABEL_LONG_DOT);
+    lv_obj_align(S.link, LV_ALIGN_BOTTOM_LEFT, 0, 2);
 
-    pc_overlay = mkOverlay(tile, th.mauve, LV_SYMBOL_USB, T(S_PC_OFFLINE), &pc_overlay_ip, T(S_PC_OFFLINE_HINT));
+    S.overlay = mkOverlay(tile, th.mauve, LV_SYMBOL_WIFI, T(S_PC_OFFLINE), &S.overlay_ip, T(S_PC_OFFLINE_HINT));
     if (g_ui.pcOnline) {
-        lv_obj_add_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(S.overlay, LV_OBJ_FLAG_HIDDEN);
     } else if (g_ui.offlineUrl[0]) {
-        lv_label_set_text(pc_overlay_ip, g_ui.offlineUrl);
+        lv_label_set_text(S.overlay_ip, g_ui.offlineUrl);
     }
 }
 
@@ -260,8 +264,8 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
         uiMediaSetOverlayIp(buf);
         uiDeckSetOverlay(true, buf);
         if (!tileBuilt(SCR_PC)) return;
-        lv_label_set_text(pc_overlay_ip, buf);
-        lv_obj_remove_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(S.overlay_ip, buf);
+        lv_obj_remove_flag(S.overlay, LV_OBJ_FLAG_HIDDEN);
         arcAnimateTo(g_cpu.arc, 0);
         arcAnimateTo(g_gpu.arc, 0);
         arcAnimateTo(g_ram.arc, 0);
@@ -269,7 +273,7 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
     }
     uiDeckSetOverlay(false, "");
     if (!tileBuilt(SCR_PC)) return;
-    lv_obj_add_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(S.overlay, LV_OBJ_FLAG_HIDDEN);
 
     setGaugeTemp(g_cpu, p.cpu, p.cpuT, p.cpuTApprox);
     setGaugeTemp(g_gpu, p.gpu, p.gpuT);
@@ -277,6 +281,7 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
     snprintf(buf, sizeof(buf), "%d%%", (int)std::lroundf(p.ram));
     lv_label_set_text(g_ram.pct, buf);
     arcAnimateTo(g_ram.arc, (int)std::lroundf(p.ram));
+    lv_obj_set_style_arc_color(g_ram.arc, COL(p.ram >= 90.0f ? g_ui.th.red : g_ram.accent), LV_PART_INDICATOR);
 
     const char *slash = strchr(p.ramGb, '/');
     if (slash) {
@@ -293,8 +298,8 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
     }
 
     fmtRate(buf, sizeof(buf), LV_SYMBOL_DOWNLOAD, p.netDown);
-    lv_label_set_text(n_down, buf);
+    lv_label_set_text(S.down, buf);
     fmtRate(buf, sizeof(buf), LV_SYMBOL_UPLOAD, p.netUp);
-    lv_label_set_text(n_up, buf);
-    lv_label_set_text(n_link, T(S_LIVE_WIFI));
+    lv_label_set_text(S.up, buf);
+    lv_label_set_text(S.link, T(S_LIVE_WIFI));
 }
