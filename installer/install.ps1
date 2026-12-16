@@ -15,12 +15,6 @@ $ExePath   = Join-Path $InstallDir "$AppName.exe"
 $Shortcut  = Join-Path ([Environment]::GetFolderPath("Programs")) "$AppName.lnk"
 $RunKey    = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $UninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CYDDesktopHub"
-$Uk = (Get-UICulture).TwoLetterISOLanguageName -eq "uk"
-
-function Say([string]$En, [string]$UkB64, [string]$Color = "Gray", [string]$Arg = "") {
-    $text = if ($Uk) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($UkB64)) } else { $En }
-    Write-Host ($text.Replace("{0}", $Arg)) -ForegroundColor $Color
-}
 
 function Stop-App {
     Get-Process -Name $AppName -ErrorAction SilentlyContinue | Stop-Process -Force -PassThru -ErrorAction SilentlyContinue | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
@@ -40,7 +34,7 @@ function Get-VerifiedApp {
     try {
         $exe = Join-Path $tmp $AssetName
         $sums = Join-Path $tmp "SHA256SUMS.txt"
-        Say "Downloading {0}..." "0JfQsNCy0LDQvdGC0LDQttGD0Y4gezB9Li4u" "Gray" $AppName
+        Write-Host "Downloading $AppName..." -ForegroundColor Gray
         Get-Asset $AssetName $exe
         Get-Asset "SHA256SUMS.txt" $sums
         $line = Get-Content -LiteralPath $sums | Where-Object { $_ -match ("\s\*?" + [regex]::Escape($AssetName) + "$") } | Select-Object -First 1
@@ -51,7 +45,7 @@ function Get-VerifiedApp {
         if ($actual -ne $expected) {
             throw "Checksum mismatch for $AssetName (expected $expected, got $actual). Nothing was installed."
         }
-        Say "Checksum OK." "0JrQvtC90YLRgNC+0LvRjNC90LAg0YHRg9C80LAg0LfQsdGW0LPQsNGU0YLRjNGB0Y8u" "DarkGreen"
+        Write-Host "Checksum OK." -ForegroundColor DarkGreen
         return $exe
     } catch {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -120,15 +114,15 @@ Remove-Item -LiteralPath '$qDir' -Recurse -Force
         New-ItemProperty -Path $UninstKey -Name $k -Value $props[$k] -PropertyType $type -Force | Out-Null
     }
 
-    Say "CYD Desktop Hub installed to {0}" "Q1lEIERlc2t0b3AgSHViINCy0YHRgtCw0L3QvtCy0LvQtdC90L4g0LIgezB9" "Green" $InstallDir
+    Write-Host "CYD Desktop Hub installed to $InstallDir" -ForegroundColor Green
     if ($freshInstall) {
-        Say "Start menu shortcut created, starts with Windows." "0K/RgNC70LjQuiDRgyDQvNC10L3RjiDCq9Cf0YPRgdC6wrsg0YHRgtCy0L7RgNC10L3Qviwg0LfQsNC/0YPRgdC60LDRlNGC0YzRgdGPINGA0LDQt9C+0Lwg0LcgV2luZG93cy4=" "Green"
+        Write-Host "Start menu shortcut created, starts with Windows." -ForegroundColor Green
     } else {
-        Say "Start menu shortcut updated (autostart setting preserved)." "0K/RgNC70LjQuiDRgyDQvNC10L3RjiDCq9Cf0YPRgdC6wrsg0L7QvdC+0LLQu9C10L3QviAo0LDQstGC0L7Qt9Cw0L/Rg9GB0Log0LfQsdC10YDQtdC20LXQvdC+KS4=" "Green"
+        Write-Host "Start menu shortcut updated (autostart setting preserved)." -ForegroundColor Green
     }
     if (-not $NoLaunch) {
         Start-Process -FilePath $ExePath
-        Say "The app is starting - look for its icon in the tray." "0JfQsNGB0YLQvtGB0YPQvdC+0Log0LfQsNC/0YPRgdC60LDRlNGC0YzRgdGPIOKAlCDRiNGD0LrQsNC50YLQtSDQudC+0LPQviDQt9C90LDRh9C+0Log0YMg0YLRgNC10Zcu" "Cyan"
+        Write-Host "The app is starting - look for its icon in the tray." -ForegroundColor Cyan
     }
 }
 
@@ -138,12 +132,12 @@ function Uninstall-App {
     Remove-Item -LiteralPath $Shortcut -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $UninstKey -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-    Say "CYD Desktop Hub removed. Settings in %APPDATA%\CYD Desktop Hub were kept." "Q1lEIERlc2t0b3AgSHViINCy0LjQtNCw0LvQtdC90L4uINCd0LDQu9Cw0YjRgtGD0LLQsNC90L3RjyDQsiAlQVBQREFUQSVcQ1lEIERlc2t0b3AgSHViINC30LHQtdGA0LXQttC10L3Qvi4=" "Green"
+    Write-Host "CYD Desktop Hub removed. Settings in %APPDATA%\CYD Desktop Hub were kept." -ForegroundColor Green
 }
 
 try {
     if ($Uninstall) { Uninstall-App } else { Install-App }
 } catch {
-    Say "Installation failed: {0}" "0J/QvtC80LjQu9C60LAg0LLRgdGC0LDQvdC+0LLQu9C10L3QvdGPOiB7MH0=" "Red" $_.Exception.Message
+    Write-Host "Installation failed: $($_.Exception.Message)" -ForegroundColor Red
     if ($PSScriptRoot) { exit 1 }
 }

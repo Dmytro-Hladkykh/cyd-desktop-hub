@@ -17,9 +17,9 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 - **Themes & Custom Color Palette:** pick from 4 preset themes (*Catppuccin*, *VALORANT*, *Pure Black*, *Nord*) or create your own **Custom** palette with 5 colors in the Windows app.
 - **4-Way Rotation (`0° / 90° / 180° / 270°`):** vertical modes (`90°` / `270°`) automatically adapt every screen, chart, Night Clock, and modal to a crisp `240×320` portrait layout with automatic touch remapping.
 - **Night Clock & Auto-Dim:** uses the onboard light sensor to dim the screen in the evening or switch to a pure-black, large-digit **Night Clock** in a dark room with configurable night brightness (`1%–50%`, tap to wake for 30 s). Optionally (on by default) the display also switches to the Night Clock a minute after the PC turns off; a tap brings the normal screens back for 5 minutes. With Auto-Dim on, the Night Clock follows the room light.
-- **v2 Architecture (Native `esp_http_server` + WebSocket + Hybrid TLS):** persistent WebSocket link between the PC companion and ESP32 gives **<10 ms** button response, binary RGB565 album art & custom icon uploads, and offloads Weather/Tickers/VALORANT HTTPS fetches onto the PC with full TLS (while ESP32 still fetches Weather & Tickers autonomously when your PC is off).
+- **Native ESP-IDF firmware (`esp_http_server` + WebSocket + Hybrid TLS):** persistent WebSocket link between the PC companion and ESP32 gives **<10 ms** button response, binary RGB565 album art & custom icon uploads, and offloads Weather/Tickers/VALORANT HTTPS fetches onto the PC with full TLS (while ESP32 still fetches Weather & Tickers autonomously when your PC is off).
 - **Mini Web Panel & Wireless OTA:** lightweight built-in SoftAP Wi-Fi setup (`CYD-Desktop-Setup`), device diagnostics (RSSI, Wi-Fi drops, Crash Log), touch calibration, and raw-binary **Web OTA** with ESP-IDF rollback protection (`http://cyd-desktop-hub.local/`).
-- **Native Windows Companion App (Rust):** single ~5 MB `.exe` dark control center + system tray app (0% GPU when hidden) with all board settings (location, themes/palette, 4-way rotation, screen order, Macro Pad + custom icon uploader, tickers, Riot ID / HenrikDev key kept strictly on PC), plus collapsible optional Discord RPC & VALORANT Live integrations (both off by default).
+- **Native Windows Companion App (Rust):** single ~5 MB `.exe` dark control center + system tray app (0% GPU when hidden) with all board settings (location, themes/palette, 4-way rotation, screen order, Macro Pad + custom icon uploader, tickers, Riot ID / HenrikDev key kept strictly on PC), plus optional Discord and live VALORANT match integrations (both off by default).
 
 ![Portrait Mode](docs/portrait.png)
 ![Charts](docs/charts.png)
@@ -27,9 +27,11 @@ A smart desktop companion display for **ESP32-2432S028R (Cheap Yellow Display)**
 ## Quick Start
 
 1. **Flash the firmware.**
-   Download `cyd-desktop-hub-cyd2usb-full.bin` (2-USB board) or `cyd-desktop-hub-cyd-full.bin` (1-USB board) from [Releases](https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest) and flash at address `0x0` via [esptool-js](https://espressif.github.io/esptool-js/), or build locally with PlatformIO:
+   Download `cyd-desktop-hub-cyd2usb-full.bin` (2-USB board) or `cyd-desktop-hub-cyd-full.bin` (1-USB board) from [Releases](https://github.com/Dmytro-Hladkykh/cyd-desktop-hub/releases/latest) and flash at address `0x0` via [esptool-js](https://espressif.github.io/esptool-js/), or build locally with ESP-IDF 5.3 (use `cyd` instead of `cyd2usb` for the 1-USB board):
    ```bash
-   pio run -e cyd2usb -t upload
+   cd firmware
+   idf.py -B build-cyd2usb -D SDKCONFIG=build-cyd2usb/sdkconfig \
+     -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.cyd2usb" build flash
    ```
    Future updates can be installed wirelessly via **Web OTA** (`*-update.bin`) from the board's mini web panel.
 2. **Connect to Wi-Fi.**
@@ -55,20 +57,22 @@ Mini web panel on the board:
 
 - **VALORANT stats key:** open the [HenrikDev dashboard](https://api.henrikdev.xyz/dashboard/), sign in with your Discord account, select **API Keys**, fill out the **Generate New Key** form and paste the key into the **Valorant** tab of the app (**How to get a key** there shows the same steps).
 - **Exact CPU temperature:** works out of the box with no kernel drivers (exact GPU load/temp via Windows/NVML + approximate CPU ACPI fallback shown with `~`). For exact CPU package temp, run **LibreHardwareMonitor** (*Options → Remote Web Server*) or **HWiNFO64** (*Shared Memory Support*) — detected automatically.
-- **Discord mute/deafen sync (optional):** expand **Integrations (Optional)** in the PC app if you use the Dock *Mute Discord* / *Deafen Discord* presets. One-time setup: create an app at [discord.com/developers/applications](https://discord.com/developers/applications), under OAuth2 copy the Client ID and Client Secret and add the redirect `http://localhost`, paste both into the app and press **Connect**, then allow access in Discord. The secret stays on the PC; without this, Discord RPC stays idle and the buttons fall back to `Ctrl+Shift+M` / `Ctrl+Shift+D`.
+- **Discord mute/deafen sync (optional):** open the **Discord** tab in the PC app if you use the Dock *Mute Discord* / *Deafen Discord* presets. One-time setup: create an app at [discord.com/developers/applications](https://discord.com/developers/applications), under OAuth2 copy the Client ID and Client Secret and add the redirect `http://localhost`, paste both into the app and press **Connect**, then allow access in Discord (**How to get these** there shows the same steps). The secret stays on the PC; without this, Discord RPC stays idle and the buttons fall back to `Ctrl+Shift+M` / `Ctrl+Shift+D`.
 - **Touch calibration:** runs automatically on first boot and survives updates. To recalibrate anytime, hold **BOOT** for 3 seconds or click **Calibrate touch** in the web panel.
 - **Inverted colors:** flash the other board revision binary (`cyd` vs `cyd2usb`).
-- **Building releases:** pushing a version tag (`git tag v2.0.0 && git push --tags`) triggers `.github/workflows/release.yml` to build `CYD-Desktop-Hub.exe`, test `install.ps1`, compile both ESP32 firmwares, generate `SHA256SUMS.txt`, and publish the GitHub Release.
+- **Building releases:** pushing a version tag (`git tag vX.Y.Z && git push --tags`) triggers `.github/workflows/release.yml` to build `CYD-Desktop-Hub.exe`, test `install.ps1`, compile both ESP32 firmwares, generate `SHA256SUMS.txt`, and publish the GitHub Release.
 
 ## Project Structure
 
 | Path | Description |
 |---|---|
-| `src/`, `include/` | ESP32 firmware (PlatformIO, LVGL 8.3, built-in rank icons & EN/UA fonts) |
+| `firmware/` | ESP32 firmware (ESP-IDF 5.3, LVGL 9.2, built-in rank icons & EN/UA fonts); screens are in `firmware/main/ui/` |
 | `app/` | Native Rust Windows companion app (`egui` + `tray-icon` + Win32/WinRT) |
+| `protocol/schema.json` | Messages between the app and the board. After a change run `scripts/gen_protocol.py`, which writes the C++ and Rust code |
+| `web/index.html` | Web panel of the board. After a change run `scripts/embed_web.py`, which packs it into the firmware |
 | `installer/install.ps1` | One-line Windows installer & uninstaller with SHA-256 verification |
 | `.github/workflows/release.yml` | Automated Windows `.exe`, installer tests, and ESP32 firmware releases |
-| `scripts/gen_macro_icons.py` | Generates the Dock preset icons (`src/macro_icons.cpp` and the panel picker) from `scripts/macro_icons.json` |
+| `scripts/gen_macro_icons.py` | Generates the Dock preset icons (`firmware/main/macro_icons.cpp` and the app picker) from `scripts/macro_icons.json` |
 
 ## Credits
 
