@@ -17,6 +17,7 @@ inline constexpr uint8_t OP_TICKERS_UPDATE = 0x13;
 inline constexpr uint8_t OP_SETTINGS_PUSH = 0x14;
 inline constexpr uint8_t OP_GET_SETTINGS = 0x15;
 inline constexpr uint8_t OP_TRIGGER_TOUCH_CAL = 0x16;
+inline constexpr uint8_t OP_SLIDESHOW = 0x17;
 inline constexpr uint8_t OP_BOARD_HELLO = 0x20;
 inline constexpr uint8_t OP_SETTINGS_ACK = 0x21;
 inline constexpr uint8_t OP_BOARD_CMD = 0x22;
@@ -276,6 +277,12 @@ struct TriggerTouchCal {
     bool operator==(const TriggerTouchCal &) const = default;
 };
 
+struct Slideshow {
+    bool on = false;
+    uint16_t secs = 0;
+    bool operator==(const Slideshow &) const = default;
+};
+
 struct BoardHello {
     uint8_t proto = 0;
     char id[13]{};
@@ -502,6 +509,11 @@ inline void decode_fields(detail::Reader &r, SettingsPush &v) {
     decode_fields(r, v.settings);
 }
 
+inline void decode_fields(detail::Reader &r, Slideshow &v) {
+    v.on = r.b();
+    v.secs = r.u16();
+}
+
 inline void encode_fields(detail::Writer &w, const BoardHello &v) {
     w.u8(v.proto);
     w.str(v.id, 12);
@@ -553,6 +565,14 @@ inline bool decode(const uint8_t *buf, size_t len, SettingsPush &out) {
     out = SettingsPush{};
     detail::Reader r{buf, len};
     if (r.u8() != OP_SETTINGS_PUSH || !r.ok) return false;
+    decode_fields(r, out);
+    return r.ok && r.pos == r.len;
+}
+
+inline bool decode(const uint8_t *buf, size_t len, Slideshow &out) {
+    out = Slideshow{};
+    detail::Reader r{buf, len};
+    if (r.u8() != OP_SLIDESHOW || !r.ok) return false;
     decode_fields(r, out);
     return r.ok && r.pos == r.len;
 }

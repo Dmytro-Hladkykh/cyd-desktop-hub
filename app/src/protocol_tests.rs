@@ -72,6 +72,7 @@ fn to_board() -> Vec<ToBoard> {
         ToBoard::SettingsPush(SettingsPush { preview: true, settings }),
         ToBoard::GetSettings,
         ToBoard::TriggerTouchCal,
+        ToBoard::Slideshow(Slideshow { on: true, secs: 300 }),
     ]
 }
 

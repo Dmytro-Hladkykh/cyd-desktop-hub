@@ -178,6 +178,15 @@
       "fields": []
     },
     {
+      "name": "Slideshow",
+      "op": 23,
+      "dir": "to_board",
+      "fields": [
+        ["on", "bool"],
+        ["secs", "u16"]
+      ]
+    },
+    {
       "name": "BoardHello",
       "op": 32,
       "dir": "to_pc",

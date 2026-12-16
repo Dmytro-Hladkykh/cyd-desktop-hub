@@ -206,6 +206,11 @@ int main(int argc, char **argv) {
 
     expectOp(in, OP_GET_SETTINGS);
     expectOp(in, OP_TRIGGER_TOUCH_CAL);
+
+    Slideshow slide{};
+    slide.on = true;
+    slide.secs = 300;
+    expect(in, slide);
     return 0;
 }
 """

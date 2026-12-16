@@ -11,6 +11,7 @@ pub const OP_TICKERS_UPDATE: u8 = 0x13;
 pub const OP_SETTINGS_PUSH: u8 = 0x14;
 pub const OP_GET_SETTINGS: u8 = 0x15;
 pub const OP_TRIGGER_TOUCH_CAL: u8 = 0x16;
+pub const OP_SLIDESHOW: u8 = 0x17;
 pub const OP_BOARD_HELLO: u8 = 0x20;
 pub const OP_SETTINGS_ACK: u8 = 0x21;
 pub const OP_BOARD_CMD: u8 = 0x22;
@@ -448,6 +449,19 @@ impl SettingsPush {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub struct Slideshow {
+    pub on: bool,
+    pub secs: u16,
+}
+
+impl Slideshow {
+    fn encode_fields(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.on));
+        out.extend_from_slice(&self.secs.to_le_bytes());
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardHello {
     pub proto: u8,
     pub id: String,
@@ -498,6 +512,7 @@ pub enum ToBoard {
     SettingsPush(SettingsPush),
     GetSettings,
     TriggerTouchCal,
+    Slideshow(Slideshow),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -517,6 +532,7 @@ pub fn encode_frame(frame: &ToBoard) -> Vec<u8> {
         ToBoard::SettingsPush(v) => { out.push(OP_SETTINGS_PUSH); v.encode_fields(&mut out); }
         ToBoard::GetSettings => out.push(OP_GET_SETTINGS),
         ToBoard::TriggerTouchCal => out.push(OP_TRIGGER_TOUCH_CAL),
+        ToBoard::Slideshow(v) => { out.push(OP_SLIDESHOW); v.encode_fields(&mut out); }
     }
     out
 }
