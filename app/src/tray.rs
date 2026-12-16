@@ -69,6 +69,7 @@ impl TrayController {
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false) // left click opens the window, right click the menu
             .with_tooltip(tooltip)
             .with_icon(icon)
             .build()
