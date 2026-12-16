@@ -187,7 +187,8 @@ void uiSetLive(const LiveData &l, bool showEnemyStats) {
     lv_obj_align(l_state, LV_ALIGN_RIGHT_MID, 0, 0);
 
     int idx[2] = {0, 0};
-    for (int i = 0; i < l.n; ++i) {
+    int count = std::min<int>(l.n, MAX_LIVE_PLAYERS);
+    for (int i = 0; i < count; ++i) {
         const LivePlayer &p = l.p[i];
         int t = p.ally ? 0 : 1;
         if (idx[t] >= 5) continue;

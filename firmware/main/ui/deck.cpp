@@ -43,10 +43,10 @@ void applyMacroVisual(int i) {
         d.data = s_macroIconPtrs[i];
         lv_obj_set_style_image_recolor_opa(d_img[i], LV_OPA_TRANSP, 0);
     } else {
-        d.header.cf = LV_COLOR_FORMAT_A4;
+        d.header.cf = LV_COLOR_FORMAT_A8;
         d.header.w = d.header.h = MACRO_PRESET_SIZE;
-        d.header.stride = MACRO_PRESET_SIZE / 2;
-        d.data_size = MACRO_PRESET_SIZE * MACRO_PRESET_SIZE / 2;
+        d.header.stride = MACRO_PRESET_SIZE;
+        d.data_size = MACRO_PRESET_SIZE * MACRO_PRESET_SIZE;
         d.data = (active && pi.imgOn) ? pi.imgOn : pi.img;
         uint32_t ink = active ? (pi.brand ? 0xFFFFFF : th.base) : (pi.brand ? 0xFFFFFF : col);
         lv_obj_set_style_image_recolor(d_img[i], COL(ink), 0);
@@ -55,7 +55,7 @@ void applyMacroVisual(int i) {
     lv_obj_set_size(d_img[i], d.header.w, d.header.h);
     lv_image_set_src(d_img[i], &d);
     lv_obj_center(d_img[i]);
-    if (custom) lv_obj_invalidate(d_img[i]);
+    lv_obj_invalidate(d_img[i]);
 
     bool chip = !active && !custom;
     lv_obj_set_style_bg_color(d_icoBg[i], COL(col), 0);
@@ -92,7 +92,7 @@ void onMacroClick(lv_event_t *e) {
 }  // namespace
 
 void uiDeckSetOverlay(bool offline, const char *ipTxt) {
-    if (d_overlay_ip && ipTxt[0]) lv_label_set_text(d_overlay_ip, ipTxt);
+    if (d_overlay_ip && ipTxt && ipTxt[0]) lv_label_set_text(d_overlay_ip, ipTxt);
     if (!d_overlay) return;
     if (offline) lv_obj_remove_flag(d_overlay, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(d_overlay, LV_OBJ_FLAG_HIDDEN);
@@ -133,10 +133,9 @@ void uiDeckBuild(lv_obj_t *tile) {
         d_btns[i] = c;
         d_icoBg[i] = ib;
         d_img[i] = im;
-
-        applyMacroVisual(i);
     }
     d_overlay = mkOverlay(tile, th.yellow, LV_SYMBOL_KEYBOARD, T(S_PC_OFFLINE), &d_overlay_ip, T(S_PC_OFFLINE_HINT));
+    uiDeckSetOverlay(!g_ui.pcOnline, g_ui.offlineUrl);
 }
 
 void uiDeckApplyAll() {

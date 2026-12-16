@@ -2,9 +2,6 @@
 
 namespace cyd::ui {
 
-void uiDeckSetOverlay(bool offline, const char *ipTxt);
-void uiMediaSetOverlayIp(const char *ipTxt);
-
 namespace {
 
 struct Gauge { lv_obj_t *card, *arc, *pct, *title, *big, *sub; };
@@ -48,14 +45,24 @@ void onShowTempChart(lv_event_t *) {
         lastCpu = th.cpu[lastIdx];
         lastGpu = th.gpu[lastIdx];
     }
-    char leg[48], cStr[12], gStr[12];
+    char cStr[12], gStr[12], cLeg[20], gLeg[20];
     if (lastCpu > 0) snprintf(cStr, sizeof(cStr), "%d\xC2\xB0", lastCpu);
     else strlcpy(cStr, "--", sizeof(cStr));
     if (lastGpu > 0) snprintf(gStr, sizeof(gStr), "%d\xC2\xB0", lastGpu);
     else strlcpy(gStr, "--", sizeof(gStr));
-    snprintf(leg, sizeof(leg), "CPU %s · GPU %s", cStr, gStr);
     const char *tempTitle = g_ui.portrait ? T(S_TEMP) : T(S_CHART_TEMP_TITLE);
-    lv_obj_t *box = openChartModal(thPal.sky, tempTitle, n > 0 ? leg : "", thPal.sky);
+    lv_obj_t *box = openChartModal(thPal.sky, tempTitle, "", thPal.sky);
+    if (n > 0) {
+        lv_obj_t *row = mkBox(box);
+        lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(row, 8, 0);
+        lv_obj_align(row, LV_ALIGN_TOP_RIGHT, 0, -2);
+        snprintf(cLeg, sizeof(cLeg), "CPU %s", cStr);
+        snprintf(gLeg, sizeof(gLeg), "GPU %s", gStr);
+        mkLabel(row, g_ui.portrait ? F12 : F14, thPal.sky, cLeg);
+        mkLabel(row, g_ui.portrait ? F12 : F14, thPal.mauve, gLeg);
+    }
 
     if (n < 2) {
         lv_obj_t *em = mkLabel(box, F14, thPal.subtext0, T(S_CHART_TEMP_EMPTY));
@@ -233,6 +240,11 @@ void uiPcBuild(lv_obj_t *tile) {
     lv_obj_align(n_link, LV_ALIGN_BOTTOM_LEFT, 0, 2);
 
     pc_overlay = mkOverlay(tile, th.mauve, LV_SYMBOL_USB, T(S_PC_OFFLINE), &pc_overlay_ip, T(S_PC_OFFLINE_HINT));
+    if (g_ui.pcOnline) {
+        lv_obj_add_flag(pc_overlay, LV_OBJ_FLAG_HIDDEN);
+    } else if (g_ui.offlineUrl[0]) {
+        lv_label_set_text(pc_overlay_ip, g_ui.offlineUrl);
+    }
 }
 
 }  // namespace cyd::ui
@@ -241,8 +253,10 @@ using namespace cyd::ui;
 
 void uiSetPc(const PcData &p, bool online, const char *ip) {
     char buf[48];
+    g_ui.pcOnline = online;
     if (!online) {
         snprintf(buf, sizeof(buf), T(S_OPEN_URL_FMT), ip);
+        strlcpy(g_ui.offlineUrl, buf, sizeof(g_ui.offlineUrl));
         uiMediaSetOverlayIp(buf);
         uiDeckSetOverlay(true, buf);
         if (!tileBuilt(SCR_PC)) return;
@@ -282,5 +296,5 @@ void uiSetPc(const PcData &p, bool online, const char *ip) {
     lv_label_set_text(n_down, buf);
     fmtRate(buf, sizeof(buf), LV_SYMBOL_UPLOAD, p.netUp);
     lv_label_set_text(n_up, buf);
-    lv_label_set_text(n_link, T(p.viaSerial ? S_LIVE_USB : S_LIVE_WIFI));
+    lv_label_set_text(n_link, T(S_LIVE_WIFI));
 }

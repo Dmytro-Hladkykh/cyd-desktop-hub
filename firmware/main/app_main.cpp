@@ -171,7 +171,7 @@ void applyRemoteUpdates() {
         v = g_state.val;
         busy = g_state.valorantBusy;
         stateUnlock();
-        uiSetValorant(v, busy, v.configured, s_ip);
+        uiSetValorant(v, busy, v.configured);
     }
     if (g_state.dirtyTickers) {
         TickerData td;
@@ -185,7 +185,7 @@ void applyRemoteUpdates() {
 
 void applyUpdates() {
     static uint32_t lastStatus = 0;
-    static bool lastPcOnline = false, lastWifi = false, lastPcSerial = false;
+    static bool lastPcOnline = false, lastWifi = false;
     static int lastScreen = -1;
 
     if (uint8_t need = uiTakeRefreshMask()) {
@@ -210,7 +210,6 @@ void applyUpdates() {
     stateUnlock();
     bool wsUp = webWsConnected();
     bool pcOnline = wsUp || (pc.lastRxMs && (millisNow() - pc.lastRxMs < PC_TIMEOUT_MS));
-    bool pcSerial = pc.viaSerial && !wsUp;
     if (pcDirty || pcOnline != lastPcOnline) uiSetPc(pc, pcOnline, s_ip);
 
     static uint32_t offlineSince = 0;
@@ -249,8 +248,10 @@ void applyUpdates() {
     g_state.dirtyMedia = false;
     MediaData media = g_state.media;
     bool artDirty = g_state.dirtyMediaArt;
-    bool artValid = g_state.mediaArtValid;
-    g_state.dirtyMediaArt = false;
+    if (artDirty) {
+        uiStageMediaArt(g_state.mediaArtValid ? g_state.mediaArt : nullptr, g_state.mediaArtValid);
+        g_state.dirtyMediaArt = false;
+    }
 
     bool iconsDirty = g_state.dirtyMacroIcons;
     uint8_t iconMask = g_state.macroIconMask;
@@ -280,7 +281,7 @@ void applyUpdates() {
     if (pcDirty || mediaDirty || pcOnline != lastPcOnline) {
         uiSetMascotState(pcOnline, pc.cpu, pc.gpu, media.valid && media.playing, media.title);
     }
-    if (artDirty) uiSetMediaArt(g_state.mediaArt, artValid);
+    if (artDirty) uiCommitMediaArt();
     if (iconsDirty) {
         uiSetMacroIcons(iconPtrs, iconMask);
         for (int i = 0; i < MACRO_COUNT; ++i) free(toFree[i]);
@@ -335,15 +336,14 @@ void applyUpdates() {
             lastStatus = 0;
         }
     }
-    if (!lastStatus || wifi != lastWifi || pcOnline != lastPcOnline || pcSerial != lastPcSerial ||
+    if (!lastStatus || wifi != lastWifi || pcOnline != lastPcOnline ||
         millisNow() - lastStatus > STATUS_REFRESH_MS) {
-        uiSetStatus(wifi, wifi ? netWifiRssi() : -127, s_ip, pcOnline, pcSerial);
+        uiSetStatus(wifi, wifi ? netWifiRssi() : -127, s_ip, pcOnline);
         displaySetWifiLed(wifi || s_portalActive);
         lastStatus = millisNow();
     }
     lastWifi = wifi;
     lastPcOnline = pcOnline;
-    lastPcSerial = pcSerial;
 }
 
 uint32_t boardStaggerMs() {
@@ -360,7 +360,6 @@ extern "C" void app_main(void) {
     crashLogBegin();
 
     s_mutex = xSemaphoreCreateMutex();
-    memset(&g_state, 0, sizeof(g_state));
     storageLoad(g_state.settings);
 
     s_rotation = g_state.settings.rotation & 3;
@@ -369,7 +368,7 @@ extern "C" void app_main(void) {
 
     uiInit(g_state.settings, isPortraitRot(s_rotation));
     uiSetWeather(g_state.weather, g_state.settings.city);
-    uiSetValorant(g_state.val, false, false, "...");
+    uiSetValorant(g_state.val, false, false);
     uiSetPc(g_state.pc, false, "...");
     uiSetMedia(g_state.media, false);
     for (int i = 0; i < TICKER_COUNT; ++i) {
@@ -390,7 +389,23 @@ extern "C" void app_main(void) {
     uiSetTickers(g_state.tickers);
     uiSetMascotState(false, 0, -1, false, "");
 
-    if (touchCalNeeded()) startTouchCalibration(true);
+    bool wasCal = false;
+    auto syncCalFinish = [&]() {
+        bool calNow = touchCalActive();
+        if (wasCal && !calNow) {
+            stateLock();
+            uint8_t targetRot = g_state.settings.rotation;
+            g_state.dirtySettings = true;
+            stateUnlock();
+            if (targetRot != s_rotation) applyRotation(targetRot);
+        }
+        wasCal = calNow;
+    };
+
+    if (touchCalNeeded()) {
+        startTouchCalibration(true);
+        wasCal = touchCalActive();
+    }
     lv_timer_handler();
     updateBacklightAndLdr();
 
@@ -406,6 +421,7 @@ extern "C" void app_main(void) {
             lv_timer_handler();
             updateBacklightAndLdr();
             if (touchCalActive()) touchCalTick();
+            syncCalFinish();
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (netWifiConnected()) onWifiConnected();
@@ -419,7 +435,6 @@ extern "C" void app_main(void) {
 
     const uint32_t stagger = boardStaggerMs();
     uint32_t lastTick = 0;
-    bool wasCal = false;
     bool bootPressed = false, bootCalFired = false;
     uint32_t bootDownSince = 0;
     uint32_t lostSince = 0, lastBegin = 0;
@@ -443,15 +458,7 @@ extern "C" void app_main(void) {
             startTouchCalibration(false);
         }
         if (touchCalActive()) touchCalTick();
-        bool calNow = touchCalActive();
-        if (wasCal && !calNow) {
-            stateLock();
-            uint8_t targetRot = g_state.settings.rotation;
-            g_state.dirtySettings = true;
-            stateUnlock();
-            if (targetRot != s_rotation) applyRotation(targetRot);
-        }
-        wasCal = calNow;
+        syncCalFinish();
 
         lv_timer_handler();
 

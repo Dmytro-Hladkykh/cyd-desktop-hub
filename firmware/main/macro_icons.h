@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include "config.h"
 
-// Dock preset icons: 24x24 4-bit alpha bitmaps, tinted at draw time.
+// Dock preset icons: 24x24 8-bit alpha bitmaps, tinted at draw time.
 // Generated into macro_icons.cpp by scripts/gen_macro_icons.py.
 #define MACRO_PRESET_SIZE 24
 
@@ -14,6 +14,6 @@ struct MacroPresetIcon {
 
 extern const MacroPresetIcon MACRO_PRESET_ICONS[MACRO_ICON_COUNT];
 
-// Tab bar icons (22x22 4-bit alpha), indexed by ScreenId.
+// Tab bar icons (22x22 8-bit alpha), indexed by ScreenId.
 #define TAB_ICON_SIZE 22
-extern const uint8_t TAB_ICONS[SCREEN_COUNT][TAB_ICON_SIZE * TAB_ICON_SIZE / 2];
+extern const uint8_t TAB_ICONS[SCREEN_COUNT][TAB_ICON_SIZE * TAB_ICON_SIZE];

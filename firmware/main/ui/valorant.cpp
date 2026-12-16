@@ -351,13 +351,12 @@ void uiValTick() {
 
 using namespace cyd::ui;
 
-void uiSetValorant(const ValorantData &v, bool busy, bool configured, const char *ip) {
+void uiSetValorant(const ValorantData &v, bool busy, bool configured) {
     if (!tileBuilt(SCR_VALORANT)) return;
     const ThemePalette &th = g_ui.th;
     char buf[64];
 
     if (!configured) {
-        (void)ip;
         lv_label_set_text(v_overlay_ip, "CYD Desktop Hub");
         lv_obj_remove_flag(v_overlay, LV_OBJ_FLAG_HIDDEN);
     } else {

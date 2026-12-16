@@ -13,6 +13,7 @@ bool s_mediaValid = false, s_mediaPlaying = false, s_mediaHoldTarget = false;
 uint16_t s_mediaPosBase = 0, s_mediaDur = 0, s_mediaShownPos = 0;
 uint32_t s_mediaSyncMs = 0, s_mediaPlayHoldUntil = 0;
 bool s_artValid = false;
+uint8_t s_artBuf[MEDIA_ART_BYTES]{};
 
 lv_image_dsc_t s_artDsc = {
     .header = {
@@ -76,7 +77,7 @@ lv_obj_t *mkMediaBtn(lv_obj_t *parent, int w, int h, bool primary, const char *s
 
 void uiMediaSyncArtVis() {
     if (!m_art_img || !m_disc_in) return;
-    if (s_artValid) {
+    if (s_artValid && s_artDsc.data) {
         lv_image_set_src(m_art_img, &s_artDsc);
         lv_obj_remove_flag(m_art_img, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(m_disc_in, LV_OBJ_FLAG_HIDDEN);
@@ -224,8 +225,12 @@ void uiMediaBuild(lv_obj_t *tile) {
         mkMediaBtn(ctrl, 44, 42, false, LV_SYMBOL_VOLUME_MAX, "vol_up");
     }
 
-    uiMediaSyncArtVis();
     m_overlay = mkOverlay(tile, th.teal, LV_SYMBOL_AUDIO, T(S_PC_OFFLINE), &m_overlay_ip, T(S_PC_OFFLINE_HINT));
+    if (g_ui.pcOnline) {
+        lv_obj_add_flag(m_overlay, LV_OBJ_FLAG_HIDDEN);
+    } else if (g_ui.offlineUrl[0]) {
+        lv_label_set_text(m_overlay_ip, g_ui.offlineUrl);
+    }
 }
 
 void uiMediaTick() {
@@ -329,12 +334,17 @@ void uiSetMedia(const MediaData &m, bool pcOnline) {
     }
 }
 
-void uiSetMediaArt(const uint8_t *rgb565, bool valid) {
+void uiStageMediaArt(const uint8_t *rgb565, bool valid) {
     if (valid && rgb565) {
-        s_artDsc.data = rgb565;
+        memcpy(s_artBuf, rgb565, MEDIA_ART_BYTES);
+        s_artDsc.data = s_artBuf;
         s_artValid = true;
     } else {
+        s_artDsc.data = nullptr;
         s_artValid = false;
     }
+}
+
+void uiCommitMediaArt() {
     uiMediaSyncArtVis();
 }

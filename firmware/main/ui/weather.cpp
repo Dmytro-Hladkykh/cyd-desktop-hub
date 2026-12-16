@@ -10,7 +10,7 @@ lv_obj_t *w_city = nullptr, *w_clock = nullptr, *w_secbar = nullptr, *w_wday = n
 lv_obj_t *w_temp = nullptr, *w_feels = nullptr, *w_icon = nullptr, *w_meta = nullptr;
 lv_obj_t *f_day[3]{}, *f_icon[3]{}, *f_temp[3]{};
 
-int s_wxLastCode = -1, s_wxLastDay = -1;
+int s_wxLastCode = -1, s_wxLastDay = -1, s_wxPrevSec = -1;
 int s_fLastCode[3] = {-1, -1, -1};
 lv_point_precise_t s_bolt[2][4];
 
@@ -126,7 +126,7 @@ void uiWeatherReset() {
     w_city = w_clock = w_secbar = w_wday = w_date = nullptr;
     w_temp = w_feels = w_icon = w_meta = nullptr;
     for (int i = 0; i < 3; ++i) f_day[i] = f_icon[i] = f_temp[i] = nullptr;
-    s_wxLastCode = s_wxLastDay = -1;
+    s_wxLastCode = s_wxLastDay = s_wxPrevSec = -1;
     s_fLastCode[0] = s_fLastCode[1] = s_fLastCode[2] = -1;
 }
 
@@ -249,9 +249,8 @@ void uiWeatherBuild(lv_obj_t *tile) {
 
 void uiWeatherClockTick(const struct tm &t, bool secChanged, bool minChanged) {
     if (secChanged && w_secbar) {
-        static int prevSec = -1;
-        lv_bar_set_value(w_secbar, t.tm_sec, (prevSec >= 0 && t.tm_sec > prevSec) ? LV_ANIM_ON : LV_ANIM_OFF);
-        prevSec = t.tm_sec;
+        lv_bar_set_value(w_secbar, t.tm_sec, (s_wxPrevSec >= 0 && t.tm_sec > s_wxPrevSec) ? LV_ANIM_ON : LV_ANIM_OFF);
+        s_wxPrevSec = t.tm_sec;
     }
     if (minChanged) {
         char buf[32];

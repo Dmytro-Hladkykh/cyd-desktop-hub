@@ -7,12 +7,13 @@ void uiShowSetupScreen(const char *apName, const char *apIp);
 void uiShowMainScreen();
 
 void uiTick();
-void uiSetStatus(bool wifiConnected, int rssi, const char *ip, bool pcOnline, bool pcViaSerial);
+void uiSetStatus(bool wifiConnected, int rssi, const char *ip, bool pcOnline);
 void uiSetWeather(const WeatherData &w, const char *city);
-void uiSetValorant(const ValorantData &v, bool busy, bool configured, const char *ip);
+void uiSetValorant(const ValorantData &v, bool busy, bool configured);
 void uiSetPc(const PcData &p, bool online, const char *ip);
 void uiSetMedia(const MediaData &m, bool pcOnline);
-void uiSetMediaArt(const uint8_t *rgb565, bool valid);
+void uiStageMediaArt(const uint8_t *rgb565, bool valid);
+void uiCommitMediaArt();
 void uiSetDeckConfig(const MacroSlot macros[MACRO_COUNT]);
 void uiSetMacroIcons(uint8_t *const icons[MACRO_COUNT], uint8_t mask);
 void uiSetMacroState(uint8_t activeMask);

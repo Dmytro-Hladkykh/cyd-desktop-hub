@@ -175,7 +175,8 @@ void accept(int rx, int ry) {
     applyCal(s_candK, rx, ry, x, y);
     int dx = x - TARGETS[3][0];
     int dy = y - TARGETS[3][1];
-    if (dx * dx + dy * dy > VERIFY_TOLERANCE * VERIFY_TOLERANCE) {
+    if (std::abs(dx) > VERIFY_TOLERANCE || std::abs(dy) > VERIFY_TOLERANCE ||
+        dx * dx + dy * dy > VERIFY_TOLERANCE * VERIFY_TOLERANCE) {
         ESP_LOGW(TAG, "verify miss %d px", (int)std::sqrt((double)(dx * dx + dy * dy)));
         restart();
         return;

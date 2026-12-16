@@ -29,7 +29,6 @@ struct PanicRecord {
     uint8_t exception;
     uint8_t depth;
     uint32_t bt[BT_DEPTH];
-    char task[2][12];
 };
 RTC_NOINIT_ATTR PanicRecord s_panic;
 
@@ -43,9 +42,8 @@ struct CrashInfo {
     uint32_t uptimeS;
     uint8_t depth;
     uint32_t bt[BT_DEPTH];
-    char task[2][12];
 };
-const uint8_t CRASH_INFO_VERSION = 2;
+const uint8_t CRASH_INFO_VERSION = 3;
 
 const uint8_t EXC_RESTART_BASE = 0xF0;
 const char *const RESTART_NAMES[] = {"wifi_offline"};
@@ -104,17 +102,24 @@ void describeException(const PanicRecord &p, char *out, size_t cap) {
     else snprintf(out, cap, "exccause %lu", (unsigned long)p.exccause);
 }
 
+void formatBt(const uint32_t *bt, uint8_t depth, char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = '\0';
+    size_t pos = 0;
+    for (uint8_t i = 0; i < depth && i < BT_DEPTH && pos + 1 < cap; ++i) {
+        int n = snprintf(out + pos, cap - pos, "%s0x%08lx", i ? " " : "", (unsigned long)bt[i]);
+        if (n <= 0) break;
+        pos = std::min(cap - 1, pos + (size_t)n);
+    }
+}
+
 void printLast() {
     ESP_LOGW(TAG, "%lu abnormal restart(s); last: %s %s, fw %s, uptime %lus",
              (unsigned long)s_count, s_last.reason, s_last.exc, s_last.fw, (unsigned long)s_last.uptimeS);
     if (s_last.depth) {
         ESP_LOGW(TAG, "PC 0x%08lx, addr 0x%08lx", (unsigned long)s_last.pc, (unsigned long)s_last.addr);
-        char bt[BT_DEPTH * 11 + 1] = "";
-        size_t pos = 0;
-        for (uint8_t i = 0; i < s_last.depth && i < BT_DEPTH; ++i) {
-            pos += (size_t)snprintf(bt + pos, sizeof(bt) - pos, "%s0x%08lx", i ? " " : "",
-                                    (unsigned long)s_last.bt[i]);
-        }
+        char bt[BT_DEPTH * 11 + 1];
+        formatBt(s_last.bt, s_last.depth, bt, sizeof(bt));
         ESP_LOGW(TAG, "backtrace: %s", bt);
     }
 }
@@ -137,7 +142,6 @@ extern "C" void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info) {
     s_panic.excvaddr = 0;
     s_panic.exccause = 0xffffffff;
     s_panic.depth = 0;
-    for (int core = 0; core < 2; ++core) s_panic.task[core][0] = '\0';
     const XtExcFrame *f = (const XtExcFrame *)info->frame;
     if (f) {
         s_panic.pc = (uint32_t)f->pc;
@@ -182,10 +186,6 @@ void crashLogBegin() {
             s_last.uptimeS = s_panic.uptimeUs > 0 ? (uint32_t)(s_panic.uptimeUs / 1000000LL) : 0;
             s_last.depth = s_panic.depth;
             memcpy(s_last.bt, s_panic.bt, sizeof(uint32_t) * s_panic.depth);
-            for (int core = 0; core < 2; ++core) {
-                memcpy(s_last.task[core], s_panic.task[core], sizeof(s_last.task[core]));
-                s_last.task[core][sizeof(s_last.task[core]) - 1] = '\0';
-            }
         }
         uint32_t prev = 0;
         nvs_get_u32(h, "count", &prev);
@@ -249,16 +249,7 @@ void crashLogToJson(cJSON *o) {
     snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)s_last.addr);
     cJSON_AddStringToObject(l, "addr", hex);
 
-    char bt[BT_DEPTH * 11 + 1] = "";
-    size_t pos = 0;
-    for (uint8_t i = 0; i < s_last.depth && i < BT_DEPTH; ++i) {
-        pos += (size_t)snprintf(bt + pos, sizeof(bt) - pos, "%s0x%08lx", i ? " " : "",
-                                (unsigned long)s_last.bt[i]);
-    }
+    char bt[BT_DEPTH * 11 + 1];
+    formatBt(s_last.bt, s_last.depth, bt, sizeof(bt));
     cJSON_AddStringToObject(l, "bt", bt);
-    cJSON *tasks = cJSON_AddArrayToObject(l, "tasks");
-    if (tasks) {
-        cJSON_AddItemToArray(tasks, cJSON_CreateString(s_last.task[0]));
-        cJSON_AddItemToArray(tasks, cJSON_CreateString(s_last.task[1]));
-    }
 }

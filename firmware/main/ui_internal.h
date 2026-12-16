@@ -65,6 +65,8 @@ struct UiShared {
 
     lv_obj_t *tabLiveDot = nullptr;
     lv_obj_t *chartBox = nullptr;
+    bool pcOnline = false;
+    char offlineUrl[48] = "";
 };
 
 extern UiShared g_ui;
@@ -120,9 +122,12 @@ void uiMediaReset();
 void uiMediaTick();
 void uiMediaSyncArtVis();
 
+void uiDeckSetOverlay(bool offline, const char *ipTxt);
 void uiDeckBuild(lv_obj_t *tile);
 void uiDeckReset();
 void uiDeckApplyAll();
+
+void uiMediaSetOverlayIp(const char *ipTxt);
 
 void uiTickerBuild(lv_obj_t *tile);
 void uiTickerReset();

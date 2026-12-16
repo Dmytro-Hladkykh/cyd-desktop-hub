@@ -5,7 +5,7 @@ namespace cyd::ui {
 
 namespace {
 
-lv_obj_t *tk_cards[TICKER_COUNT]{}, *tk_dot[TICKER_COUNT]{}, *tk_sym[TICKER_COUNT]{};
+lv_obj_t *tk_cards[TICKER_COUNT]{}, *tk_sym[TICKER_COUNT]{};
 lv_obj_t *tk_price[TICKER_COUNT]{}, *tk_chgBg[TICKER_COUNT]{}, *tk_chg[TICKER_COUNT]{};
 TickerData s_tickersCache{};
 
@@ -93,7 +93,7 @@ void onShowTickerChart(lv_event_t *e) {
 
 void uiTickerReset() {
     for (int i = 0; i < TICKER_COUNT; ++i) {
-        tk_cards[i] = tk_dot[i] = tk_sym[i] = tk_price[i] = tk_chgBg[i] = tk_chg[i] = nullptr;
+        tk_cards[i] = tk_sym[i] = tk_price[i] = tk_chgBg[i] = tk_chg[i] = nullptr;
     }
 }
 
@@ -143,7 +143,6 @@ void uiTickerBuild(lv_obj_t *tile) {
         lv_obj_align(pr, g_ui.portrait ? LV_ALIGN_RIGHT_MID : LV_ALIGN_BOTTOM_LEFT, 0, g_ui.portrait ? 1 : 3);
 
         tk_cards[i] = c;
-        tk_dot[i] = dot;
         tk_sym[i] = sym;
         tk_price[i] = pr;
         tk_chgBg[i] = p;
@@ -170,7 +169,7 @@ void uiSetTickers(const TickerData &td) {
             lv_obj_set_style_text_font(tk_price[i], F14, 0);
             lv_label_set_text(tk_price[i], td.error ? "--" : T(S_TICKER_LOADING));
             lv_obj_set_style_text_color(tk_price[i], COL(th.overlay0), 0);
-            if (tk_chgBg[i]) lv_obj_add_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
         fmtTickerPrice(buf, sizeof(buf), it.price, it.isFiat);
@@ -178,24 +177,20 @@ void uiSetTickers(const TickerData &td) {
         lv_obj_set_style_text_font(tk_price[i], pf, 0);
         lv_label_set_text(tk_price[i], buf);
         lv_obj_set_style_text_color(tk_price[i], COL(th.text), 0);
-        if (tk_chgBg[i]) lv_obj_remove_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(tk_chgBg[i], LV_OBJ_FLAG_HIDDEN);
         if (it.hasChange) {
             uint32_t col = it.change24h >= 0.0f ? th.green : th.red;
             if (std::fabs(it.change24h) >= 100.0f) snprintf(buf, sizeof(buf), "%+d%%", (int)std::lroundf(it.change24h));
             else snprintf(buf, sizeof(buf), "%+.1f%%", it.change24h);
             lv_label_set_text(tk_chg[i], buf);
             lv_obj_set_style_text_color(tk_chg[i], COL(col), 0);
-            if (tk_chgBg[i]) {
-                lv_obj_set_style_bg_color(tk_chgBg[i], COL(col), 0);
-                lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_20, 0);
-            }
+            lv_obj_set_style_bg_color(tk_chgBg[i], COL(col), 0);
+            lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_20, 0);
         } else {
             lv_label_set_text(tk_chg[i], "FX");
             lv_obj_set_style_text_color(tk_chg[i], COL(th.subtext0), 0);
-            if (tk_chgBg[i]) {
-                lv_obj_set_style_bg_color(tk_chgBg[i], COL(th.surface0), 0);
-                lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_80, 0);
-            }
+            lv_obj_set_style_bg_color(tk_chgBg[i], COL(th.surface0), 0);
+            lv_obj_set_style_bg_opa(tk_chgBg[i], LV_OPA_80, 0);
         }
     }
 }

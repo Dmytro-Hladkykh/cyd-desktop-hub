@@ -177,7 +177,6 @@ void goTile(int idx) {
     ensureTiles(idx);
     lv_tileview_set_tile_by_index(tv, (uint32_t)idx, 0, LV_ANIM_OFF);
     tabsSync(idx);
-    ensureTiles(idx);
 }
 
 void onTabClick(lv_event_t *e) {
@@ -217,7 +216,7 @@ void onNightTap(lv_event_t *) {
     s_nightAwake = true;
     s_nightActive = false;
     if (lv_screen_active() == scr_night) {
-        lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_ON, 220, 0, false);
+        lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 220, 0, false);
     }
 }
 
@@ -255,7 +254,7 @@ void buildStatusBar(lv_obj_t *scr) {
     lv_obj_align(sb_pc, LV_ALIGN_RIGHT_MID, -5, 0);
 }
 
-void buildTabs(lv_obj_t *scr) {
+void buildTabs(lv_obj_t *scr, int startTile = 0) {
     const ThemePalette &th = g_ui.th;
     const int tabGap = 2, tabMin = 37, tabMax = 56;
     const int tabFit = (g_ui.scrW - 6) / g_ui.visCount - tabGap;
@@ -303,11 +302,11 @@ void buildTabs(lv_obj_t *scr) {
 
         lv_image_dsc_t &d = s_tabIconDsc[i];
         d.header.magic = LV_IMAGE_HEADER_MAGIC;
-        d.header.cf = LV_COLOR_FORMAT_A4;
+        d.header.cf = LV_COLOR_FORMAT_A8;
         d.header.flags = 0;
         d.header.w = TAB_ICON_SIZE;
         d.header.h = TAB_ICON_SIZE;
-        d.header.stride = TAB_ICON_SIZE / 2;
+        d.header.stride = TAB_ICON_SIZE;
         d.header.reserved_2 = 0;
         d.data_size = sizeof(TAB_ICONS[0]);
         d.data = TAB_ICONS[sid];
@@ -328,7 +327,7 @@ void buildTabs(lv_obj_t *scr) {
         lv_obj_add_event_cb(b, onTabClick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         tabs[i] = b;
     }
-    tabsSync(0);
+    tabsSync(startTile);
 }
 
 void buildNight() {
@@ -439,11 +438,11 @@ void buildAll(int startTile = 0) {
         g_ui.tiles[i] = t;
     }
 
+    startTile = std::clamp(startTile, 0, std::max((int)g_ui.visCount - 1, 0));
     buildStatusBar(scr_main);
-    buildTabs(scr_main);
+    buildTabs(scr_main, startTile);
     buildSetup();
     buildNight();
-    startTile = std::clamp(startTile, 0, std::max((int)g_ui.visCount - 1, 0));
     lv_tileview_set_tile_by_index(tv, (uint32_t)startTile, 0, LV_ANIM_OFF);
     ensureTiles(startTile);
 }
@@ -706,6 +705,14 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
         lv_obj_delete(g_ui.chartBox);
         g_ui.chartBox = nullptr;
     }
+    if (s_pairBox) {
+        lv_obj_delete(s_pairBox);
+        s_pairBox = nullptr;
+    }
+    if (s_otaBox) {
+        lv_obj_delete(s_otaBox);
+        s_otaBox = s_otaBar = s_otaPctLbl = nullptr;
+    }
 
     initStyles();
     lv_anim_delete(scr_main, nullptr);
@@ -720,7 +727,6 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
 
     int tile = g_ui.tileForScreen[prevScreen] >= 0 ? g_ui.tileForScreen[prevScreen] : 0;
     buildAll(tile);
-    tabsSync(tile);
     lv_screen_load(onSetup ? scr_setup : onNight ? scr_night : scr_main);
     lv_obj_delete(blank);
 
@@ -731,13 +737,13 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
 void uiShowSetupScreen(const char *apName, const char *apIp) {
     if (lbl_setup_ap) lv_label_set_text(lbl_setup_ap, apName);
     if (lbl_setup_ip) lv_label_set_text(lbl_setup_ip, apIp);
-    lv_screen_load_anim(scr_setup, LV_SCR_LOAD_ANIM_FADE_ON, 250, 0, false);
+    lv_screen_load_anim(scr_setup, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
 }
 
 void uiShowMainScreen() {
     s_nightActive = false;
     if (lv_screen_active() != scr_main) {
-        lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_ON, 250, 0, false);
+        lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
     }
 }
 
@@ -769,7 +775,7 @@ void uiTick() {
     uiMediaTick();
 }
 
-void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline, bool pcViaSerial) {
+void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline) {
     const ThemePalette &th = g_ui.th;
     uint32_t wc = !wifi ? th.red : rssi >= RSSI_GOOD ? th.green : rssi >= RSSI_FAIR ? th.yellow : th.peach;
     if (sb_wifi) {
@@ -780,7 +786,7 @@ void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline, bool pcViaS
 
     if (!sb_pc) return;
     if (pcOnline) {
-        lv_label_set_text(sb_pc, T(pcViaSerial ? S_PC_USB : S_PC_ON));
+        lv_label_set_text(sb_pc, T(S_PC_ON));
         lv_obj_set_style_text_color(sb_pc, COL(th.green), 0);
         lv_obj_set_style_bg_color(sb_pc, lv_color_mix(COL(th.green), COL(th.mantle), 50), 0);
     } else {
@@ -828,7 +834,7 @@ void uiShowPairCode(const char *code) {
         lv_obj_delete(s_pairBox);
         s_pairBox = nullptr;
     }
-    if (!code || !code[0]) return;
+    if (!code || strlen(code) < 4) return;
     const ThemePalette &th = g_ui.th;
     s_pairBox = mkCard(lv_layer_top(), 0, 0, g_ui.portrait ? 222 : 270, 160);
     lv_obj_center(s_pairBox);
@@ -900,7 +906,7 @@ void uiSetNight(bool on, uint32_t wakeMs) {
         if (s_nightActive) {
             s_nightActive = false;
             if (lv_screen_active() == scr_night) {
-                lv_screen_load_anim(scr_main, LV_SCR_LOAD_ANIM_FADE_ON, 250, 0, false);
+                lv_screen_load_anim(scr_main, LV_SCREEN_LOAD_ANIM_FADE_IN, 250, 0, false);
             }
         }
         return;
@@ -914,7 +920,7 @@ void uiSetNight(bool on, uint32_t wakeMs) {
             g_ui.chartBox = nullptr;
         }
         if (lv_screen_active() == scr_main) {
-            lv_screen_load_anim(scr_night, LV_SCR_LOAD_ANIM_FADE_ON, 350, 0, false);
+            lv_screen_load_anim(scr_night, LV_SCREEN_LOAD_ANIM_FADE_IN, 350, 0, false);
         }
     }
 }

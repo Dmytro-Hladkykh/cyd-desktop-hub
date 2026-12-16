@@ -103,7 +103,12 @@ int httpsGetJson(const char *url, cJSON *&doc) {
         return -1;
     }
 
-    (void)esp_http_client_fetch_headers(client);
+    if (esp_http_client_fetch_headers(client) < 0) {
+        ESP_LOGW(TAG, "fetch headers failed (%s)", url);
+        esp_http_client_close(client);
+        esp_http_client_cleanup(client);
+        return -1;
+    }
     int code = esp_http_client_get_status_code(client);
 
     char *buf = nullptr;
@@ -128,7 +133,13 @@ int httpsGetJson(const char *url, cJSON *&doc) {
             }
             int r = esp_http_client_read(client, buf + len, (int)(cap - len));
             if (r > 0) len += (size_t)r;
-            else break;
+            else if (r < 0) {
+                ESP_LOGW(TAG, "read failed (%d, %s)", r, url);
+                free(buf);
+                buf = nullptr;
+                code = -1;
+                break;
+            } else break;
         }
         if (buf) buf[len] = '\0';
     }
@@ -169,9 +180,7 @@ bool fetchWeather(const UserSettings &s) {
     cJSON *cur = doc ? cJSON_GetObjectItemCaseSensitive(doc, "current") : nullptr;
 
     WeatherData &w = s_netScratch.weather;
-    stateLock();
-    w = g_state.weather;
-    stateUnlock();
+    memset(&w, 0, sizeof(w));
 
     if (code != 200 || !cJSON_IsObject(cur)) {
         if (code == 200) strlcpy(w.error, "Weather parse error", sizeof(w.error));
@@ -219,21 +228,6 @@ bool fetchWeather(const UserSettings &s) {
     stateUnlock();
     ESP_LOGI(TAG, "offline weather ok: %.1fC code %d", w.temp, w.code);
     return true;
-}
-
-struct CryptoMap { const char *sym; const char *cgId; };
-const CryptoMap CRYPTO_MAP[] = {
-    {"BTC", "bitcoin"}, {"ETH", "ethereum"}, {"SOL", "solana"}, {"TON", "the-open-network"},
-    {"BNB", "binancecoin"}, {"XRP", "ripple"}, {"DOGE", "dogecoin"}, {"LTC", "litecoin"},
-    {"ADA", "cardano"}, {"AVAX", "avalanche-2"}, {"DOT", "polkadot"}, {"LINK", "chainlink"},
-    {"POL", "polygon-ecosystem-token"}, {"SUI", "sui"}, {"ARB", "arbitrum"},
-    {"OP", "optimism"}, {"NEAR", "near"}, {"TRX", "tron"},
-};
-
-const char *cryptoGeckoId(const char *sym) {
-    for (const auto &m : CRYPTO_MAP)
-        if (strcmp(sym, m.sym) == 0) return m.cgId;
-    return nullptr;
 }
 
 bool splitFiatPair(const char *id, bool lower, char base[6], char quote[6]) {
@@ -285,8 +279,9 @@ bool fetchTickers(const UserSettings &s) {
     for (int i = 0; i < TICKER_COUNT; ++i) {
         strlcpy(td.items[i].id, s.tickers[i], sizeof(td.items[i].id));
         const char *cg = cryptoGeckoId(s.tickers[i]);
-        if (cg) {
-            cgPos += (size_t)snprintf(cgIds + cgPos, sizeof(cgIds) - cgPos, "%s%s", cgPos ? "," : "", cg);
+        if (cg && cgPos + 1 < sizeof(cgIds)) {
+            int added = snprintf(cgIds + cgPos, sizeof(cgIds) - cgPos, "%s%s", cgPos ? "," : "", cg);
+            if (added > 0) cgPos = std::min(sizeof(cgIds) - 1, cgPos + (size_t)added);
         } else if (strchr(s.tickers[i], '/') != nullptr) {
             td.items[i].isFiat = true;
             needFiat = true;
@@ -462,13 +457,13 @@ void netFeedsApplyTime(const char *tz) {
     stateLock();
     setenv("TZ", (tz && tz[0]) ? tz : "UTC0", 1);
     tzset();
+    stateUnlock();
     if (!esp_sntp_enabled()) {
         esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
         esp_sntp_setservername(0, "pool.ntp.org");
         esp_sntp_setservername(1, "time.google.com");
         esp_sntp_init();
     }
-    stateUnlock();
 }
 
 void netFeedsStart() {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -262,7 +263,6 @@ struct PcData {
     float   netUp;
     float   netDown;
     uint32_t lastRxMs;
-    bool    viaSerial;
     bool    gameValorant;
     bool    audioMuted;
     bool    micMuted;
@@ -327,8 +327,8 @@ struct AppState {
     volatile bool valorantBusy;
     volatile bool otaBusy;
     volatile uint8_t otaPct;
-    volatile uint16_t wifiDrops;
-    volatile uint8_t wifiLastReason;
+    std::atomic<uint16_t> wifiDrops;
+    std::atomic<uint8_t> wifiLastReason;
     volatile int  ldrRaw;
     volatile bool isDark;
     volatile bool dirtyPair;
@@ -366,16 +366,22 @@ inline bool screenEnabled(const UserSettings &s, uint8_t id) {
     return id < SCREEN_COUNT && (s.screenMask & (1U << id)) != 0;
 }
 
-inline bool validCryptoId(const char *id) {
-    if (!id || !id[0]) return false;
-    static const char *const IDS[] = {
-        "BTC", "ETH", "SOL", "TON", "BNB", "XRP", "DOGE", "LTC",
-        "ADA", "AVAX", "DOT", "LINK", "POL", "SUI", "ARB", "OP", "NEAR", "TRX"
+inline const char *cryptoGeckoId(const char *sym) {
+    if (!sym || !sym[0]) return nullptr;
+    struct CryptoMap { const char *sym; const char *cgId; };
+    static constexpr CryptoMap MAP[] = {
+        {"BTC", "bitcoin"}, {"ETH", "ethereum"}, {"SOL", "solana"}, {"TON", "the-open-network"},
+        {"BNB", "binancecoin"}, {"XRP", "ripple"}, {"DOGE", "dogecoin"}, {"LTC", "litecoin"},
+        {"ADA", "cardano"}, {"AVAX", "avalanche-2"}, {"DOT", "polkadot"}, {"LINK", "chainlink"},
+        {"POL", "polygon-ecosystem-token"}, {"SUI", "sui"}, {"ARB", "arbitrum"},
+        {"OP", "optimism"}, {"NEAR", "near"}, {"TRX", "tron"},
     };
-    for (const char *ok : IDS)
-        if (strcmp(id, ok) == 0) return true;
-    return false;
+    for (const auto &m : MAP)
+        if (strcmp(sym, m.sym) == 0) return m.cgId;
+    return nullptr;
 }
+
+inline bool validCryptoId(const char *id) { return cryptoGeckoId(id) != nullptr; }
 
 inline bool validFiatPair(const char *id) {
     if (!id || strlen(id) != 7 || id[3] != '/') return false;

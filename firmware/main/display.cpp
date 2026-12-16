@@ -2,6 +2,7 @@
 #include "storage.h"
 #include "touch_cal.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <driver/gpio.h>
 #include <driver/ledc.h>
@@ -53,7 +54,7 @@ spi_device_handle_t s_touchSpi = nullptr;
 SemaphoreHandle_t s_tsMutex = nullptr;
 adc_oneshot_unit_handle_t s_adc = nullptr;
 
-uint8_t s_rot = 0;
+std::atomic<uint8_t> s_rot{0};
 uint8_t s_curBri = BRIGHTNESS_DEFAULT;
 uint8_t s_tgtBri = BRIGHTNESS_DEFAULT;
 uint32_t s_lastBlMs = 0;
@@ -63,9 +64,8 @@ portMUX_TYPE s_touchMux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool s_tDown = false;
 volatile int s_tX = 0;
 volatile int s_tY = 0;
-volatile uint32_t s_lastTouchMs = 0;
 
-bool IRAM_ATTR onLcdColorTransDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t *, void *ctx) {
+bool onLcdColorTransDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t *, void *ctx) {
     lv_display_t *disp = static_cast<lv_display_t *>(ctx);
     if (disp) lv_display_flush_ready(disp);
     return false;
@@ -97,15 +97,16 @@ void touchMapPoint(int rx, int ry, int &x, int &y) {
         lx = mapClamp(rx, TOUCH_MIN_X, TOUCH_MAX_X, SCREEN_W - 1);
         ly = mapClamp(ry, TOUCH_MIN_Y, TOUCH_MAX_Y, SCREEN_H - 1);
     }
+    uint8_t rot = s_rot.load(std::memory_order_acquire);
     int tx = lx, ty = ly;
-    switch (s_rot) {
+    switch (rot) {
         default: break;
         case 1: tx = ly;                ty = SCREEN_W - 1 - lx; break;
         case 2: tx = SCREEN_W - 1 - lx; ty = SCREEN_H - 1 - ly; break;
         case 3: tx = SCREEN_H - 1 - ly; ty = lx;                break;
     }
-    int maxX = PANEL_ROT[s_rot].w - 1;
-    int maxY = PANEL_ROT[s_rot].h - 1;
+    int maxX = PANEL_ROT[rot].w - 1;
+    int maxY = PANEL_ROT[rot].h - 1;
     x = std::clamp(tx, 0, maxX);
     y = std::clamp(ty, 0, maxY);
 }
@@ -137,7 +138,6 @@ void touchTask(void *) {
         if (down) {
             s_tX = x;
             s_tY = y;
-            s_lastTouchMs = millisNow();
         }
         portEXIT_CRITICAL(&s_touchMux);
     }
@@ -239,7 +239,8 @@ void initTouchSpi() {
 }  // namespace
 
 void displayInit(uint8_t rotation, uint8_t brightness) {
-    s_rot = rotation < ROTATION_COUNT ? rotation : 0;
+    uint8_t rot = rotation < ROTATION_COUNT ? rotation : 0;
+    s_rot.store(rot, std::memory_order_release);
     s_curBri = s_tgtBri = brightness;
     initGpioAndPwm(brightness);
 
@@ -256,7 +257,7 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
     bus.max_transfer_sz = (int)(bufBytes + 8);
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO));
 
-    s_disp = lv_display_create(PANEL_ROT[s_rot].w, PANEL_ROT[s_rot].h);
+    s_disp = lv_display_create(PANEL_ROT[rot].w, PANEL_ROT[rot].h);
     void *buf1 = heap_caps_malloc(bufBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     void *buf2 = heap_caps_malloc(bufBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!buf1 || !buf2) {
@@ -280,13 +281,21 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
 
     esp_lcd_panel_dev_config_t panelCfg = {};
     panelCfg.reset_gpio_num = PIN_LCD_RST;
-    panelCfg.rgb_ele_order = CONFIG_CYD_PANEL_BGR ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB;
+#ifdef CONFIG_CYD_PANEL_BGR
+    panelCfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
+#else
+    panelCfg.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+#endif
     panelCfg.bits_per_pixel = 16;
     ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(s_io, &panelCfg, &s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
-    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, CONFIG_CYD_PANEL_INVERT));
-    displaySetRotation(s_rot);
+#ifdef CONFIG_CYD_PANEL_INVERT
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
+#else
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, false));
+#endif
+    displaySetRotation(rot);
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(s_panel, true));
 
     initTouchSpi();
@@ -294,13 +303,13 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, indevReadCb);
 
-    s_lastTouchMs = millisNow();
     xTaskCreatePinnedToCore(touchTask, "touch", 3072, nullptr, 3, nullptr, 0);
 }
 
 void displaySetRotation(uint8_t rotation) {
-    s_rot = rotation < ROTATION_COUNT ? rotation : 0;
-    const auto &r = PANEL_ROT[s_rot];
+    uint8_t rot = rotation < ROTATION_COUNT ? rotation : 0;
+    s_rot.store(rot, std::memory_order_release);
+    const auto &r = PANEL_ROT[rot];
     if (s_panel) {
         ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(s_panel, r.swap));
         ESP_ERROR_CHECK(esp_lcd_panel_mirror(s_panel, r.mx, r.my));
@@ -308,10 +317,6 @@ void displaySetRotation(uint8_t rotation) {
     if (s_disp) lv_display_set_resolution(s_disp, r.w, r.h);
     lv_indev_reset(nullptr, nullptr);
 }
-
-bool displayIsPortrait() { return (s_rot & 1) != 0; }
-int displayWidth() { return PANEL_ROT[s_rot].w; }
-int displayHeight() { return PANEL_ROT[s_rot].h; }
 
 void displaySetTargetBrightness(uint8_t pct) { s_tgtBri = pct; }
 
@@ -373,27 +378,13 @@ void touchReadRaw(int &x, int &y, int &z) {
     if (err != ESP_OK) { x = y = z = 0; return; }
 
     auto word12 = [&](int idx) -> int {
-        return (int)(((rx[idx] << 8) | rx[idx + 1]) >> 3);
+        return (int)((((rx[idx] << 8) | rx[idx + 1]) >> 3) & 0x0FFF);
     };
     int z1 = word12(1);
     int z2 = word12(3);
     z = std::max(0, z1 + 4095 - z2);
     x = touchBest2(word12(7), word12(11), word12(15));
     y = touchBest2(word12(9), word12(13), word12(17));
-}
-
-uint32_t displayLastTouchMs() {
-    portENTER_CRITICAL(&s_touchMux);
-    uint32_t ms = s_lastTouchMs;
-    portEXIT_CRITICAL(&s_touchMux);
-    return ms;
-}
-
-void displayResetTouchActivity() {
-    portENTER_CRITICAL(&s_touchMux);
-    s_lastTouchMs = millisNow();
-    s_tDown = false;
-    portEXIT_CRITICAL(&s_touchMux);
 }
 
 bool displayBootPressed() { return gpio_get_level((gpio_num_t)PIN_BOOT_BTN) == 0; }

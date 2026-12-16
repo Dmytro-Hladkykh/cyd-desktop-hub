@@ -57,24 +57,28 @@ void addMascotXp(uint8_t pts) {
 
 void onPetMascot(lv_event_t *) {
     s_mcPetCount++;
-    s_mcPetUntil = (millisNow() + 2600UL) ?: 1;
+    uint32_t until = millisNow() + 2600UL;
+    s_mcPetUntil = until ? until : 1;
     addMascotXp(2);
 }
 
 void onFeedMascot(lv_event_t *) {
-    s_mcFeedUntil = (millisNow() + 3000UL) ?: 1;
+    uint32_t until = millisNow() + 3000UL;
+    s_mcFeedUntil = until ? until : 1;
     addMascotXp(3);
 }
 
 void onBongoMascot(lv_event_t *) {
-    s_mcBongoUntil = (millisNow() + 2200UL) ?: 1;
+    uint32_t until = millisNow() + 2200UL;
+    s_mcBongoUntil = until ? until : 1;
     addMascotXp(1);
 }
 
 void onSkinMascot(lv_event_t *) {
     s_mcSkin = (uint8_t)((s_mcSkin + 1) % MC_SKIN_COUNT);
     applyMascotSkin();
-    s_mcPetUntil = (millisNow() + 1400UL) ?: 1;
+    uint32_t until = millisNow() + 1400UL;
+    s_mcPetUntil = until ? until : 1;
 }
 
 lv_obj_t *mkCatPillBtn(lv_obj_t *parent, const char *txt, uint32_t col, lv_event_cb_t cb) {

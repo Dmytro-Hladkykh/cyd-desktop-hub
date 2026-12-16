@@ -20,6 +20,8 @@
 #include <esp_system.h>
 #include <esp_wifi.h>
 #include <fcntl.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <lwip/inet.h>
 #include <lwip/sockets.h>
 #include <mdns.h>
@@ -30,7 +32,6 @@ namespace {
 const char *TAG = "portal";
 const char *const CT_JSON = "application/json";
 const char *const DISCOVERY_MAGIC = "CYDHUB?";
-const size_t MAX_HTTP_BODY = 2048;
 const size_t MAX_WS_FRAME = 8192;
 const uint32_t BODY_DEADLINE_MS = 3000UL;
 const uint32_t WS_STALE_MS = 45000UL;
@@ -42,8 +43,8 @@ volatile int s_wsSlot = -1;
 volatile bool s_apMode = false;
 
 esp_netif_t *s_staNetif = nullptr;
-esp_netif_t *s_apNetif = nullptr;
 volatile bool s_wifiLinked = false;
+volatile bool s_staAutoConnect = false;
 bool s_mdnsStarted = false;
 
 int s_udpDiscFd = -1;
@@ -55,10 +56,9 @@ char s_savedPass[65] = "";
 
 // Single-threaded httpd task scratch buffer (HTTP body, WS frame, OTA chunks never overlap).
 uint8_t s_wsBuf[MAX_WS_FRAME + 1];
-char *const s_httpBuf = (char *)s_wsBuf;
 
 bool constTimeEq(const char *a, const char *b, size_t len) {
-    uint8_t diff = 0;
+    volatile uint8_t diff = 0;
     for (size_t i = 0; i < len; ++i) diff |= (uint8_t)a[i] ^ (uint8_t)b[i];
     return diff == 0;
 }
@@ -228,12 +228,12 @@ int readHttpBody(httpd_req_t *req, char *dst, size_t maxLen) {
 }
 
 cJSON *readJsonBody(httpd_req_t *req, size_t maxLen, const char **errStatus = nullptr) {
-    int n = readHttpBody(req, s_httpBuf, maxLen);
+    int n = readHttpBody(req, (char *)s_wsBuf, maxLen);
     if (n <= 0) {
         if (errStatus) *errStatus = (n == -2) ? "413 Payload Too Large" : "400 Bad Request";
         return nullptr;
     }
-    cJSON *root = cJSON_ParseWithLength(s_httpBuf, (size_t)n);
+    cJSON *root = cJSON_ParseWithLength((char *)s_wsBuf, (size_t)n);
     if (!root || !cJSON_IsObject(root)) {
         cJSON_Delete(root);
         if (errStatus) *errStatus = "400 Bad Request";
@@ -274,7 +274,7 @@ bool mediaEqual(const MediaData &a, const MediaData &b) {
 
 void onWifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (s_staAutoConnect) esp_wifi_connect();
         return;
     }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -285,12 +285,12 @@ void onWifiEvent(void *, esp_event_base_t base, int32_t id, void *data) {
         auto *ev = static_cast<wifi_event_sta_disconnected_t *>(data);
         if (s_wifiLinked) {
             s_wifiLinked = false;
-            g_state.wifiDrops++;
-            g_state.wifiLastReason = ev ? ev->reason : 0;
-            ESP_LOGW(TAG, "link lost: reason %u (%s)", g_state.wifiLastReason,
-                     disconnectReasonStr(g_state.wifiLastReason));
+            uint8_t reason = ev ? ev->reason : 0;
+            g_state.wifiDrops.fetch_add(1, std::memory_order_relaxed);
+            g_state.wifiLastReason.store(reason, std::memory_order_relaxed);
+            ESP_LOGW(TAG, "link lost: reason %u (%s)", reason, disconnectReasonStr(reason));
         }
-        esp_wifi_connect();
+        if (s_staAutoConnect) esp_wifi_connect();
     }
 }
 
@@ -383,7 +383,10 @@ void wsFlushCmdsWork(void *) {
         pkt.type = HTTPD_WS_TYPE_BINARY;
         pkt.payload = tx;
         pkt.len = n;
-        httpd_ws_send_frame_async(s_httpd, s_wsFd, &pkt);
+        if (httpd_ws_send_frame_async(s_httpd, s_wsFd, &pkt) != ESP_OK) {
+            httpd_sess_trigger_close(s_httpd, s_wsFd);
+            break;
+        }
     }
 }
 
@@ -406,7 +409,6 @@ void handlePcUpdateFrame(const uint8_t *buf, size_t len) {
     uint32_t nowMs = millisNow();
     if (nowMs == 0) nowMs = 1;
     p.lastRxMs = nowMs;
-    p.viaSerial = false;
     p.gameValorant = (msg.flags & cyd::proto::PC_FLAG_GAME_VAL) != 0;
     if (msg.flags & cyd::proto::PC_FLAG_HAS_AUDIO) {
         p.hasAudioState = true;
@@ -610,7 +612,42 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     cyd::proto::SettingsPush msg;
     if (!cyd::proto::decode(buf, len, msg)) return;
 
+    auto sendAck = [&](bool ok) {
+        cyd::proto::SettingsAck ack{ok};
+        uint8_t tx[8];
+        size_t n = cyd::proto::encode(ack, tx, sizeof(tx));
+        if (n) wsSendBin(req, tx, n);
+    };
+
     const auto &bs = msg.settings;
+    if (msg.preview) {
+        stateLock();
+        g_state.settings.brightness = clampU8(bs.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+        g_state.settings.nightBrightness = clampU8(bs.night_brightness, NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
+        g_state.dirtySettings = true;
+        stateUnlock();
+        sendAck(true);
+        return;
+    }
+
+    uint8_t ord[SCREEN_COUNT];
+    uint8_t mask = 0;
+    for (int i = 0; i < SCREEN_COUNT; ++i) {
+        ord[i] = bs.screens[i].id;
+        if (ord[i] < SCREEN_COUNT && bs.screens[i].on) mask |= (uint8_t)(1U << ord[i]);
+    }
+    bool valid = screenOrderValid(ord);
+    for (int i = 0; valid && i < TICKER_COUNT; ++i) {
+        if (!validTickerId(bs.tickers[i])) valid = false;
+    }
+    for (int i = 0; valid && i < MACRO_COUNT; ++i) {
+        if (!validMacroAction(bs.macros[i].action)) valid = false;
+    }
+    if (!valid) {
+        sendAck(false);
+        return;
+    }
+
     stateLock();
     UserSettings s = g_state.settings;
     if (bs.city[0]) sanitizeText(bs.city, s.city, sizeof(s.city));
@@ -628,23 +665,10 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     s.nightBrightness = clampU8(bs.night_brightness, NIGHT_BRIGHTNESS_MIN, NIGHT_BRIGHTNESS_MAX);
     s.theme = bs.theme < THEME_COUNT ? bs.theme : 0;
     for (int i = 0; i < CUSTOM_COLOR_COUNT; ++i) s.customColors[i] = bs.custom_colors[i] & 0xFFFFFFu;
-
-    uint8_t ord[SCREEN_COUNT];
-    uint8_t mask = 0;
-    for (int i = 0; i < SCREEN_COUNT; ++i) {
-        ord[i] = bs.screens[i].id;
-        if (ord[i] < SCREEN_COUNT && bs.screens[i].on) mask |= (uint8_t)(1U << ord[i]);
-    }
-    if (screenOrderValid(ord)) {
-        memcpy(s.screenOrder, ord, sizeof(s.screenOrder));
-        s.screenMask = mask ? mask : (uint8_t)(1U << SCR_WEATHER);
-    }
-
-    for (int i = 0; i < TICKER_COUNT; ++i) {
-        if (validTickerId(bs.tickers[i])) strlcpy(s.tickers[i], bs.tickers[i], sizeof(s.tickers[i]));
-    }
+    memcpy(s.screenOrder, ord, sizeof(s.screenOrder));
+    s.screenMask = mask ? mask : (uint8_t)(1U << SCR_WEATHER);
+    for (int i = 0; i < TICKER_COUNT; ++i) strlcpy(s.tickers[i], bs.tickers[i], sizeof(s.tickers[i]));
     for (int i = 0; i < MACRO_COUNT; ++i) {
-        if (!validMacroAction(bs.macros[i].action)) continue;
         strlcpy(s.macros[i].action, bs.macros[i].action, sizeof(s.macros[i].action));
         s.macros[i].icon = bs.macros[i].icon < MACRO_ICON_COUNT ? bs.macros[i].icon : 0;
         s.macros[i].color = bs.macros[i].color < MACRO_COLOR_COUNT ? bs.macros[i].color : (i % MACRO_COLOR_COUNT);
@@ -655,12 +679,7 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     g_state.dirtySettings = true;
     stateUnlock();
 
-    bool saved = true;
-    if (!msg.preview) saved = storageSave(s);
-    cyd::proto::SettingsAck ack{saved};
-    uint8_t tx[8];
-    size_t n = cyd::proto::encode(ack, tx, sizeof(tx));
-    if (n) wsSendBin(req, tx, n);
+    sendAck(storageSave(s));
 }
 
 void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
@@ -688,6 +707,7 @@ void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
                 storageSaveMacroIcon(slot, nullptr);
                 stateLock();
                 if (!g_state.macroIconsFree[slot]) g_state.macroIconsFree[slot] = g_state.macroIcons[slot];
+                else free(g_state.macroIcons[slot]);
                 g_state.macroIcons[slot] = nullptr;
                 g_state.macroIconMask &= (uint8_t)~(1U << slot);
                 g_state.dirtyMacroIcons = true;
@@ -724,10 +744,25 @@ void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
 
 esp_err_t handleWs(httpd_req_t *req) {
     if (req->method == HTTP_GET) {
-        if (s_apMode) return sendErr(req, "403 Forbidden", "ap_mode");
-        int slot = tokenSlot(req);
-        if (slot < 0) return sendErr(req, "401 Unauthorized", "token");
         int fd = httpd_req_to_sockfd(req);
+        if (httpd_ws_get_fd_info(req->handle, fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
+            sendErr(req, "400 Bad Request", "ws_required");
+            return ESP_FAIL;
+        }
+        int slot = s_apMode ? -1 : tokenSlot(req);
+        if (s_apMode || slot < 0) {
+            uint8_t code[2] = {
+                (uint8_t)(s_apMode ? 0x03 : 0x0F),
+                (uint8_t)(s_apMode ? 0xF0 : 0xA1),
+            };
+            httpd_ws_frame_t closePkt = {};
+            closePkt.type = HTTPD_WS_TYPE_CLOSE;
+            closePkt.payload = code;
+            closePkt.len = sizeof(code);
+            httpd_ws_send_frame(req, &closePkt);
+            httpd_sess_trigger_close(req->handle, fd);
+            return ESP_FAIL;
+        }
         int oldFd = s_wsFd;
         if (oldFd >= 0 && oldFd != fd) httpd_sess_trigger_close(req->handle, oldFd);
         s_wsFd = fd;
@@ -823,8 +858,8 @@ esp_err_t handleState(httpd_req_t *req) {
     UserSettings s = g_state.settings;
     bool pcOnline = wsUp || (g_state.pc.lastRxMs && millisNow() - g_state.pc.lastRxMs < PC_TIMEOUT_MS);
     int ldr = g_state.ldrRaw;
-    uint16_t drops = g_state.wifiDrops;
-    uint8_t reason = g_state.wifiLastReason;
+    uint16_t drops = g_state.wifiDrops.load(std::memory_order_relaxed);
+    uint8_t reason = g_state.wifiLastReason.load(std::memory_order_relaxed);
     stateUnlock();
 
     cJSON *doc = cJSON_CreateObject();
@@ -865,6 +900,8 @@ esp_err_t handleState(httpd_req_t *req) {
 
 esp_err_t handleWifiScan(httpd_req_t *req) {
     if (!s_apMode || !validHost(req, nullptr, 0)) return sendErr(req, "403 Forbidden", "not_ap");
+    s_staAutoConnect = false;
+    esp_wifi_disconnect();
     wifi_scan_config_t sc = {};
     sc.show_hidden = false;
     cJSON *arr = cJSON_CreateArray();
@@ -928,21 +965,23 @@ esp_err_t handlePairStart(httpd_req_t *req) {
     uint32_t ttlSec = PAIR_CODE_TTL_MS / 1000;
     stateLock();
     bool active = g_state.pairCode[0] && (int32_t)(g_state.pairUntil - now) > 0;
+    if (active) {
+        ttlSec = std::max<uint32_t>(1, (uint32_t)((g_state.pairUntil - now) / 1000));
+        stateUnlock();
+        cJSON *doc = cJSON_CreateObject();
+        cJSON_AddBoolToObject(doc, "ok", true);
+        cJSON_AddNumberToObject(doc, "ttl", ttlSec);
+        return sendJson(req, doc);
+    }
     if (g_state.pairCooldownUntil && (int32_t)(g_state.pairCooldownUntil - now) > 0) {
-        if (active) {
-            ttlSec = (uint32_t)((g_state.pairUntil - now) / 1000);
-            stateUnlock();
-            cJSON *doc = cJSON_CreateObject();
-            cJSON_AddBoolToObject(doc, "ok", true);
-            cJSON_AddNumberToObject(doc, "ttl", ttlSec);
-            return sendJson(req, doc);
-        }
         stateUnlock();
         return sendErr(req, "429 Too Many Requests", "cooldown");
     }
     snprintf(g_state.pairCode, sizeof(g_state.pairCode), "%04u", (unsigned)(esp_random() % 10000));
-    g_state.pairUntil = (now + PAIR_CODE_TTL_MS) ?: 1;
-    g_state.pairCooldownUntil = (now + PAIR_COOLDOWN_MS) ?: 1;
+    uint32_t until = now + PAIR_CODE_TTL_MS;
+    uint32_t cooldown = now + PAIR_COOLDOWN_MS;
+    g_state.pairUntil = until ? until : 1;
+    g_state.pairCooldownUntil = cooldown ? cooldown : 1;
     g_state.pairTries = 0;
     g_state.dirtyPair = true;
     stateUnlock();
@@ -974,7 +1013,8 @@ esp_err_t handlePair(httpd_req_t *req) {
                  constTimeEq(code, g_state.pairCode, PAIR_CODE_LEN);
     if (active && !match && ++g_state.pairTries >= PAIR_MAX_TRIES) {
         g_state.pairCode[0] = '\0';
-        g_state.pairCooldownUntil = (now + PAIR_LOCKOUT_MS) ?: 1;
+        uint32_t lockout = now + PAIR_LOCKOUT_MS;
+        g_state.pairCooldownUntil = lockout ? lockout : 1;
         g_state.dirtyPair = true;
     }
     if (!match) {
@@ -994,6 +1034,8 @@ esp_err_t handlePair(httpd_req_t *req) {
         slot = MAX_PAIRED - 1;
         if (s_wsSlot == 0) evictWsFd = s_wsFd;
         else if (s_wsSlot > 0) s_wsSlot--;
+    } else if (s_wsSlot == slot) {
+        evictWsFd = s_wsFd;
     }
     for (int i = 0; i < TOKEN_LEN; i += 8) snprintf(s.paired[slot].token + i, 9, "%08lx", (unsigned long)esp_random());
     strlcpy(s.paired[slot].name, name, sizeof(s.paired[slot].name));
@@ -1051,6 +1093,12 @@ esp_err_t handleOta(httpd_req_t *req) {
 
     const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
     if (!part) return sendErr(req, "500 Internal Server Error", "no_part");
+    if (total > part->size) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        sendErr(req, "413 Payload Too Large", "part_size");
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+        return ESP_FAIL;
+    }
 
     g_state.otaBusy = true;
     g_state.otaPct = 0;
@@ -1063,7 +1111,7 @@ esp_err_t handleOta(httpd_req_t *req) {
 
     while (written < total) {
         if (millisNow() - t0 > OTA_DEADLINE_MS) { errCode = "timeout"; break; }
-        size_t take = std::min<size_t>(1024, total - written);
+        size_t take = std::min<size_t>(4096, total - written);
         int r = httpd_req_recv(req, (char *)s_wsBuf, take);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
             if (++timeouts >= 3) { errCode = "timeout"; break; }
@@ -1073,7 +1121,7 @@ esp_err_t handleOta(httpd_req_t *req) {
         if (r <= 0) { errCode = "recv"; break; }
         if (!started) {
             if (s_wsBuf[0] != 0xE9) { errCode = "bad_magic"; break; }
-            if (esp_ota_begin(part, total, &otaH) != ESP_OK) { errCode = "ota_begin"; break; }
+            if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &otaH) != ESP_OK) { errCode = "ota_begin"; break; }
             started = true;
         }
         if (esp_ota_write(otaH, s_wsBuf, (size_t)r) != ESP_OK) { errCode = "ota_write"; break; }
@@ -1086,7 +1134,9 @@ esp_err_t handleOta(httpd_req_t *req) {
         g_state.otaBusy = false;
         g_state.otaPct = 0;
         httpd_resp_set_hdr(req, "Connection", "close");
-        return sendErr(req, "400 Bad Request", errCode ? errCode : "ota_end");
+        sendErr(req, "400 Bad Request", errCode ? errCode : "ota_end");
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+        return ESP_FAIL;
     }
     g_state.otaPct = 100;
     sendOk(req);
@@ -1177,34 +1227,36 @@ void pollUdpDiscovery() {
 
 void pollApDns() {
     if (s_dnsFd < 0 || !s_apMode) return;
-    uint8_t pkt[256];
-    sockaddr_in src = {};
-    socklen_t slen = sizeof(src);
-    int r = recvfrom(s_dnsFd, pkt, sizeof(pkt) - 20, 0, (sockaddr *)&src, &slen);
-    if (r < 12) return;
-    if ((pkt[2] & 0x80) != 0) return;  // ignore non-queries
-    int qEnd = 12;
-    while (qEnd < r && pkt[qEnd] != 0) qEnd += pkt[qEnd] + 1;
-    if (qEnd + 5 > r) return;
-    uint16_t qtype = (uint16_t)((pkt[qEnd + 1] << 8) | pkt[qEnd + 2]);
-    qEnd += 5;
+    for (int iter = 0; iter < 8; ++iter) {
+        uint8_t pkt[256];
+        sockaddr_in src = {};
+        socklen_t slen = sizeof(src);
+        int r = recvfrom(s_dnsFd, pkt, sizeof(pkt) - 20, 0, (sockaddr *)&src, &slen);
+        if (r < 0) break;
+        if (r < 12 || (pkt[2] & 0x80) != 0) continue;  // ignore malformed or non-queries
+        int qEnd = 12;
+        while (qEnd < r && pkt[qEnd] != 0) qEnd += pkt[qEnd] + 1;
+        if (qEnd + 5 > r) continue;
+        uint16_t qtype = (uint16_t)((pkt[qEnd + 1] << 8) | pkt[qEnd + 2]);
+        qEnd += 5;
 
-    pkt[2] = (uint8_t)(0x81 | (pkt[2] & 0x01));
-    pkt[3] = 0x80;
-    pkt[4] = 0; pkt[5] = 1;
-    pkt[6] = 0; pkt[7] = (qtype == 1 || qtype == 255) ? 1 : 0;
-    pkt[8] = 0; pkt[9] = 0;
-    pkt[10] = 0; pkt[11] = 0;
+        pkt[2] = (uint8_t)(0x80 | (pkt[2] & 0x01));
+        pkt[3] = 0x80;
+        pkt[4] = 0; pkt[5] = 1;
+        pkt[6] = 0; pkt[7] = (qtype == 1 || qtype == 255) ? 1 : 0;
+        pkt[8] = 0; pkt[9] = 0;
+        pkt[10] = 0; pkt[11] = 0;
 
-    int respLen = qEnd;
-    if (pkt[7] == 1) {
-        in_addr_t ip = inet_addr(AP_IP);
-        uint8_t rr[16] = {0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04, 0, 0, 0, 0};
-        memcpy(rr + 12, &ip, 4);
-        memcpy(pkt + qEnd, rr, sizeof(rr));
-        respLen += (int)sizeof(rr);
+        int respLen = qEnd;
+        if (pkt[7] == 1) {
+            in_addr_t ip = inet_addr(AP_IP);
+            uint8_t rr[16] = {0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0, 0, 0, 60, 0x00, 0x04, 0, 0, 0, 0};
+            memcpy(rr + 12, &ip, 4);
+            memcpy(pkt + qEnd, rr, sizeof(rr));
+            respLen += (int)sizeof(rr);
+        }
+        sendto(s_dnsFd, pkt, (size_t)respLen, 0, (sockaddr *)&src, slen);
     }
-    sendto(s_dnsFd, pkt, (size_t)respLen, 0, (sockaddr *)&src, slen);
 }
 
 }  // namespace
@@ -1213,7 +1265,7 @@ void netWifiInit() {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_staNetif = esp_netif_create_default_wifi_sta();
-    s_apNetif = esp_netif_create_default_wifi_ap();
+    (void)esp_netif_create_default_wifi_ap();
     esp_netif_set_hostname(s_staNetif, HOSTNAME);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -1231,6 +1283,7 @@ bool netWifiHasSaved() {
 
 void netWifiConnectSaved() {
     s_wifiLinked = false;
+    s_staAutoConnect = true;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
     applyWifiRadio();
@@ -1238,26 +1291,33 @@ void netWifiConnectSaved() {
 
 void netWifiConnectCreds(const char *ssid, const char *pass) {
     s_wifiLinked = false;
+    s_staAutoConnect = false;
     wifi_config_t conf = {};
-    strlcpy((char *)conf.sta.ssid, ssid ? ssid : "", sizeof(conf.sta.ssid));
-    strlcpy((char *)conf.sta.password, pass ? pass : "", sizeof(conf.sta.password));
-    conf.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    size_t slen = ssid ? strnlen(ssid, sizeof(conf.sta.ssid)) : 0;
+    size_t plen = pass ? strnlen(pass, sizeof(conf.sta.password)) : 0;
+    memcpy(conf.sta.ssid, ssid ? ssid : "", slen);
+    memcpy(conf.sta.password, pass ? pass : "", plen);
+    conf.sta.threshold.authmode = plen ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     esp_wifi_disconnect();
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &conf));
+    s_staAutoConnect = true;
     esp_wifi_connect();
 }
 
 void netWifiRebegin() {
     s_wifiLinked = false;
+    s_staAutoConnect = false;
     esp_wifi_disconnect();
     esp_wifi_stop();
     vTaskDelay(pdMS_TO_TICKS(10));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    s_staAutoConnect = true;
     ESP_ERROR_CHECK(esp_wifi_start());
     applyWifiRadio();
 }
 
 void netWifiStartAp() {
+    s_staAutoConnect = false;
     wifi_config_t ap = {};
     strlcpy((char *)ap.ap.ssid, AP_NAME, sizeof(ap.ap.ssid));
     ap.ap.ssid_len = (uint8_t)strlen(AP_NAME);
