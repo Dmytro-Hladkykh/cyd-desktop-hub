@@ -63,7 +63,7 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_CHART_PRICE_NONE, "No chart data for this ticker",                           "Немає графіка для цього тікера") \
     X(S_TICKER_LOADING,   "Loading...",                                              "Завантаження...") \
     X(S_MASCOT_SLEEP,     "Sleeping...",                                             "Спить...") \
-    X(S_MASCOT_VIBE,      "Vibing to music",                                         "Кайфує під музику") \
+    X(S_MASCOT_VIBE,      "Vibing to music",                                         "Слухає музику") \
     X(S_MASCOT_WORK,      "Working hard!",                                           "Працює щосили!") \
     X(S_MASCOT_TURBO,     "MAX TURBO!",                                              "МАКС. ТУРБО!") \
     X(S_MASCOT_PURR,      "Purr! (%lu)",                                             "Мур! (%lu)") \
