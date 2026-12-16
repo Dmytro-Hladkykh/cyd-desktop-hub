@@ -5,26 +5,23 @@
 //! - VALORANT Stats config (Riot ID & HenrikDev key kept strictly on PC, pushed over WS)
 //! - Step-by-step Board Pairing
 
-use std::collections::VecDeque;
-use std::sync::mpsc::{self, Receiver};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, FontDefinitions, FontFamily, Frame, Margin, RichText, Stroke, Vec2, ViewportCommand};
 #[cfg(windows)]
 use eframe::egui::FontData;
 
-use crate::agent::{Agent, AgentSnapshot, BoardSettings};
+use crate::agent::BoardSettings;
 use crate::feeds::{FeedClient, GeoHit};
-use crate::autostart;
 use crate::board::{discover_boards, BoardClient, BoardError, DiscoveredBoard};
 use crate::config::{log_path, APP_NAME, APP_VERSION};
-use crate::i18n::{current_lang, loc, tr, tr_fmt, Lang};
+use crate::i18n::{current_lang, loc, set_lang, tr, tr_fmt, Lang};
 use crate::icon::render_rgba;
+use crate::ipc::{DaemonEvent, IpcClient, UiCmd, UiSnapshot};
 use crate::media::encode_album_art;
-use crate::single_instance;
-use crate::tray::{TrayAction, TrayController};
 use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, open_url_safe, pc_hostname, PIN_LENGTH};
 
 // Neutral surfaces, one accent. Every text color is >= 4.5:1 on every surface it is used on.
@@ -180,13 +177,16 @@ enum PairOpMsg {
     Paired(Result<(String, String, String), String>),
 }
 
-pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
+pub fn run_ui_process(port: u16, token: String, start_pairing: bool) -> Result<(), String> {
+    let (ipc, initial, rx) = IpcClient::connect(port, &token)?;
+    set_lang(&initial.lang);
+
     let icon_rgba = render_rgba(64, None);
     let viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_inner_size([900.0, 680.0])
         .with_min_inner_size([720.0, 520.0])
-        .with_visible(start_visible)
+        .with_visible(true)
         .with_icon(egui::IconData { rgba: icon_rgba, width: 64, height: 64 });
 
     eframe::run_native(
@@ -196,12 +196,10 @@ pub fn run_gui(agent: Agent, start_visible: bool) -> eframe::Result<()> {
             setup_fonts_and_style(&cc.egui_ctx);
             let hwnd = extract_hwnd(cc);
             enable_windows_dark_titlebar(hwnd);
-            if !start_visible {
-                set_window_cloaked(hwnd, true);
-            }
-            Ok(Box::new(ControlCenterApp::new(cc, agent, start_visible, hwnd)))
+            Ok(Box::new(ControlCenterApp::new(cc, ipc, initial, rx, hwnd, start_pairing)))
         }),
     )
+    .map_err(|e| e.to_string())
 }
 
 fn setup_fonts_and_style(ctx: &egui::Context) {
@@ -276,39 +274,15 @@ fn extract_hwnd(_cc: &eframe::CreationContext<'_>) -> isize {
     0
 }
 
-fn wake_win32_window(_hwnd: isize, _show_win: bool) {
-    #[cfg(windows)]
-    if _hwnd != 0 {
-        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            PostMessageW, SetForegroundWindow, ShowWindowAsync, SW_SHOWNORMAL, WM_PAINT,
-        };
-        let h = HWND(_hwnd as *mut _);
-        unsafe {
-            if _show_win {
-                set_window_cloaked(_hwnd, false);
-                let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
-                let _ = SetForegroundWindow(h);
-            }
-            // Win32 RedrawWindow skips WM_PAINT on SW_HIDE windows; posting WM_PAINT wakes winit even while hidden.
-            let _ = PostMessageW(h, WM_PAINT, WPARAM(0), LPARAM(0));
-        }
-    }
-}
-
-fn set_window_cloaked(_hwnd: isize, _cloaked: bool) {
+fn focus_win32_window(_hwnd: isize) {
     #[cfg(windows)]
     if _hwnd != 0 {
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
-        let val: i32 = if _cloaked { 1 } else { 0 };
+        use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindowAsync, SW_SHOWNORMAL};
+        let h = HWND(_hwnd as *mut _);
         unsafe {
-            let _ = DwmSetWindowAttribute(
-                HWND(_hwnd as *mut _),
-                DWMWA_CLOAK,
-                &val as *const _ as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
+            let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(h);
         }
     }
 }
@@ -331,37 +305,26 @@ fn enable_windows_dark_titlebar(_hwnd: isize) {
     }
 }
 
-/// Wakes the UI from any thread; `true` also brings the window to front.
-type WakeUi = Arc<dyn Fn(bool) + Send + Sync>;
-
 struct ControlCenterApp {
     hwnd: isize,
-    wake: WakeUi,
-    /// Mirrors `visible` for other threads.
-    shown: Arc<AtomicBool>,
-    /// Settle paints still on their way, see `settle_hidden`.
-    settling: u32,
-    agent: Agent,
-    agent_thread: Option<std::thread::JoinHandle<()>>,
-    tray: Option<TrayController>,
-    tray_actions: Arc<Mutex<VecDeque<TrayAction>>>,
+    ipc: IpcClient,
+    rx: Receiver<DaemonEvent>,
+    snap: UiSnapshot,
     logo_tex: egui::TextureHandle,
 
-    visible: bool,
-    hide_on_first_frame: bool,
     mode: ViewMode,
     tab: Tab,
-    autostart_on: bool,
     sel_macro: usize,
     quitting: bool,
 
-    // Draft board settings synced over WebSocket
+    // Draft board settings synced via daemon over WebSocket
     draft: BoardSettings,
     draft_rev: u64,
     last_rejects: u64,
     draft_dirty: bool,
     pick_icon: Option<usize>,
     quit_asked: bool,
+    close_asked: bool,
     macro_icons: Vec<(egui::TextureHandle, u32)>,
     /// Tab bar glyphs of the board, indexed by screen id.
     screen_icons: Vec<egui::TextureHandle>,
@@ -400,79 +363,48 @@ struct ControlCenterApp {
 }
 
 impl ControlCenterApp {
-    fn new(cc: &eframe::CreationContext<'_>, agent: Agent, start_visible: bool, hwnd: isize) -> Self {
-        let cfg = agent.cfg.snapshot();
-        let autostart_on = if cfg!(windows) { autostart::is_enabled() } else { cfg.autostart };
-
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        ipc: IpcClient,
+        initial: UiSnapshot,
+        rx: Receiver<DaemonEvent>,
+        hwnd: isize,
+        start_pairing: bool,
+    ) -> Self {
         let logo_tex = load_logo(&cc.egui_ctx);
+        let ctx_c = cc.egui_ctx.clone();
+        ipc.set_on_event(move || ctx_c.request_repaint());
 
-        let tray_actions = Arc::new(Mutex::new(VecDeque::new()));
-        let ctx_wake = cc.egui_ctx.clone();
-        let shown = Arc::new(AtomicBool::new(start_visible));
-        let shown_wake = shown.clone();
-        let wake_ui: WakeUi = Arc::new(move |show_win| {
-            if show_win {
-                shown_wake.store(true, Ordering::Relaxed);
-                ctx_wake.send_viewport_cmd(ViewportCommand::Visible(true));
-                ctx_wake.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx_wake.send_viewport_cmd(ViewportCommand::Focus);
-            }
-            // A hidden window never gets the redraw eframe asks for, and eframe then busy-loops waiting for it.
-            // The WM_PAINT posted below is enough to run a frame.
-            if shown_wake.load(Ordering::Relaxed) {
-                ctx_wake.request_repaint();
-            }
-            wake_win32_window(hwnd, show_win);
-        });
-
-        // Wire agent status/settings changes directly to UI wakeup (tray sync + live refresh, even while hidden)
-        let wake_agent = wake_ui.clone();
-        agent.add_on_change(Arc::new(move || wake_agent(false)));
-
-        let act_s = tray_actions.clone();
-        let wake_s = wake_ui.clone();
-        single_instance::spawn_show_listener(move || {
-            act_s.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::ShowDashboard);
-            wake_s(true);
-        });
-
-        let wake = wake_ui.clone();
-        let tray = match TrayController::new(agent.clone(), autostart_on, tray_actions.clone(), wake_ui) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                log::warn!("tray init failed: {e}");
-                None
-            }
+        let mode = if start_pairing || !initial.paired { ViewMode::Pairing } else { ViewMode::Dashboard };
+        let (draft, draft_rev) = match initial.agent.settings.clone() {
+            Some(bs) => (bs, initial.agent.settings_rev),
+            None => (BoardSettings::default(), 0),
         };
-
-        let agent_thread = Some(agent.start());
-        let mode = if cfg.paired() { ViewMode::Dashboard } else { ViewMode::Pairing };
-        let draft = BoardSettings::default();
         let (macro_icons, screen_icons) = load_icons(&cc.egui_ctx);
 
         let mut app = Self {
             hwnd,
-            wake,
-            shown,
-            settling: 0,
-            agent,
-            agent_thread,
-            tray,
-            tray_actions,
+            ipc,
+            rx,
+            riot_region: initial.riot_region.clone(),
+            riot_name: initial.riot_name.clone(),
+            riot_tag: initial.riot_tag.clone(),
+            dc_id: initial.discord_id.clone(),
+            dc_secret: initial.discord_secret.clone(),
+            pair_ip: initial.agent.ip.clone(),
+            last_rejects: initial.agent.settings_rejects,
+            snap: initial,
             logo_tex,
-            visible: start_visible,
-            hide_on_first_frame: !start_visible,
             mode,
             tab: Tab::Overview,
-            autostart_on,
             sel_macro: 0,
             quitting: false,
             draft,
-            draft_rev: 0,
-            last_rejects: 0,
+            draft_rev,
             draft_dirty: false,
             pick_icon: None,
             quit_asked: false,
+            close_asked: false,
             macro_icons,
             screen_icons,
             icon_ppp: cc.egui_ctx.pixels_per_point(),
@@ -483,17 +415,11 @@ impl ControlCenterApp {
             geo_err: false,
             save_after_geo: false,
             save_toast: None,
-            riot_region: cfg.riot_region,
-            riot_name: cfg.riot_name,
-            riot_tag: cfg.riot_tag,
             henrik_key_input: String::new(),
             key_guide: false,
-            dc_id: cfg.discord_id,
-            dc_secret: cfg.discord_secret,
             scanning: false,
             scan_rx: None,
             boards: Vec::new(),
-            pair_ip: cfg.ip,
             pair_pin: String::new(),
             pair_autostart: true,
             pair_msg: String::new(),
@@ -503,30 +429,9 @@ impl ControlCenterApp {
             last_preview: None,
         };
         if mode == ViewMode::Pairing {
-            app.start_scan();
+            app.start_scan(&cc.egui_ctx);
         }
         app
-    }
-
-    /// Puts eframe's event loop to sleep while the window is hidden. A repaint scheduled before hiding (or by
-    /// egui itself) still comes due, cannot be delivered, and leaves the loop polling at 100% of a core.
-    /// A paint after that makes it wait for events again. It takes a few, because egui follows every repaint
-    /// request with a second one.
-    fn settle_hidden(&mut self) {
-        const PAINTS: u32 = 3;
-        if self.settling > 0 {
-            self.settling -= 1;
-            return;
-        }
-        self.settling = PAINTS;
-        let hwnd = self.hwnd;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
-            for _ in 0..PAINTS {
-                std::thread::sleep(Duration::from_millis(300));
-                wake_win32_window(hwnd, false);
-            }
-        });
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -537,7 +442,7 @@ impl ControlCenterApp {
         self.save_toast = Some((msg.into(), true, Instant::now() + Duration::from_secs(4)));
     }
 
-    fn start_scan(&mut self) {
+    fn start_scan(&mut self, ctx: &egui::Context) {
         if self.scanning {
             return;
         }
@@ -546,15 +451,15 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.scan_rx = Some(rx);
-        let wake = self.wake.clone();
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let found = discover_boards();
             let _ = tx.send(found);
-            wake(false);
+            ctx_c.request_repaint();
         });
     }
 
-    fn start_show_code(&mut self) {
+    fn start_show_code(&mut self, ctx: &egui::Context) {
         if self.pair_busy {
             return;
         }
@@ -569,17 +474,17 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
-        let wake = self.wake.clone();
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host)
                 .and_then(|b| b.pair_start().map(|_| ()))
                 .map_err(|_| tr_fmt("d_unreach", &[("{ip}", &host)]));
             let _ = tx.send(PairOpMsg::CodeShown(res));
-            wake(false);
+            ctx_c.request_repaint();
         });
     }
 
-    fn start_pair(&mut self) {
+    fn start_pair(&mut self, ctx: &egui::Context) {
         if self.pair_busy {
             return;
         }
@@ -600,7 +505,7 @@ impl ControlCenterApp {
         self.pair_err = false;
         let (tx, rx) = mpsc::channel();
         self.pair_rx = Some(rx);
-        let wake = self.wake.clone();
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let res = BoardClient::new(&host)
                 .and_then(|b| b.pair(&pin, &pc_hostname()))
@@ -615,7 +520,7 @@ impl ControlCenterApp {
                     _ => tr_fmt("d_unreach", &[("{ip}", &host)]),
                 });
             let _ = tx.send(PairOpMsg::Paired(res));
-            wake(false);
+            ctx_c.request_repaint();
         });
     }
 
@@ -652,10 +557,9 @@ impl ControlCenterApp {
                     }
                     PairOpMsg::Paired(Ok((ip, token, id))) => {
                         if cfg!(windows) {
-                            self.agent.set_autostart(self.pair_autostart);
-                            self.autostart_on = self.agent.cfg.snapshot().autostart;
+                            let _ = self.ipc.send(UiCmd::SetAutostart(self.pair_autostart));
                         }
-                        self.agent.set_board(ip, token, id);
+                        let _ = self.ipc.send(UiCmd::SetBoard { ip, token, id });
                         self.pair_pin.clear();
                         self.pair_msg.clear();
                         self.mode = ViewMode::Dashboard;
@@ -670,54 +574,69 @@ impl ControlCenterApp {
         }
     }
 
-    fn drain_tray_actions(&mut self, ctx: &egui::Context) {
-        let pending: Vec<TrayAction> = {
-            let mut q = self.tray_actions.lock().unwrap_or_else(|e| e.into_inner());
-            q.drain(..).collect()
-        };
-        for act in pending {
-            match act {
-                TrayAction::ShowDashboard => {
-                    self.visible = true;
-                    self.mode = if self.agent.cfg.snapshot().paired() {
-                        ViewMode::Dashboard
+    fn drain_ipc_events(&mut self, ctx: &egui::Context) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(DaemonEvent::State(s)) => {
+                    if s.lang != self.snap.lang {
+                        set_lang(&s.lang);
+                    }
+                    self.snap = *s;
+                    if self.snap.agent.settings_rejects != self.last_rejects {
+                        self.last_rejects = self.snap.agent.settings_rejects;
+                        self.draft_dirty = true;
+                        self.toast_err(tr("save_reject"));
+                    }
+                    self.sync_draft_from_board();
+                }
+                Ok(DaemonEvent::Focus { pairing }) => {
+                    self.mode = if pairing || !self.snap.paired { ViewMode::Pairing } else { ViewMode::Dashboard };
+                    if self.mode == ViewMode::Pairing {
+                        self.pair_ip = self.snap.agent.ip.clone();
+                        self.start_scan(ctx);
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    focus_win32_window(self.hwnd);
+                }
+                Ok(DaemonEvent::SettingsPushed { ok }) => {
+                    if ok {
+                        self.draft_dirty = false;
+                        self.quit_asked = false;
+                        self.close_asked = false;
+                        self.toast(tr("save_ok"));
                     } else {
-                        ViewMode::Pairing
-                    };
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        self.toast_err(tr("save_offline"));
+                    }
                 }
-                TrayAction::ShowPair => {
-                    self.visible = true;
-                    self.mode = ViewMode::Pairing;
-                    self.pair_ip = self.agent.snapshot().ip;
-                    self.start_scan();
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                Ok(DaemonEvent::QuitRequested) => {
+                    if self.draft_dirty && !self.quit_asked {
+                        self.quit_asked = true;
+                        self.mode = ViewMode::Dashboard;
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        focus_win32_window(self.hwnd);
+                    } else {
+                        let _ = self.ipc.send(UiCmd::QuitDaemon);
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                 }
-                TrayAction::Quit if self.draft_dirty && !self.quit_asked => {
-                    self.quit_asked = true;
-                    self.visible = true;
-                    self.mode = ViewMode::Dashboard;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                TrayAction::Quit => {
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
                     self.quitting = true;
-                    self.agent.stop();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                    break;
                 }
             }
         }
     }
 
-    fn sync_draft_from_board(&mut self, snap: &AgentSnapshot) {
-        if let Some(ref bs) = snap.settings {
-            if snap.settings_rev != self.draft_rev && !self.draft_dirty {
+    fn sync_draft_from_board(&mut self) {
+        if let Some(ref bs) = self.snap.agent.settings {
+            if self.snap.agent.settings_rev != self.draft_rev && !self.draft_dirty {
                 self.draft = bs.clone();
-                self.draft_rev = snap.settings_rev;
+                self.draft_rev = self.snap.agent.settings_rev;
                 self.city_dirty = false;
             }
         }
@@ -727,11 +646,11 @@ impl ControlCenterApp {
         let now = Instant::now();
         if self.last_preview.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(140)) {
             self.last_preview = Some(now);
-            self.agent.push_settings(self.draft.clone(), true);
+            let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true });
         }
     }
 
-    fn start_geocode(&mut self, then_save: bool) {
+    fn start_geocode(&mut self, ctx: &egui::Context, then_save: bool) {
         let city = self.draft.city.trim().to_string();
         if self.geo_rx.is_some() {
             return;
@@ -747,10 +666,10 @@ impl ControlCenterApp {
         let lang = if current_lang() == Lang::Uk { "uk" } else { "en" };
         let (tx, rx) = mpsc::channel();
         self.geo_rx = Some(rx);
-        let wake = self.wake.clone();
+        let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(FeedClient::new().geocode(&city, lang));
-            wake(false);
+            ctx_c.request_repaint();
         });
     }
 
@@ -785,9 +704,9 @@ impl ControlCenterApp {
     }
 
     /// Single save path for every board tab: an edited city is geocoded first so name and coordinates never diverge.
-    fn save_board(&mut self) {
+    fn save_board(&mut self, ctx: &egui::Context) {
         if self.city_dirty {
-            self.start_geocode(true);
+            self.start_geocode(ctx, true);
             if self.geo_err {
                 self.tab = Tab::Display;
             }
@@ -796,28 +715,29 @@ impl ControlCenterApp {
         }
     }
 
-    fn discard_draft(&mut self, snap: &AgentSnapshot) {
-        if let Some(ref bs) = snap.settings {
+    fn discard_draft(&mut self, snap: &UiSnapshot) {
+        if let Some(ref bs) = snap.agent.settings {
             self.draft = bs.clone();
-            self.draft_rev = snap.settings_rev;
+            self.draft_rev = snap.agent.settings_rev;
         }
         self.draft_dirty = false;
         self.city_dirty = false;
         self.quit_asked = false;
+        self.close_asked = false;
         self.geo_info.clear();
         // Undo any live brightness preview still shown on the board.
-        self.agent.push_settings(self.draft.clone(), true);
+        let _ = self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: true });
     }
 
-    fn render_save_bar(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_save_bar(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         let busy = self.geo_rx.is_some();
         ui.horizontal(|ui| {
             draw_dot(ui, AMBER);
-            ui.label(RichText::new(tr(if self.quit_asked { "save_quit" } else { "save_dirty" })).size(13.5).color(TEXT));
+            ui.label(RichText::new(tr(if self.quit_asked || self.close_asked { "save_quit" } else { "save_dirty" })).size(13.5).color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if primary_btn(ui, tr("save_btn")).clicked() {
-                        self.save_board();
+                        self.save_board(ui.ctx());
                     }
                     if confirm_btn(ui, "discard", tr("save_discard")) {
                         self.discard_draft(snap);
@@ -848,50 +768,47 @@ impl ControlCenterApp {
             .collect();
         let img = egui::ColorImage::from_rgb([32, 32], &px);
         self.own_icons[i] = Some(ctx.load_texture(format!("own_ico_{i}"), img, egui::TextureOptions::LINEAR));
-        self.agent.push_macro_icon(i as u8, Some(&rgb565));
+        self.ipc.push_macro_icon(i as u8, Some(&rgb565));
         self.toast(tr_fmt("ico_ok", &[("{n}", &(i + 1).to_string())]));
     }
 
     fn commit_board_settings(&mut self) {
         // Board UI language always follows the app's language switch.
         self.draft.lang = if current_lang() == Lang::Uk { "uk" } else { "en" }.into();
-        if self.agent.push_settings(self.draft.clone(), false) {
-            self.draft_dirty = false;
-            self.quit_asked = false;
-            self.toast(tr("save_ok"));
-        } else {
+        if !self.ipc.send(UiCmd::PushSettings { settings: self.draft.clone(), preview: false }) {
             self.toast_err(tr("save_offline"));
         }
     }
 
-    fn lang_switch(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn lang_switch(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         let cur = if current_lang() == Lang::Uk { 0 } else { 1 };
         let Some(i) = segmented(ui, "lang", &["UA", "EN"], Some(cur)) else { return };
         let code = ["uk", "en"][i];
-        self.agent.set_lang_choice(code);
+        set_lang(code);
+        let _ = self.ipc.send(UiCmd::SetLang(code.into()));
         self.draft.lang = code.into();
         // Push only the language on top of the board's saved settings, so unsaved drafts stay drafts.
-        if let Some(mut bs) = snap.settings.clone() {
+        if let Some(mut bs) = snap.agent.settings.clone() {
             bs.lang = code.into();
-            self.agent.push_settings(bs, false);
+            let _ = self.ipc.send(UiCmd::PushSettings { settings: bs, preview: false });
         }
     }
 
-    fn render_brand(&self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_brand(&self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         ui.horizontal(|ui| {
             ui.image((self.logo_tex.id(), Vec2::splat(LOGO)));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(APP_NAME).font(semi(13.5)).color(TEXT));
                 let resp = ui.label(RichText::new(format!("v{APP_VERSION}")).size(12.0).color(MUTED));
-                if !snap.fw.is_empty() {
-                    resp.on_hover_text(tr_fmt("fw_ver", &[("{v}", snap.fw.trim_start_matches('v'))]));
+                if !snap.agent.fw.is_empty() {
+                    resp.on_hover_text(tr_fmt("fw_ver", &[("{v}", snap.agent.fw.trim_start_matches('v'))]));
                 }
             });
         });
     }
 
-    fn render_sidebar(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_sidebar(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         self.render_brand(ui, snap);
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -912,32 +829,32 @@ impl ControlCenterApp {
             self.lang_switch(ui, snap);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                draw_dot(ui, status_color(&snap.status));
-                let full = format_status(&snap.status, &snap.ip);
+                draw_dot(ui, status_color(&snap.agent.status));
+                let full = format_status(&snap.agent.status, &snap.agent.ip);
                 let short = full.split(" · ").next().unwrap_or("").to_string();
                 ui.add(egui::Label::new(RichText::new(short).size(12.5).color(SUB)).truncate()).on_hover_text(full);
             });
         });
     }
 
-    fn render_overview(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot, ctx: &egui::Context) {
+    fn render_overview(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot, ctx: &egui::Context) {
         page_title(ui, tr("tab_status"), tr("sub_status"));
 
         card(ui, None, |ui| {
-            let sub = if snap.status == "connected" { tr("st_sub_ok") } else { tr("st_sub_wait") };
-            row(ui, &format_status(&snap.status, &snap.ip), Some((sub, SUB)), |ui| {
+            let sub = if snap.agent.status == "connected" { tr("st_sub_ok") } else { tr("st_sub_wait") };
+            row(ui, &format_status(&snap.agent.status, &snap.agent.ip), Some((sub, SUB)), |ui| {
                 if btn(ui, tr("btn_switch")).clicked() {
-                    self.pair_ip = snap.ip.clone();
+                    self.pair_ip = snap.agent.ip.clone();
                     self.mode = ViewMode::Pairing;
-                    self.start_scan();
+                    self.start_scan(ctx);
                 }
-                if !snap.ip.is_empty() && btn(ui, tr("btn_web")).clicked() {
-                    open_board_panel(&snap.ip);
+                if !snap.agent.ip.is_empty() && btn(ui, tr("btn_web")).clicked() {
+                    open_board_panel(&snap.agent.ip);
                 }
             });
         });
 
-        let t = &snap.telemetry;
+        let t = &snap.agent.telemetry;
         let temp = |v: f64, approx: bool| if v > 0.0 { format!("{}{v:.0} °C", if approx { "~" } else { "" }) } else { "—".into() };
         section(ui, tr("sec_telemetry"));
         ui.columns(4, |c| {
@@ -953,13 +870,13 @@ impl ControlCenterApp {
         card(ui, Some(tr("sec_actions")), |ui| {
             row(ui, tr("act_feeds"), Some((tr("act_feeds_hint"), SUB)), |ui| {
                 if btn(ui, tr("btn_feeds")).clicked() {
-                    self.agent.refresh_all_feeds();
+                    let _ = self.ipc.send(UiCmd::RefreshAllFeeds);
                     self.toast(tr("feeds_ok"));
                 }
             });
             row(ui, tr("act_cal"), Some((tr("act_cal_hint"), SUB)), |ui| {
                 if btn(ui, tr("btn_cal")).clicked() {
-                    self.agent.trigger_touch_cal();
+                    let _ = self.ipc.send(UiCmd::TriggerTouchCal);
                     self.toast(tr("cal_ok"));
                 }
             });
@@ -968,17 +885,15 @@ impl ControlCenterApp {
         card(ui, Some(tr("sec_app")), |ui| {
             if cfg!(windows) {
                 row(ui, tr("m_autostart"), None, |ui| {
-                    let mut auto = self.autostart_on;
+                    let mut auto = snap.autostart;
                     if toggle(ui, &mut auto).changed() {
-                        self.agent.set_autostart(auto);
-                        self.autostart_on = self.agent.cfg.snapshot().autostart;
+                        let _ = self.ipc.send(UiCmd::SetAutostart(auto));
                     }
                 });
             }
             row(ui, tr("act_tray"), Some((tr("act_tray_hint"), SUB)), |ui| {
                 if btn(ui, tr("btn_hide")).clicked() {
-                    self.visible = false;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             });
             row(ui, tr("btn_logs"), Some((tr("act_logs_hint"), SUB)), |ui| {
@@ -992,23 +907,23 @@ impl ControlCenterApp {
     }
 
     /// Board pages need the board's settings; until they arrive show one clear next step.
-    fn need_display(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) -> bool {
-        if snap.settings.is_some() {
+    fn need_display(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) -> bool {
+        if snap.agent.settings.is_some() {
             return false;
         }
         card(ui, None, |ui| {
-            row(ui, &format_status(&snap.status, &snap.ip), Some((tr("need_display"), SUB)), |ui| {
+            row(ui, &format_status(&snap.agent.status, &snap.agent.ip), Some((tr("need_display"), SUB)), |ui| {
                 if primary_btn(ui, tr("btn_pair")).clicked() {
-                    self.pair_ip = snap.ip.clone();
+                    self.pair_ip = snap.agent.ip.clone();
                     self.mode = ViewMode::Pairing;
-                    self.start_scan();
+                    self.start_scan(ui.ctx());
                 }
             });
         });
         true
     }
 
-    fn render_display(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_display(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         page_title(ui, tr("tab_display"), tr("sub_display"));
         if self.need_display(ui, snap) {
             return;
@@ -1033,7 +948,7 @@ impl ControlCenterApp {
                 }
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if find || (enter && !busy) {
-                    self.start_geocode(false);
+                    self.start_geocode(ui.ctx(), false);
                 }
             });
         });
@@ -1125,7 +1040,7 @@ impl ControlCenterApp {
         });
     }
 
-    fn render_macros(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_macros(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         page_title(ui, tr("sec_macros"), tr("sub_macros"));
         if self.need_display(ui, snap) {
             return;
@@ -1214,7 +1129,7 @@ impl ControlCenterApp {
                     if has && confirm_btn(ui, "ico_clear", tr("ico_clear")) {
                         self.draft.macros[i].has_icon = false;
                         self.own_icons[i] = None;
-                        self.agent.push_macro_icon(i as u8, None);
+                        self.ipc.push_macro_icon(i as u8, None);
                         self.toast(tr_fmt("ico_cleared", &[("{n}", &(i + 1).to_string())]));
                     }
                 });
@@ -1222,7 +1137,7 @@ impl ControlCenterApp {
         });
     }
 
-    fn render_tickers(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_tickers(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         page_title(ui, tr("sec_tickers"), tr("sub_tickers"));
         if self.need_display(ui, snap) {
             return;
@@ -1240,9 +1155,8 @@ impl ControlCenterApp {
         ui.label(RichText::new(format!("{} {}", tr("tick_examples"), TICKER_PRESETS.join(", "))).size(12.5).color(MUTED));
     }
 
-    fn render_valorant(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_valorant(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         page_title(ui, "Valorant", tr("sub_val"));
-        let cfg = self.agent.cfg.snapshot();
         card(ui, Some(tr("sec_val_acc")), |ui| {
             const REGIONS: [&str; 6] = ["eu", "na", "ap", "kr", "latam", "br"];
             row(ui, tr("val_region"), None, |ui| {
@@ -1257,23 +1171,23 @@ impl ControlCenterApp {
                 ui.add(field(&mut self.riot_name, 124.0).hint_text(RichText::new(tr("val_name")).color(MUTED)));
             });
             row(ui, tr("val_key"), None, |ui| {
-                let hint = if cfg.henrik_key.is_empty() { "HDEV-xxxxxxxx-..." } else { tr("val_key_kept") };
+                let hint = if !snap.has_henrik_key { "HDEV-xxxxxxxx-..." } else { tr("val_key_kept") };
                 ui.add(field(&mut self.henrik_key_input, 232.0).password(true).hint_text(RichText::new(hint).color(MUTED)));
             });
             row(ui, "", None, |ui| {
                 if primary_btn(ui, tr("val_save")).clicked() {
                     let key = self.henrik_key_input.trim().to_string();
-                    self.agent.save_riot_config(
-                        self.riot_region.clone(),
-                        self.riot_name.trim().to_string(),
-                        self.riot_tag.trim().trim_start_matches('#').to_string(),
+                    let _ = self.ipc.send(UiCmd::SaveRiotConfig {
+                        region: self.riot_region.clone(),
+                        name: self.riot_name.trim().to_string(),
+                        tag: self.riot_tag.trim().trim_start_matches('#').to_string(),
                         key,
-                    );
+                    });
                     self.henrik_key_input.clear();
                     self.toast(tr("val_saved"));
                 }
-                if !cfg.henrik_key.is_empty() && confirm_btn(ui, "key_clear", tr("val_key_clear")) {
-                    self.agent.clear_riot_key();
+                if snap.has_henrik_key && confirm_btn(ui, "key_clear", tr("val_key_clear")) {
+                    let _ = self.ipc.send(UiCmd::ClearRiotKey);
                     self.toast(tr("val_key_cleared"));
                 }
                 ui.add_space(8.0);
@@ -1285,15 +1199,15 @@ impl ControlCenterApp {
         });
 
         card(ui, Some(tr("sec_val_board")), |ui| {
-            let game = format_game(&snap.game_kind, snap.game_score);
-            let hint = if snap.live_enabled && !snap.board_live_enabled { (tr("live_disabled_board"), AMBER) } else { (game.as_str(), SUB) };
+            let game = format_game(&snap.agent.game_kind, snap.agent.game_score);
+            let hint = if snap.agent.live_enabled && !snap.agent.board_live_enabled { (tr("live_disabled_board"), AMBER) } else { (game.as_str(), SUB) };
             row(ui, tr("m_live"), Some(hint), |ui| {
-                let mut live_on = snap.live_enabled;
+                let mut live_on = snap.agent.live_enabled;
                 if toggle(ui, &mut live_on).changed() {
-                    self.agent.set_live_enabled(live_on);
+                    let _ = self.ipc.send(UiCmd::SetLiveEnabled(live_on));
                 }
             });
-            if snap.settings.is_some() {
+            if snap.agent.settings.is_some() {
                 row(ui, tr("val_auto"), Some((tr("val_auto_hint"), SUB)), |ui| {
                     self.draft_dirty |= toggle(ui, &mut self.draft.autoswitch).changed();
                 });
@@ -1327,21 +1241,21 @@ impl ControlCenterApp {
             });
     }
 
-    fn render_discord(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_discord(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         page_title(ui, "Discord", tr("sub_dc"));
         let on_off = |v: Option<bool>| if v == Some(true) { tr("dc_on") } else { tr("dc_live") };
-        let (txt, col) = match snap.discord.status.as_str() {
-            "ok" => (tr_fmt("dc_ok", &[("{mute}", on_off(snap.discord.mute)), ("{deaf}", on_off(snap.discord.deaf))]), GREEN),
+        let (txt, col) = match snap.agent.discord.status.as_str() {
+            "ok" => (tr_fmt("dc_ok", &[("{mute}", on_off(snap.agent.discord.mute)), ("{deaf}", on_off(snap.agent.discord.deaf))]), GREEN),
             "need_auth" => (tr("dc_need_auth").to_string(), AMBER),
             "authorizing" => (tr("dc_authorizing").to_string(), AMBER),
             "no_discord" => (tr("dc_no_discord").to_string(), SUB),
-            "error" => (tr_fmt("dc_error", &[("{err}", &snap.discord.error)]), RED),
+            "error" => (tr_fmt("dc_error", &[("{err}", &snap.agent.discord.error)]), RED),
             _ => (tr("dc_off").to_string(), SUB),
         };
         card(ui, None, |ui| {
             row(ui, tr("dc_state"), Some((&txt, col)), |ui| {
-                if self.agent.cfg.snapshot().discord_configured() && confirm_btn(ui, "dc_off", tr("dc_disconnect")) {
-                    self.agent.discord.disconnect();
+                if snap.discord_configured && confirm_btn(ui, "dc_off", tr("dc_disconnect")) {
+                    let _ = self.ipc.send(UiCmd::DiscordDisconnect);
                     self.dc_id.clear();
                     self.dc_secret.clear();
                 }
@@ -1355,9 +1269,9 @@ impl ControlCenterApp {
             row(ui, "", None, |ui| {
                 if primary_btn(ui, tr("dc_connect")).clicked() {
                     let id = self.dc_id.trim().to_string();
-                    let sec = self.dc_secret.trim().to_string();
-                    if id.chars().all(|c| c.is_ascii_digit()) && id.len() >= 15 && !sec.is_empty() {
-                        self.agent.discord.request_auth(id, sec);
+                    let secret = self.dc_secret.trim().to_string();
+                    if id.chars().all(|c| c.is_ascii_digit()) && id.len() >= 15 && !secret.is_empty() {
+                        let _ = self.ipc.send(UiCmd::DiscordAuth { id, secret });
                     } else {
                         self.toast_err(tr("dc_invalid"));
                     }
@@ -1383,12 +1297,12 @@ impl ControlCenterApp {
         egui::Image::new((tex.id(), Vec2::splat(ICON))).tint(fg).paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON)));
     }
 
-    fn render_pairing(&mut self, ui: &mut egui::Ui, snap: &AgentSnapshot) {
+    fn render_pairing(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
         ui.horizontal(|ui| {
             self.render_brand(ui, snap);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.lang_switch(ui, snap);
-                if self.agent.cfg.snapshot().paired() && btn(ui, tr("btn_back")).clicked() {
+                if snap.paired && btn(ui, tr("btn_back")).clicked() {
                     self.mode = ViewMode::Dashboard;
                 }
             });
@@ -1411,7 +1325,7 @@ impl ControlCenterApp {
                 if self.scanning {
                     ui.spinner();
                 } else if btn(ui, tr("d_search")).clicked() {
-                    self.start_scan();
+                    self.start_scan(ui.ctx());
                 }
                 ui.add(field(&mut self.pair_ip, 130.0).hint_text(RichText::new("192.168.1.50").color(MUTED)));
             });
@@ -1422,7 +1336,7 @@ impl ControlCenterApp {
                 ui.add(field(&mut self.pair_pin, 60.0).hint_text(RichText::new("0000").color(MUTED)).char_limit(PIN_LENGTH).font(egui::TextStyle::Monospace));
                 ui.add_enabled_ui(!self.pair_busy, |ui| {
                     if btn(ui, tr("d_show")).clicked() {
-                        self.start_show_code();
+                        self.start_show_code(ui.ctx());
                     }
                 });
             });
@@ -1436,7 +1350,7 @@ impl ControlCenterApp {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_enabled_ui(!self.pair_busy, |ui| {
                 if primary_btn(ui, tr("d_connect")).clicked() {
-                    self.start_pair();
+                    self.start_pair(ui.ctx());
                 }
             });
             if self.pair_busy {
@@ -1451,9 +1365,13 @@ impl ControlCenterApp {
 
 impl eframe::App for ControlCenterApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // Override eframe 0.31's unconditional window.set_visible(true) on frame 1 when launched with --background.
-        if std::mem::take(&mut self.hide_on_first_frame) && !self.visible {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.drain_ipc_events(ctx);
+        self.poll_bg();
+        self.poll_geocode();
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.draft_dirty && !self.close_asked {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.close_asked = true;
         }
 
         // Moved to a monitor with another scale: redraw icons for it instead of stretching them.
@@ -1463,34 +1381,7 @@ impl eframe::App for ControlCenterApp {
             (self.macro_icons, self.screen_icons) = load_icons(ctx);
         }
 
-        self.drain_tray_actions(ctx);
-        self.poll_bg();
-        self.poll_geocode();
-
-        // Hide to tray on X button unless quitting
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            self.visible = false;
-        }
-
-        let snap = self.agent.snapshot();
-        if snap.settings_rejects != self.last_rejects {
-            self.last_rejects = snap.settings_rejects;
-            // Keep what the user typed so it can be corrected; Discard returns to the board's copy.
-            self.draft_dirty = true;
-            self.toast_err(tr("save_reject"));
-        }
-        self.sync_draft_from_board(&snap);
-        self.autostart_on = self.agent.cfg.snapshot().autostart;
-        if let Some(ref mut tray) = self.tray {
-            tray.sync(&snap.status, &snap.ip, self.autostart_on);
-        }
-
-        // Only repaint periodically while visible — 0% GPU/CPU when hidden in tray!
-        if self.visible {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
+        let snap = self.snap.clone();
 
         if self.mode == ViewMode::Dashboard {
             egui::SidePanel::left("nav")
@@ -1548,18 +1439,8 @@ impl eframe::App for ControlCenterApp {
             }
         }
 
-        self.shown.store(self.visible, Ordering::Relaxed);
-        if self.visible {
-            self.settling = 0;
-        } else {
-            self.settle_hidden();
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.agent.stop();
-        if let Some(h) = self.agent_thread.take() {
-            let _ = h.join();
+        if self.save_toast.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 }

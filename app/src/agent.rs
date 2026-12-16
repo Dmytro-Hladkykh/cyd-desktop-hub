@@ -231,7 +231,7 @@ impl BoardSettings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSnapshot {
     pub status: String, // unpaired | searching | connected | offline
     pub ip: String,

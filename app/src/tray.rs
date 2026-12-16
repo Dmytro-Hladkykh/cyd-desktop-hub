@@ -108,10 +108,8 @@ impl TrayController {
                             open_folder(p);
                         }
                     } else if ev.id == id_quit {
-                        agent_m.stop();
                         act_m.lock().unwrap_or_else(|e| e.into_inner()).push_back(TrayAction::Quit);
                         wake_m(false);
-                        break;
                     }
                 }
             })

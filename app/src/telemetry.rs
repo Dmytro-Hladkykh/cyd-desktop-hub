@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::{Networks, System};
 
 use crate::winsensors::{HWiNFOSharedMem, SensorReading, WindowsSensors};
@@ -11,7 +11,7 @@ const LHM_URL: &str = "http://127.0.0.1:8085/data.json";
 const LHM_RETRY_SEC: u64 = 30;
 const NVML_MAX_FAILURES: u32 = 5;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PcTelemetry {
     pub cpu: f64,
     pub cpu_t: f64,

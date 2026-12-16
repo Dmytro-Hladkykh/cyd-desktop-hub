@@ -12,6 +12,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use serde_json::json;
 use serde_json::Value;
@@ -50,7 +51,7 @@ pub enum DiscordCmd {
     Deafen,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscordSnapshot {
     pub status: String, // off | no_discord | need_auth | authorizing | ok | error
     pub error: String,

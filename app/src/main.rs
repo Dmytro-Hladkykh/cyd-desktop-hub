@@ -5,10 +5,12 @@ mod audio;
 mod autostart;
 mod board;
 mod config;
+mod daemon;
 mod discord;
 mod feeds;
 mod i18n;
 mod icon;
+mod ipc;
 mod macros;
 mod media;
 mod single_instance;
@@ -30,6 +32,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let background = args.iter().any(|a| a == "--background");
     let headless = args.iter().any(|a| a == "--headless");
+    let ui_child = args.iter().any(|a| a == "--ui");
     let verbose = args.iter().any(|a| a == "--verbose");
     let sensor_smoke = args.iter().any(|a| a == "--sensor-smoke");
 
@@ -44,6 +47,19 @@ fn main() {
 
     if sensor_smoke {
         run_sensor_smoke();
+        return;
+    }
+
+    if ui_child {
+        let port = arg_val(&args, "--ipc-port").and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+        let pairing = arg_val(&args, "--ipc-mode").is_some_and(|s| s == "pairing");
+        let token = std::env::var("CYD_IPC_TOKEN").unwrap_or_default();
+        if port == 0 || token.is_empty() {
+            return;
+        }
+        if let Err(e) = ui::run_ui_process(port, token, pairing) {
+            log::error!("UI process exited with error: {e}");
+        }
         return;
     }
 
@@ -74,10 +90,12 @@ fn main() {
         return;
     }
 
-    let start_visible = !snap.paired() || !background;
-    if let Err(e) = ui::run_gui(agent, start_visible) {
-        log::error!("GUI exited with error: {e}");
-    }
+    let open_ui_on_start = !snap.paired() || !background;
+    daemon::run_daemon(agent, open_ui_on_start, verbose);
+}
+
+fn arg_val<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
 }
 
 fn run_sensor_smoke() {
