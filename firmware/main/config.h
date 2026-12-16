@@ -18,7 +18,7 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 
 #ifndef FW_VERSION
-#define FW_VERSION       "3.0.4"
+#define FW_VERSION       "3.1.0"
 #endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
@@ -95,6 +95,9 @@ inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 #define PC_OFF_WAKE_MS          300000UL
 #define MACRO_SYNC_HOLD_MS      3500UL
 #define BOOT_CAL_HOLD_MS        3000UL
+#define SLIDESHOW_MIN_S         3
+#define SLIDESHOW_MAX_S         3600
+#define SLIDESHOW_TOUCH_HOLD_MS 15000UL
 #define LDR_POLL_MS             500UL
 #define BL_STEP_MS              15UL
 #define STATUS_REFRESH_MS       5000UL
@@ -252,6 +255,7 @@ struct AppState {
     volatile bool wsConnected;
     volatile uint32_t weatherPcMs;
     volatile uint32_t tickersPcMs;
+    cyd::proto::Slideshow slideshow;  // sent by the PC app after every connect
     bool     mediaArtValid;
     uint8_t  mediaArt[MEDIA_ART_BYTES];
     uint8_t  macroIconMask;

@@ -628,6 +628,15 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     sendAck(storageSave(s));
 }
 
+void handleSlideshowFrame(const uint8_t *buf, size_t len) {
+    cyd::proto::Slideshow msg;
+    if (!cyd::proto::decode(buf, len, msg)) return;
+    msg.secs = std::clamp<uint16_t>(msg.secs, SLIDESHOW_MIN_S, SLIDESHOW_MAX_S);
+    stateLock();
+    g_state.slideshow = msg;
+    stateUnlock();
+}
+
 void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     if (len < 1) return;
     uint8_t op = buf[0];
@@ -679,6 +688,7 @@ void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
         case cyd::proto::OP_VALORANT_UPDATE:  handleValorantUpdateFrame(buf, len); break;
         case cyd::proto::OP_TICKERS_UPDATE:   handleTickersUpdateFrame(buf, len); break;
         case cyd::proto::OP_SETTINGS_PUSH:    handleSettingsPushFrame(req, buf, len); break;
+        case cyd::proto::OP_SLIDESHOW:        handleSlideshowFrame(buf, len); break;
         case cyd::proto::OP_GET_SETTINGS:     wsSendHello(req); break;
         case cyd::proto::OP_TRIGGER_TOUCH_CAL:
             if (!g_state.otaBusy) g_state.startTouchCal = true;
@@ -715,6 +725,7 @@ esp_err_t handleWs(httpd_req_t *req) {
         s_wsSlot = slot;
         stateLock();
         g_state.wsConnected = true;
+        g_state.slideshow = {};  // another PC may have set it
         g_state.pc.lastRxMs = nonZero(millisNow());
         g_state.dirtyPc = true;
         stateUnlock();

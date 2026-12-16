@@ -272,6 +272,7 @@ void applyUpdates() {
     bool autoSw = g_state.settings.autoSwitch;
     bool nightEn = g_state.settings.nightClock;
     bool pcOffEn = g_state.settings.pcOffClock;
+    cyd::proto::Slideshow slide = g_state.slideshow;
     bool paired = false;
     for (const PairedPc &p : g_state.settings.paired) paired |= p.token[0] != 0;
     stateUnlock();
@@ -322,6 +323,8 @@ void applyUpdates() {
         lastScreen = screen;
     }
     uiAutoScreen(screen, autoSw);
+    bool gameHoldsScreen = autoSw && screen >= 0;
+    uiSlideshowTick(slide.on && pcOnline && !gameHoldsScreen && !touchCalActive(), slide.secs, live.active);
 
     bool wifi = netWifiConnected();
     if (wifi && s_netUp) {

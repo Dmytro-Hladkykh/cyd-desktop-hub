@@ -31,3 +31,5 @@ uint8_t uiTakeRefreshMask();
 
 void uiAutoScreen(int screen, bool enabled);
 void uiShowScreen(int screen);
+/// Call regularly. `run` = false pauses the show; `live` = a match is on, so its screen has something to show.
+void uiSlideshowTick(bool run, uint16_t secs, bool live);

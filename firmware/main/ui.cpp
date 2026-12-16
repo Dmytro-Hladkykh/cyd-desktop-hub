@@ -831,6 +831,27 @@ void uiAutoScreen(int screen, bool enabled) {
     }
 }
 
+void uiSlideshowTick(bool run, uint16_t secs, bool live) {
+    static int shown = -1;
+    static uint32_t since = 0;
+    if (!run || g_ui.visCount < 2 || g_ui.chartBox || s_pairBox || s_otaBox || lv_screen_active() != scr_main) {
+        shown = -1;
+        return;
+    }
+    // A screen opened by hand gets its full time too.
+    int cur = activeTile();
+    if (cur != shown) {
+        shown = cur;
+        since = millisNow();
+        return;
+    }
+    if (millisNow() - since < secs * 1000UL) return;
+    if (lv_display_get_inactive_time(nullptr) < SLIDESHOW_TOUCH_HOLD_MS) return;
+    int next = (cur + 1) % g_ui.visCount;
+    if (g_ui.visScreens[next] == SCR_LIVE && !live) next = (next + 1) % g_ui.visCount;
+    goTile(next);
+}
+
 void uiShowPairCode(const char *code) {
     del(s_pairBox);
     if (!code || strlen(code) < 4) return;
