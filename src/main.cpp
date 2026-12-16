@@ -236,8 +236,8 @@ static void backlightTask() {
     nightPct = g_state.settings.nightBrightness;
     autoDim = g_state.settings.autoDim;
     stateUnlock();
-    // With auto-dim on, the night clock also follows the room light (it shows by day when the PC is off).
-    bool dim = autoDim ? dark : uiIsNightActive();
+    // Only dim in a dark room; the PC-off clock stays readable in daylight.
+    bool dim = dark && (autoDim || uiIsNightActive());
     if (!touchCalActive() && dim) pct = min(pct, nightPct);
     int target = pctToDuty(pct);
     if (curDuty < 0) {
