@@ -452,7 +452,7 @@ void handlePcUpdateFrame(const uint8_t *buf, size_t len) {
         } else if (strcmp(ms.action, "discord:deafen") == 0 && p.hasDiscordState) {
             hasPc = true; pcVal = p.discordDeaf;
         } else if (strcmp(ms.action, "media:play_pause") == 0) {
-            hasPc = true; pcVal = md.valid && md.playing;
+            hasPc = true; pcVal = md.valid && !md.playing;  // filled tile = paused
         }
         if (!hasPc) continue;
         bool held = g_state.macroHoldUntil[i] && (int32_t)(nowMs - g_state.macroHoldUntil[i]) < 0;

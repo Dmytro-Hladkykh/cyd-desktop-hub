@@ -78,7 +78,10 @@ void onMacroClick(lv_event_t *e) {
     uint8_t newMask = s_macroActiveMask;
     stateLock();
     pushPendingCmd(cmd);
-    if (g_state.settings.macros[idx].toggle) {
+    const MacroSlot &m = g_state.settings.macros[idx];
+    // With no player open the press starts one, so the tile must not flash as "paused".
+    bool noPlayer = strcmp(m.action, "media:play_pause") == 0 && !g_state.media.valid;
+    if (m.toggle && !noPlayer) {
         g_state.macroActiveMask ^= (uint8_t)(1U << idx);
         g_state.macroHoldUntil[idx] = nonZero(millisNow() + MACRO_SYNC_HOLD_MS);
         newMask = g_state.macroActiveMask;
