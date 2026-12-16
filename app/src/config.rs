@@ -13,6 +13,8 @@ pub const APP_NAME: &str = "CYD Desktop Hub";
 pub const APP_VERSION: &str = env!("CYD_APP_VERSION");
 const LOG_MAX_BYTES: u64 = 512_000;
 const LOG_BACKUPS: usize = 2;
+/// Seconds per screen, the same limits as on the board.
+pub const SLIDE_SECS: std::ops::RangeInclusive<i64> = 3..=3600;
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
@@ -48,6 +50,9 @@ pub struct ConfigData {
     pub token: String,
     /// VALORANT Live Match stats are OFF by default (opt-in inside Integrations).
     pub live: bool,
+    /// Board slideshow: sent to the board after every connect.
+    pub slideshow: bool,
+    pub slide_secs: i64,
     pub lang: String,
     pub discord_id: String,
     pub discord_secret: String,
@@ -67,6 +72,8 @@ impl Default for ConfigData {
             id: String::new(),
             token: String::new(),
             live: false,
+            slideshow: false,
+            slide_secs: 15,
             lang: String::new(),
             discord_id: String::new(),
             discord_secret: String::new(),
@@ -110,6 +117,9 @@ impl ConfigData {
         cfg.ip = normalize_host(&cfg.ip);
         if !["eu", "na", "ap", "kr", "latam", "br"].contains(&cfg.riot_region.as_str()) {
             cfg.riot_region = Self::default().riot_region;
+        }
+        if !SLIDE_SECS.contains(&cfg.slide_secs) {
+            cfg.slide_secs = Self::default().slide_secs; // also when the key is missing (older config)
         }
         cfg
     }
@@ -276,6 +286,12 @@ mod tests {
 
         let def = ConfigData::default();
         assert!(!def.live, "VALORANT Live must be off by default");
+
+        assert_eq!((cfg.slideshow, cfg.slide_secs), (false, 15));
+        let slide = ConfigData::from_json_str(r#"{"token":"t","slideshow":true,"slide_secs":40}"#);
+        assert_eq!((slide.slideshow, slide.slide_secs), (true, 40));
+        let bad = ConfigData::from_json_str(r#"{"token":"t","slide_secs":-5}"#);
+        assert_eq!((bad.token.as_str(), bad.slide_secs), ("t", 15));
     }
 
     #[test]

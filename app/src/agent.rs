@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio;
 use crate::autostart;
-use crate::config::SharedConfig;
+use crate::config::{SharedConfig, SLIDE_SECS};
 use crate::discord::{DiscordLink, DiscordSnapshot};
 use crate::feeds::FeedClient;
 use crate::i18n::set_lang;
@@ -208,6 +208,22 @@ impl Agent {
         self.live.set_enabled(enabled);
         self.cfg.update_and_save(|c| c.live = enabled);
         self.fire_change();
+    }
+
+    pub fn set_slideshow(&self, on: bool, secs: i64) {
+        self.cfg.update_and_save(|c| {
+            c.slideshow = on;
+            c.slide_secs = secs.clamp(*SLIDE_SECS.start(), *SLIDE_SECS.end());
+        });
+        self.push_slideshow();
+        self.fire_change();
+    }
+
+    /// The board keeps this only while connected, so it is sent again after every hello.
+    fn push_slideshow(&self) {
+        let c = self.cfg.snapshot();
+        let msg = proto::Slideshow { on: c.slideshow, secs: c.slide_secs as u16 };
+        self.push_outbox(proto::encode_frame(&proto::ToBoard::Slideshow(msg)));
     }
 
     pub fn set_autostart(&self, enabled: bool) {
@@ -518,6 +534,7 @@ impl Agent {
                 }
                 self.sync_media_watcher();
                 self.sync_live_config();
+                self.push_slideshow();
                 self.set_feeds_connected(true);
                 self.fire_change();
             }

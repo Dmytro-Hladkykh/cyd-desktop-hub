@@ -18,7 +18,7 @@ use crate::protocol_gen::BoardSettings;
 use crate::feeds::{valid_ticker, FeedClient, GeoHit, CRYPTO_MAP};
 use crate::macros::valid_action;
 use crate::board::{discover_boards, BoardClient, BoardError, DiscoveredBoard};
-use crate::config::{log_path, APP_NAME, APP_VERSION};
+use crate::config::{log_path, APP_NAME, APP_VERSION, SLIDE_SECS};
 use crate::i18n::{current_lang, loc, set_lang, tr, tr_fmt, Lang};
 use crate::icon::render_rgba;
 use crate::ipc::{DaemonEvent, IpcClient, UiCmd, UiSnapshot};
@@ -321,6 +321,7 @@ struct ControlCenterApp {
     henrik_key_input: String,
     show_val_key: bool,
     guide: Option<Guide>,
+    slide_secs: i64,
     /// Set by a failed submit: from then on missing fields are marked until they are filled.
     val_tried: bool,
     dc_tried: bool,
@@ -361,6 +362,7 @@ impl ControlCenterApp {
             None => (BoardSettings::default(), 0),
         };
         let (macro_icons, screen_icons) = load_icons(&cc.egui_ctx);
+        let slide_secs = initial.slide_secs;
 
         let mut app = Self {
             ipc,
@@ -399,6 +401,7 @@ impl ControlCenterApp {
             henrik_key_input: String::new(),
             show_val_key: false,
             guide: None,
+            slide_secs,
             val_tried: false,
             dc_tried: false,
             scanning: false,
@@ -1107,6 +1110,27 @@ impl ControlCenterApp {
                 self.draft_dirty = true;
             }
         });
+
+        // Kept by the app, not by the board: applies at once, without the save bar.
+        card(ui, None, |ui| {
+            let old = !fw_at_least(&snap.agent.fw, 3, 1);
+            let hint = if old { (tr("slide_old"), AMBER) } else { (tr("slide_hint"), SUB) };
+            row(ui, tr("slide"), Some(hint), |ui| {
+                let mut on = snap.slideshow;
+                if toggle(ui, &mut on).changed() {
+                    let _ = self.ipc.send(UiCmd::SetSlideshow { on, secs: self.slide_secs });
+                }
+            });
+            if snap.slideshow {
+                row(ui, tr("slide_time"), Some((tr("slide_time_hint"), SUB)), |ui| {
+                    let edit = egui::DragValue::new(&mut self.slide_secs).range(SLIDE_SECS).suffix(tr("secs")).update_while_editing(false);
+                    let r = ui.add_sized([84.0, 30.0], edit);
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        let _ = self.ipc.send(UiCmd::SetSlideshow { on: true, secs: self.slide_secs });
+                    }
+                });
+            }
+        });
     }
 
     fn render_macros(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
@@ -1793,6 +1817,12 @@ fn action_name(action: &str) -> String {
     if action.is_empty() { tr("mac_none").into() } else { action.to_string() }
 }
 
+/// "3.1.0" or "v3.1.0-dev" against a minimum; unknown versions count as old.
+fn fw_at_least(fw: &str, major: u32, minor: u32) -> bool {
+    let mut parts = fw.trim_start_matches('v').split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (major, minor)
+}
+
 fn page_title(ui: &mut egui::Ui, title: &str, sub: &str) {
     ui.label(RichText::new(title).font(semi(22.0)).color(TEXT));
     ui.label(RichText::new(sub).size(13.0).color(SUB));
@@ -2203,6 +2233,13 @@ fn fmt_rate(kbs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_fw_at_least() {
+        for (fw, ok) in [("3.1.0", true), ("v3.1.0-dev", true), ("3.10.2", true), ("4.0.0", true), ("3.0.4", false), ("2.9.9", false), ("", false)] {
+            assert_eq!(super::fw_at_least(fw, 3, 1), ok, "{fw}");
+        }
+    }
+
     #[test]
     fn test_icons_match_firmware() {
         let brands = super::parse_brands(include_str!("../../firmware/main/macro_icons.cpp"));

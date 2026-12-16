@@ -35,6 +35,8 @@ pub struct UiSnapshot {
     pub discord_id: String,
     pub discord_secret: String,
     pub discord_configured: bool,
+    pub slideshow: bool,
+    pub slide_secs: i64,
 }
 
 impl UiSnapshot {
@@ -53,6 +55,8 @@ impl UiSnapshot {
             discord_id: cfg.discord_id.clone(),
             discord_secret: cfg.discord_secret.clone(),
             discord_configured: cfg.discord_configured(),
+            slideshow: cfg.slideshow,
+            slide_secs: cfg.slide_secs,
         }
     }
 }
@@ -77,6 +81,7 @@ pub enum UiCmd {
     SaveRiotConfig { region: String, name: String, tag: String, key: String },
     ClearRiotKey,
     SetLiveEnabled(bool),
+    SetSlideshow { on: bool, secs: i64 },
     DiscordAuth { id: String, secret: String },
     DiscordDisconnect,
     QuitDaemon,
@@ -286,6 +291,7 @@ fn dispatch_cmd(
         UiCmd::SaveRiotConfig { region, name, tag, key } => agent.save_riot_config(region, name, tag, key),
         UiCmd::ClearRiotKey => agent.clear_riot_key(),
         UiCmd::SetLiveEnabled(on) => agent.set_live_enabled(on),
+        UiCmd::SetSlideshow { on, secs } => agent.set_slideshow(on, secs),
         UiCmd::DiscordAuth { id: did, secret } => agent.discord.request_auth(did, secret),
         UiCmd::DiscordDisconnect => agent.discord.disconnect(),
         UiCmd::QuitDaemon => on_quit(),
