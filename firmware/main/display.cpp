@@ -326,6 +326,8 @@ void displayInit(uint8_t rotation, uint8_t brightness) {
     panelCfg.vendor_config = &vendorCfg;
     ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(s_io, &panelCfg, &s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
+    // After a warm restart the panel was awake: it needs 120 ms before "sleep out", the driver waits only 20.
+    vTaskDelay(pdMS_TO_TICKS(130));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
 #ifdef CONFIG_CYD_PANEL_INVERT
     ESP_ERROR_CHECK(esp_lcd_panel_invert_color(s_panel, true));
