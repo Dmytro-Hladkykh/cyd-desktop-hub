@@ -869,7 +869,10 @@ impl ControlCenterApp {
             ui.painter().circle_filled(rect.left_center() + Vec2::new(14.0, if has_ip { -7.0 } else { 0.0 }), 4.0, status_color(&snap.agent.status));
             let text_x = rect.left() + 26.0;
             let text_y = rect.center().y + if has_ip { -7.0 } else { 0.0 };
-            ui.painter().text(egui::pos2(text_x, text_y), egui::Align2::LEFT_CENTER, &short, egui::FontId::proportional(12.5), SUB);
+            let mut job = egui::text::LayoutJob::simple_singleline(short, egui::FontId::proportional(12.5), SUB);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 34.0).max(40.0));
+            let g = ui.fonts(|f| f.layout_job(job));
+            ui.painter().galley(egui::pos2(text_x, text_y - g.size().y / 2.0), g, SUB);
             if has_ip {
                 ui.painter().text(
                     egui::pos2(text_x, rect.center().y + 9.0),
@@ -1175,7 +1178,7 @@ impl ControlCenterApp {
                         if let Some((tex, _)) = self.macro_icons.get(ico) {
                             ui.add(egui::Image::new((tex.id(), Vec2::splat(20.0))).tint(TEXT));
                         }
-                        egui::ComboBox::from_id_salt("ico").width(196.0).selected_text(loc(MACRO_ICON_NAMES[ico])).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("ico").width(196.0).height(280.0).selected_text(loc(MACRO_ICON_NAMES[ico])).show_ui(ui, |ui| {
                             egui::Grid::new("ico_grid").spacing([4.0, 4.0]).show(ui, |ui| {
                                 for (k, &name) in MACRO_ICON_NAMES.iter().enumerate() {
                                     let (cell_r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::click());
@@ -1640,14 +1643,12 @@ impl eframe::App for ControlCenterApp {
                 let warn = self.quit_asked || self.close_asked;
                 let bar_fill = if warn { rgb(0x231e18) } else { CARD };
                 let bar_line = if warn { AMBER.linear_multiply(0.65) } else { BORDER };
-                egui::TopBottomPanel::bottom("save_bar")
+                let resp = egui::TopBottomPanel::bottom("save_bar")
                     .show_separator_line(false)
                     .frame(Frame::NONE.fill(bar_fill).inner_margin(Margin::symmetric(24, 10)))
-                    .show(ctx, |ui| {
-                        let r = ui.max_rect();
-                        ui.painter().hline(r.x_range(), r.top() - 10.0, Stroke::new(1.0, bar_line));
-                        self.render_save_bar(ui, &snap);
-                    });
+                    .show(ctx, |ui| self.render_save_bar(ui, &snap));
+                let r = resp.response.rect;
+                ctx.layer_painter(resp.response.layer_id).hline(r.x_range(), r.top(), Stroke::new(1.0, bar_line));
             }
         }
 

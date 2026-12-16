@@ -180,7 +180,7 @@ void uiMascotBuild(lv_obj_t *tile) {
     for (int x : {1, 82}) outline(pill(S.hp, x, 24, 9, 20, th.teal), 1, th.sky);
     lv_obj_add_flag(S.hp, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *desk = rbox(stage, 1, deskY, cw - 2, stageH - deskY - 1, 0, 0);
+    lv_obj_t *desk = rbox(stage, 0, deskY, cw - 2, stageH - deskY - 2, 0, 0);
     lv_obj_set_style_bg_color(desk, lv_color_mix(COL(th.surface0), COL(th.mantle), 95), 0);
     lv_obj_set_style_border_side(desk, LV_BORDER_SIDE_TOP, 0);
     outline(desk, 2, th.surface1);

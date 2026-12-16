@@ -213,7 +213,7 @@ void uiValBuild(lv_obj_t *tile) {
     S.rr = mkLabel(c, pl(F14, F16), th.text, "-- / 100");
     S.delta = mkLabel(c, F12, th.overlay0, "");
     alignRr();
-    S.bar = mkBar(c, pl(210, 232), 7, th.red, th.peach);
+    S.bar = mkBar(c, pl(208, 230), 7, th.red, th.peach);
     lv_obj_align(S.bar, pl(LV_ALIGN_BOTTOM_MID, LV_ALIGN_BOTTOM_RIGHT), 0, pl(0, -1));
 
     const struct { const char *title; lv_obj_t **value; } metrics[3] = {{"K/D", &S.kd}, {T(S_HS), &S.hs}, {T(S_WINRATE), &S.wr}};
@@ -232,8 +232,8 @@ void uiValBuild(lv_obj_t *tile) {
     S.sess_rr = mkLabel(s, F16, th.overlay0, "");
     alignSessRr();
     for (int i = 0; i < 5; ++i) {
-        S.caps[i] = pill(s, 0, 0, pl(38, 13), 22, th.surface0);
-        lv_obj_align(S.caps[i], pl(LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_RIGHT_MID), pl(i * 43, (i - 4) * 18), 0);
+        S.caps[i] = pill(s, 0, 0, pl(37, 13), 22, th.surface0);
+        lv_obj_align(S.caps[i], pl(LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_RIGHT_MID), pl(i * 42 + 1, (i - 4) * 18), 0);
         if (g_ui.portrait) {
             S.cap_lbl[i] = mkLabel(S.caps[i], F12, th.crust, "");
             lv_obj_center(S.cap_lbl[i]);

@@ -168,8 +168,8 @@ void uiWeatherBuild(lv_obj_t *tile) {
     lv_obj_set_style_pad_ver(f, pl(5, 6), 0);
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *col = mkBox(f);
-        lv_obj_set_size(col, pl(72, 47), pl(54, 66));
-        lv_obj_set_pos(col, i * pl(74, 48), 0);
+        lv_obj_set_size(col, pl(72, 46), pl(54, 66));
+        lv_obj_set_pos(col, i * pl(74, 47), 0);
         if (i > 0) {
             lv_obj_set_style_border_side(col, LV_BORDER_SIDE_LEFT, 0);
             lv_obj_set_style_border_color(col, COL(th.surface0), 0);
