@@ -835,6 +835,7 @@ esp_err_t handleState(httpd_req_t *req) {
     cJSON_AddNumberToObject(st, "heap", esp_get_free_heap_size());
     cJSON_AddBoolToObject(st, "pc", pcOnline);
     cJSON_AddStringToObject(st, "fw", FW_VERSION);
+    cJSON_AddStringToObject(st, "board", BOARD_VARIANT);
     crashLogToJson(cJSON_AddObjectToObject(st, "crash"));
     cJSON_AddStringToObject(st, "install_cmd", APP_INSTALL_CMD);
 

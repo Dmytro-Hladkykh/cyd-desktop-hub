@@ -20,6 +20,11 @@ inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 #ifndef FW_VERSION
 #define FW_VERSION       "3.1.1"
 #endif
+#ifdef CONFIG_CYD_PANEL_INVERT
+#define BOARD_VARIANT    "cyd2usb"
+#else
+#define BOARD_VARIANT    "cyd"
+#endif
 #define AP_NAME          "CYD-Desktop-Setup"
 #define AP_IP            "192.168.4.1"
 #define HOSTNAME         "cyd-desktop-hub"
@@ -88,8 +93,8 @@ inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 #define VAL_REFRESH_COOLDOWN_MS 10000UL
 #define TICKER_INTERVAL_MS      (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS         (60UL * 1000UL)
-#define PC_TIMEOUT_MS           10000UL
-#define PC_OFFLINE_HOME_MS      60000UL
+#define PC_TIMEOUT_MS           5000UL
+#define PC_OFFLINE_HOME_MS      5000UL
 #define TEMP_HIST_INTERVAL_MS   3000UL
 #define NIGHT_WAKE_MS           30000UL
 #define PC_OFF_WAKE_MS          300000UL
