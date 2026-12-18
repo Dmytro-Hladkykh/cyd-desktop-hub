@@ -17,6 +17,7 @@ use crate::macros::{execute_action, execute_media_cmd};
 use crate::media::MediaWatcher;
 use crate::protocol_gen::{self as proto, BoardSettings};
 use crate::telemetry::{PcTelemetry, Telemetry};
+use crate::updater::Updater;
 use crate::utils::normalize_host;
 use crate::valorant::{GameWatcher, LiveMatch};
 use crate::ws::{WsClient, WsError, WsFrame};
@@ -113,6 +114,7 @@ pub struct Agent {
     pub discord: DiscordLink,
     pub live: LiveMatch,
     media: MediaWatcher,
+    pub updater: Updater,
 }
 
 impl Agent {
@@ -148,6 +150,14 @@ impl Agent {
         let live = LiveMatch::new(snap.live);
         let media = MediaWatcher::new();
 
+        let inner_upd = inner.clone();
+        let updater = Updater::new(Arc::new(move || {
+            let cbs = inner_upd.lock().unwrap_or_else(|e| e.into_inner()).on_change.clone();
+            for cb in cbs {
+                cb();
+            }
+        }));
+
         Self {
             cfg,
             inner,
@@ -156,6 +166,7 @@ impl Agent {
             discord,
             live,
             media,
+            updater,
         }
     }
 
@@ -236,6 +247,14 @@ impl Agent {
     pub fn set_lang_choice(&self, lang: &str) {
         set_lang(lang);
         self.cfg.update_and_save(|c| c.lang = lang.to_string());
+        self.fire_change();
+    }
+
+    pub fn set_board_variant(&self, variant: &str) {
+        if variant != "cyd2usb" && variant != "cyd" {
+            return;
+        }
+        self.cfg.update_and_save(|c| c.board_variant = variant.to_string());
         self.fire_change();
     }
 
@@ -368,6 +387,7 @@ impl Agent {
             g.status = "searching".into();
         }
         self.live.set_game_running(false);
+        self.updater.clear_detected_variant();
         self.fire_change();
     }
 
@@ -435,6 +455,24 @@ impl Agent {
             .name("feeds".into())
             .spawn(move || me.feeds_loop())
             .expect("spawn feeds thread")
+    }
+
+    fn spawn_startup_update_check(&self) {
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("update-startup".into())
+            .spawn(move || {
+                for _ in 0..30 {
+                    if me.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if !me.stop.load(Ordering::Relaxed) {
+                    me.updater.check_async();
+                }
+            })
+            .ok();
     }
 
     fn feeds_loop(&self) {
@@ -518,7 +556,7 @@ impl Agent {
                 if h.proto != proto::PROTO_VERSION {
                     log::warn!("board protocol v{} != PC v{}", h.proto, proto::PROTO_VERSION);
                 }
-                {
+                let (ip, fw) = {
                     let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if g.board_gen != gen {
                         return;
@@ -526,7 +564,8 @@ impl Agent {
                     if !h.fw.is_empty() { g.board_fw = h.fw; }
                     g.settings = Some(h.settings);
                     g.settings_rev += 1;
-                }
+                    (g.board_ip.clone(), g.board_fw.clone())
+                };
                 if !h.id.is_empty() {
                     self.cfg.update_and_save(|c| {
                         if c.id.is_empty() { c.id = h.id; }
@@ -536,6 +575,8 @@ impl Agent {
                 self.sync_live_config();
                 self.push_slideshow();
                 self.set_feeds_connected(true);
+                self.updater.on_board_fw_updated(&fw);
+                self.updater.detect_board_variant(ip);
                 self.fire_change();
             }
             proto::ToPc::SettingsAck(a) => {
@@ -581,6 +622,7 @@ impl Agent {
         let media_h = self.media.start();
         let discord_h = self.discord.start();
         let feeds_h = self.spawn_feeds_thread();
+        self.spawn_startup_update_check();
 
         let mut telemetry = Telemetry::new();
         let mut game = GameWatcher::new();

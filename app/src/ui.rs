@@ -23,6 +23,7 @@ use crate::i18n::{current_lang, loc, set_lang, tr, tr_fmt, Lang};
 use crate::icon::render_rgba;
 use crate::ipc::{DaemonEvent, IpcClient, UiCmd, UiSnapshot};
 use crate::media::encode_album_art;
+use crate::updater::{is_newer, UpdateOp};
 use crate::utils::{format_game, format_status, normalize_host, open_board_panel, open_folder, open_url_safe, pc_hostname, PIN_LENGTH};
 
 // Neutral surfaces, one accent. Every text color is >= 4.5:1 on every surface it is used on.
@@ -173,6 +174,7 @@ enum Tab {
     Tickers,
     Valorant,
     Discord,
+    Updates,
 }
 
 #[derive(Clone, Copy)]
@@ -859,6 +861,15 @@ impl ControlCenterApp {
             }
         }
 
+        ui.add_space(10.0);
+        let (_, line_rect) = ui.allocate_space(Vec2::new(ui.available_width(), 1.0));
+        ui.painter().hline(line_rect.x_range(), line_rect.center().y, Stroke::new(1.0, BORDER));
+        ui.add_space(6.0);
+        let upd_badge = updates_badge(snap);
+        if nav_item(ui, self.macro_icons.get(8).map(|t| t.0.id()), tr("tab_updates"), self.tab == Tab::Updates, upd_badge).clicked() {
+            self.tab = Tab::Updates;
+        }
+
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             self.lang_switch(ui, snap);
             ui.add_space(10.0);
@@ -1512,6 +1523,131 @@ impl ControlCenterApp {
         });
     }
 
+    fn render_updates(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
+        page_title(ui, tr("tab_updates"), tr("sub_updates"));
+        let upd = &snap.updates;
+        let rel_ver = upd.release.as_ref().map(|r| r.version.as_str()).unwrap_or("");
+        let (app_avail, fw_connected, fw_avail) = update_flags(snap);
+        let any_busy = upd.checking || upd.app_op.is_busy() || upd.fw_op.is_busy();
+
+        card(ui, Some(tr("upd_sec_latest")), |ui| {
+            let dot = if upd.checking {
+                AMBER
+            } else if upd.check_err.is_some() {
+                RED
+            } else if app_avail || fw_avail {
+                GREEN
+            } else {
+                MUTED
+            };
+            let (lbl, hint): (String, Option<(&str, Color32)>) = if upd.checking {
+                (tr("upd_checking").into(), None)
+            } else if let Some(ref err) = upd.check_err {
+                (tr("upd_check_err").into(), Some((err.as_str(), RED)))
+            } else if let Some(ref rel) = upd.release {
+                (tr_fmt("upd_latest_ver", &[("{v}", &rel.version)]), None)
+            } else {
+                (tr("upd_not_checked").into(), None)
+            };
+            lead_row(ui, RowLead::Dot(dot), &lbl, TEXT, hint, |ui| {
+                group(ui, |ui| {
+                    if upd.checking {
+                        ui.spinner();
+                    }
+                    ui.add_enabled_ui(!any_busy, |ui| {
+                        if btn(ui, tr("upd_check_btn")).clicked() {
+                            let _ = self.ipc.send(UiCmd::CheckUpdates);
+                        }
+                    });
+                    if let Some(ref rel) = upd.release {
+                        if btn(ui, "GitHub").clicked() {
+                            open_url_safe(&rel.url);
+                        }
+                    }
+                });
+            });
+            if let Some(ref rel) = upd.release {
+                if !rel.notes.is_empty() && (app_avail || fw_avail) {
+                    let y = ui.cursor().top();
+                    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, BORDER));
+                    ui.add_space(10.0);
+                    ui.add(egui::Label::new(RichText::new(&rel.notes).size(12.5).color(SUB)).wrap());
+                    ui.add_space(10.0);
+                }
+            }
+        });
+
+        card(ui, Some(tr("upd_sec_app")), |ui| {
+            let cur_lbl = tr_fmt("upd_cur_ver", &[("{v}", APP_VERSION)]);
+            let (hint_txt, hint_col) = op_status(&upd.app_op, app_avail, rel_ver, upd.checked && upd.release.is_some());
+            row(ui, &cur_lbl, Some((&hint_txt, hint_col)), |ui| {
+                group(ui, |ui| {
+                    if upd.app_op.is_busy() {
+                        ui.spinner();
+                    }
+                    let can = app_avail && !any_busy;
+                    ui.add_enabled_ui(can, |ui| {
+                        let resp = if app_avail {
+                            primary_btn(ui, tr("upd_btn_app"))
+                        } else {
+                            btn(ui, tr("upd_btn_app"))
+                        };
+                        if resp.clicked() {
+                            let _ = self.ipc.send(UiCmd::UpdateApp);
+                        }
+                    });
+                });
+            });
+        });
+
+        card(ui, Some(tr("upd_sec_fw")), |ui| {
+            let variant = effective_variant(snap);
+            let cur_lbl = if snap.agent.fw.is_empty() {
+                tr("upd_fw_offline").into()
+            } else {
+                tr_fmt("upd_cur_ver", &[("{v}", snap.agent.fw.trim_start_matches('v'))])
+            };
+            let (hint_txt, hint_col) = if !fw_connected && !upd.fw_op.is_busy() && !matches!(upd.fw_op, UpdateOp::Done | UpdateOp::Error(_)) {
+                (tr("act_offline").into(), SUB)
+            } else {
+                op_status(&upd.fw_op, fw_avail, rel_ver, upd.checked && upd.release.is_some())
+            };
+            row(ui, &cur_lbl, Some((&hint_txt, hint_col)), |ui| {
+                group(ui, |ui| {
+                    if upd.fw_op.is_busy() {
+                        ui.spinner();
+                    }
+                    let can = fw_avail && !any_busy;
+                    ui.add_enabled_ui(can, |ui| {
+                        let resp = if fw_avail {
+                            primary_btn(ui, tr("upd_btn_fw"))
+                        } else {
+                            btn(ui, tr("upd_btn_fw"))
+                        };
+                        if resp.clicked() {
+                            let _ = self.ipc.send(UiCmd::UpdateFirmware { variant: variant.to_string() });
+                        }
+                    });
+                });
+            });
+
+            if let Some(ref det) = upd.detected_variant {
+                let model = if det == "cyd" { "1 USB (cyd)" } else { "2 USB (cyd2usb)" };
+                row(ui, tr("upd_variant"), Some((tr("upd_variant_auto"), SUB)), |ui| {
+                    pill_badge(ui, model, ACCENT);
+                });
+            } else {
+                let cur = usize::from(variant == "cyd");
+                row(ui, tr("upd_variant"), None, |ui| {
+                    if let Some(i) = segmented(ui, "fw_variant", &["2 USB (cyd2usb)", "1 USB (cyd)"], Some(cur)) {
+                        let v = ["cyd2usb", "cyd"][i];
+                        let _ = self.ipc.send(UiCmd::SetBoardVariant(v.into()));
+                    }
+                });
+            }
+        });
+    }
+
     /// Macro slot as the board draws it: own image, or the preset glyph on its slot/brand color.
     fn paint_macro(&self, ui: &egui::Ui, rect: egui::Rect, i: usize) {
         let m = &self.draft.macros[i];
@@ -1691,6 +1827,7 @@ impl eframe::App for ControlCenterApp {
                     (_, Tab::Tickers) => self.render_tickers(ui, &snap),
                     (_, Tab::Valorant) => self.render_valorant(ui, &snap),
                     (_, Tab::Discord) => self.render_discord(ui, &snap),
+                    (_, Tab::Updates) => self.render_updates(ui, &snap),
                 });
             });
         });
@@ -1799,6 +1936,60 @@ fn status_color(status: &str) -> Color32 {
         "searching" => AMBER,
         "offline" => RED,
         _ => MUTED,
+    }
+}
+
+fn effective_variant(snap: &UiSnapshot) -> &str {
+    snap.updates
+        .detected_variant
+        .as_deref()
+        .or_else(|| (!snap.board_variant.is_empty()).then_some(snap.board_variant.as_str()))
+        .unwrap_or("cyd2usb")
+}
+
+fn update_flags(snap: &UiSnapshot) -> (bool, bool, bool) {
+    let upd = &snap.updates;
+    let variant = effective_variant(snap);
+    let app_avail = upd.release.as_ref().is_some_and(|r| r.has_app && is_newer(&r.version, APP_VERSION));
+    let fw_connected = snap.agent.status == "connected" && !snap.agent.fw.is_empty();
+    let fw_avail = fw_connected
+        && upd.release.as_ref().is_some_and(|r| {
+            let has = if variant == "cyd" { r.has_fw_cyd } else { r.has_fw_cyd2usb };
+            has && is_newer(&r.version, &snap.agent.fw)
+        });
+    (app_avail, fw_connected, fw_avail)
+}
+
+fn updates_badge(snap: &UiSnapshot) -> Option<Color32> {
+    let upd = &snap.updates;
+    if matches!(upd.app_op, UpdateOp::Error(_)) || matches!(upd.fw_op, UpdateOp::Error(_)) {
+        return Some(RED);
+    }
+    if upd.app_op.is_busy() || upd.fw_op.is_busy() {
+        return Some(AMBER);
+    }
+    let (app_avail, _, fw_avail) = update_flags(snap);
+    if app_avail || fw_avail { Some(GREEN) } else { None }
+}
+
+fn op_status(op: &UpdateOp, avail: bool, rel_ver: &str, has_release: bool) -> (String, Color32) {
+    match op {
+        UpdateOp::Idle => {
+            if avail {
+                (tr_fmt("upd_avail", &[("{v}", rel_ver)]), GREEN)
+            } else if has_release {
+                (tr("upd_current").into(), SUB)
+            } else {
+                (tr("upd_unknown").into(), MUTED)
+            }
+        }
+        UpdateOp::Downloading => (tr("upd_op_dl").into(), AMBER),
+        UpdateOp::Verifying => (tr("upd_op_ver").into(), AMBER),
+        UpdateOp::Flashing => (tr("upd_op_flash").into(), AMBER),
+        UpdateOp::Rebooting => (tr("upd_op_reboot").into(), AMBER),
+        UpdateOp::Restarting => (tr("upd_op_restart").into(), AMBER),
+        UpdateOp::Done => (tr("upd_op_done").into(), GREEN),
+        UpdateOp::Error(e) => (e.clone(), RED),
     }
 }
 

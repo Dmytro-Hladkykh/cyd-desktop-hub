@@ -20,6 +20,7 @@ mod single_instance;
 mod telemetry;
 mod tray;
 mod ui;
+mod updater;
 mod utils;
 mod valorant;
 mod winsensors;
@@ -38,6 +39,7 @@ fn main() {
     let ui_child = args.iter().any(|a| a == "--ui");
     let verbose = args.iter().any(|a| a == "--verbose");
     let sensor_smoke = args.iter().any(|a| a == "--sensor-smoke");
+    let after_update = args.iter().any(|a| a == "--after-update");
 
     #[cfg(windows)]
     if verbose || headless || sensor_smoke {
@@ -76,15 +78,29 @@ fn main() {
     let snap = cfg.snapshot();
     set_lang(if snap.lang.is_empty() { system_lang() } else { &snap.lang });
 
-    let _guard = match single_instance::acquire() {
-        Some(g) => g,
-        None => {
-            if !background && !single_instance::signal_existing_show() {
-                show_already_running();
+    let _guard = {
+        let mut acquired = single_instance::acquire();
+        if acquired.is_none() && after_update {
+            // Wait briefly for the previous daemon instance to exit and release its mutex.
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(150));
+                acquired = single_instance::acquire();
+                if acquired.is_some() {
+                    break;
+                }
             }
-            return;
+        }
+        match acquired {
+            Some(g) => g,
+            None => {
+                if !background && !single_instance::signal_existing_show() {
+                    show_already_running();
+                }
+                return;
+            }
         }
     };
+    updater::cleanup_old_exe(after_update);
 
     log::info!("{APP_NAME} {APP_VERSION} starting (paired={})", snap.paired());
     disable_power_throttling();

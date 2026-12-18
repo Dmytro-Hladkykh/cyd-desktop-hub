@@ -17,6 +17,7 @@ use crate::agent::{Agent, AgentSnapshot};
 use crate::autostart;
 use crate::i18n::{current_lang, Lang};
 use crate::protocol_gen::BoardSettings;
+use crate::updater::UpdateSnapshot;
 
 const MAX_AUTH_LINE: usize = 512;
 const MAX_IPC_LINE: usize = 256 * 1024;
@@ -37,6 +38,8 @@ pub struct UiSnapshot {
     pub discord_configured: bool,
     pub slideshow: bool,
     pub slide_secs: i64,
+    pub board_variant: String,
+    pub updates: UpdateSnapshot,
 }
 
 impl UiSnapshot {
@@ -57,6 +60,8 @@ impl UiSnapshot {
             discord_configured: cfg.discord_configured(),
             slideshow: cfg.slideshow,
             slide_secs: cfg.slide_secs,
+            board_variant: cfg.board_variant.clone(),
+            updates: agent.updater.snapshot(),
         }
     }
 }
@@ -84,6 +89,10 @@ pub enum UiCmd {
     SetSlideshow { on: bool, secs: i64 },
     DiscordAuth { id: String, secret: String },
     DiscordDisconnect,
+    CheckUpdates,
+    UpdateApp,
+    UpdateFirmware { variant: String },
+    SetBoardVariant(String),
     QuitDaemon,
 }
 
@@ -250,7 +259,7 @@ fn handle_client(
             log::warn!("ipc: malformed UiCmd");
             continue;
         };
-        dispatch_cmd(&agent, &slot, id, cmd, &*on_quit);
+        dispatch_cmd(&agent, &slot, id, cmd, &on_quit);
     }
 
     tick_stop.store(true, Ordering::Relaxed);
@@ -270,7 +279,7 @@ fn dispatch_cmd(
     slot: &Arc<Mutex<Option<ClientSlot>>>,
     id: u64,
     cmd: UiCmd,
-    on_quit: &dyn Fn(),
+    on_quit: &Arc<dyn Fn() + Send + Sync>,
 ) {
     match cmd {
         UiCmd::SetAutostart(on) => agent.set_autostart(on),
@@ -294,6 +303,15 @@ fn dispatch_cmd(
         UiCmd::SetSlideshow { on, secs } => agent.set_slideshow(on, secs),
         UiCmd::DiscordAuth { id: did, secret } => agent.discord.request_auth(did, secret),
         UiCmd::DiscordDisconnect => agent.discord.disconnect(),
+        UiCmd::CheckUpdates => agent.updater.check_async(),
+        UiCmd::UpdateApp => agent.updater.start_app_update(Arc::clone(on_quit)),
+        UiCmd::UpdateFirmware { variant } => {
+            let snap = agent.snapshot();
+            if snap.status == "connected" && !snap.ip.is_empty() {
+                agent.updater.start_fw_update(snap.ip, variant);
+            }
+        }
+        UiCmd::SetBoardVariant(v) => agent.set_board_variant(&v),
         UiCmd::QuitDaemon => on_quit(),
     }
 }

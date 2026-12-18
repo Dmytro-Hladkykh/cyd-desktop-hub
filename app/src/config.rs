@@ -63,6 +63,7 @@ pub struct ConfigData {
     pub riot_name: String,
     pub riot_tag: String,
     pub henrik_key: String,
+    pub board_variant: String,
 }
 
 impl Default for ConfigData {
@@ -84,6 +85,7 @@ impl Default for ConfigData {
             riot_name: String::new(),
             riot_tag: String::new(),
             henrik_key: String::new(),
+            board_variant: String::new(),
         }
     }
 }
@@ -120,6 +122,9 @@ impl ConfigData {
         }
         if !SLIDE_SECS.contains(&cfg.slide_secs) {
             cfg.slide_secs = Self::default().slide_secs; // also when the key is missing (older config)
+        }
+        if !matches!(cfg.board_variant.as_str(), "" | "cyd2usb" | "cyd") {
+            cfg.board_variant.clear();
         }
         cfg
     }
@@ -290,8 +295,9 @@ mod tests {
         assert_eq!((cfg.slideshow, cfg.slide_secs), (false, 15));
         let slide = ConfigData::from_json_str(r#"{"token":"t","slideshow":true,"slide_secs":40}"#);
         assert_eq!((slide.slideshow, slide.slide_secs), (true, 40));
-        let bad = ConfigData::from_json_str(r#"{"token":"t","slide_secs":-5}"#);
-        assert_eq!((bad.token.as_str(), bad.slide_secs), ("t", 15));
+        let bad = ConfigData::from_json_str(r#"{"token":"t","slide_secs":-5,"board_variant":"other"}"#);
+        assert_eq!((bad.token.as_str(), bad.slide_secs, bad.board_variant.as_str()), ("t", 15, ""));
+        assert_eq!(ConfigData::from_json_str(r#"{"board_variant":"cyd"}"#).board_variant, "cyd");
     }
 
     #[test]
