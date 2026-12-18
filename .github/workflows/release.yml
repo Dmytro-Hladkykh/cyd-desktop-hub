@@ -47,7 +47,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             export APP_VERSION="${GITHUB_REF_NAME#v}"
           else
-            export APP_VERSION="3.1.1-dev"
+            export APP_VERSION="3.2.0-dev"
           fi
           cargo build --release --locked
       - name: Release exe sensor smoke test (GUI subsystem, wait for exit code)
@@ -153,7 +153,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             FW_VER="${GITHUB_REF_NAME#v}"
           else
-            FW_VER="3.1.1-dev"
+            FW_VER="3.2.0-dev"
           fi
           idf.py -B "build-${{ matrix.env }}" \
             -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.${{ matrix.env }}" \
