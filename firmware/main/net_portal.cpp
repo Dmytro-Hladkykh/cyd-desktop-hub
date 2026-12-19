@@ -488,8 +488,12 @@ void handleWeatherUpdateFrame(const uint8_t *buf, size_t len) {
     sanitizeText(w.error, w.error, sizeof(w.error));
 
     stateLock();
+    if (!w.valid && g_state.weather.valid) {
+        stateUnlock();
+        return;
+    }
     g_state.weather = w;
-    g_state.weatherPcMs = nonZero(millisNow());
+    if (w.valid) g_state.weatherPcMs = nonZero(millisNow());
     g_state.dirtyWeather = true;
     stateUnlock();
 }
@@ -506,15 +510,19 @@ void handleValorantUpdateFrame(const uint8_t *buf, size_t len) {
         return;
     }
     ValorantData &v = g_state.val;
-    static_cast<cyd::proto::ValorantUpdate &>(v) = msg;
-    sanitizeText(v.rank, v.rank, sizeof(v.rank));
-    sanitizeText(v.error, v.error, sizeof(v.error));
-    v.tier = std::min<uint8_t>(v.tier, MAX_VAL_TIER);
-    v.rr = std::min<uint16_t>(v.rr, 10000);
-    v.kd = std::isfinite(v.kd) ? v.kd : 0.0f;
-    v.hs = std::isfinite(v.hs) ? std::clamp(v.hs, 0.0f, 100.0f) : 0.0f;
-    v.winrate = std::min<uint8_t>(v.winrate, 100);
-    v.updatedMs = nonZero(millisNow());
+    if (msg.configured && !msg.valid && v.valid) {
+        sanitizeText(msg.error, v.error, sizeof(v.error));
+    } else {
+        static_cast<cyd::proto::ValorantUpdate &>(v) = msg;
+        sanitizeText(v.rank, v.rank, sizeof(v.rank));
+        sanitizeText(v.error, v.error, sizeof(v.error));
+        v.tier = std::min<uint8_t>(v.tier, MAX_VAL_TIER);
+        v.rr = std::min<uint16_t>(v.rr, 10000);
+        v.kd = std::isfinite(v.kd) ? v.kd : 0.0f;
+        v.hs = std::isfinite(v.hs) ? std::clamp(v.hs, 0.0f, 100.0f) : 0.0f;
+        v.winrate = std::min<uint8_t>(v.winrate, 100);
+        v.updatedMs = nonZero(millisNow());
+    }
     g_state.valorantBusy = false;
     g_state.dirtyValorant = true;
     stateUnlock();
@@ -531,6 +539,10 @@ void handleTickersUpdateFrame(const uint8_t *buf, size_t len) {
         const auto &src = msg.items[i];
         TickerItem &dst = g_state.tickers.items[i];
         if (!src.id[0] || strcmp(src.id, g_state.settings.tickers[i]) != 0) continue;
+        if (!src.valid && dst.valid && strcmp(dst.id, src.id) == 0) {
+            anyOk = true;
+            continue;
+        }
         dst = src;
         dst.valid = src.valid && std::isfinite(src.price) && src.price > 0.0f;
         dst.price = dst.valid ? src.price : 0.0f;
@@ -542,7 +554,7 @@ void handleTickersUpdateFrame(const uint8_t *buf, size_t len) {
         if (dst.valid) anyOk = true;
     }
     g_state.tickers.error = !anyOk;
-    g_state.tickersPcMs = nonZero(millisNow());
+    if (anyOk) g_state.tickersPcMs = nonZero(millisNow());
     g_state.dirtyTickers = true;
     stateUnlock();
 }
@@ -590,8 +602,13 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     stateLock();
     UserSettings s = g_state.settings;
     if (bs.city[0]) sanitizeText(bs.city, s.city, sizeof(s.city));
+    float oldLat = s.lat, oldLon = s.lon;
     if (std::isfinite(bs.lat) && bs.lat >= -90.0f && bs.lat <= 90.0f) s.lat = bs.lat;
     if (std::isfinite(bs.lon) && bs.lon >= -180.0f && bs.lon <= 180.0f) s.lon = bs.lon;
+    if (std::fabs(s.lat - oldLat) > 1e-4f || std::fabs(s.lon - oldLon) > 1e-4f) {
+        g_state.weather = WeatherData{};
+        g_state.dirtyWeather = true;
+    }
     if (bs.tz[0]) sanitizeText(bs.tz, s.tz, sizeof(s.tz));
     s.brightness = clampU8(bs.brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
     s.autoDim = bs.autodim;

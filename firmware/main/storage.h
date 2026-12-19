@@ -18,3 +18,8 @@ bool storageSaveTouchCal(const TouchCal &cal);
 
 bool storageLoadMacroIcon(uint8_t slot, uint8_t out[MACRO_ICON_BYTES]);
 bool storageSaveMacroIcon(uint8_t slot, const uint8_t *data);  // nullptr clears slot
+
+void storageLoadFeedCache(const UserSettings &s, WeatherData &w, TickerData &td, ValorantData &v);
+void storageSaveWeatherCache(float lat, float lon, const WeatherData &w);
+void storageSaveTickersCache(const TickerData &td);
+void storageSaveValorantCache(const ValorantData &v);

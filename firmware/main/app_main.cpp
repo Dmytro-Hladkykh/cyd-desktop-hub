@@ -156,12 +156,16 @@ void applyRemoteUpdates() {
     if (g_state.dirtyWeather) {
         WeatherData w;
         char city[sizeof(g_state.settings.city)];
+        float lat, lon;
         stateLock();
         g_state.dirtyWeather = false;
         w = g_state.weather;
+        lat = g_state.settings.lat;
+        lon = g_state.settings.lon;
         strlcpy(city, g_state.settings.city, sizeof(city));
         stateUnlock();
         uiSetWeather(w, city);
+        if (w.valid) storageSaveWeatherCache(lat, lon, w);
     }
     if (g_state.dirtyValorant) {
         ValorantData v;
@@ -172,6 +176,7 @@ void applyRemoteUpdates() {
         busy = g_state.valorantBusy;
         stateUnlock();
         uiSetValorant(v, busy, v.configured);
+        if (!busy && (v.valid || !v.configured)) storageSaveValorantCache(v);
     }
     if (g_state.dirtyTickers) {
         TickerData td;
@@ -180,6 +185,9 @@ void applyRemoteUpdates() {
         td = g_state.tickers;
         stateUnlock();
         uiSetTickers(td);
+        bool any = false;
+        for (const auto &it : td.items) any |= it.valid;
+        if (any) storageSaveTickersCache(td);
     }
 }
 
@@ -370,14 +378,16 @@ extern "C" void app_main(void) {
     displayInit(s_rotation, 0);
     touchCalInit();
 
-    uiInit(g_state.settings, isPortraitRot(s_rotation));
-    uiSetWeather(g_state.weather, g_state.settings.city);
-    uiSetValorant(g_state.val, false, false);
-    uiSetPc(g_state.pc, false, "...");
-    uiSetMedia(g_state.media, false, false);
     for (int i = 0; i < TICKER_COUNT; ++i) {
         strlcpy(g_state.tickers.items[i].id, g_state.settings.tickers[i], sizeof(g_state.tickers.items[i].id));
     }
+    storageLoadFeedCache(g_state.settings, g_state.weather, g_state.tickers, g_state.val);
+
+    uiInit(g_state.settings, isPortraitRot(s_rotation));
+    uiSetWeather(g_state.weather, g_state.settings.city);
+    uiSetValorant(g_state.val, false, g_state.val.configured);
+    uiSetPc(g_state.pc, false, "...");
+    uiSetMedia(g_state.media, false, false);
     for (uint8_t i = 0; i < MACRO_COUNT; ++i) {
         uint8_t *buf = (uint8_t *)malloc(MACRO_ICON_BYTES);
         if (buf && storageLoadMacroIcon(i, buf)) {

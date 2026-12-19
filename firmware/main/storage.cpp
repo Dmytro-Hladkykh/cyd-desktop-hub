@@ -1,6 +1,8 @@
 #include "storage.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 #include <esp_log.h>
 #include <esp_partition.h>
 #include <nvs.h>
@@ -10,8 +12,53 @@ namespace {
 
 const char *TAG = "storage";
 const uint32_t ICON_MAGIC = 0x49434F31;  // 'ICO1'
+const uint32_t CACHE_MAGIC = 0x43414331;  // 'CAC1'
+const uint32_t CACHE_SAVE_INTERVAL_MS = 30UL * 60UL * 1000UL;
 const size_t ICON_SECTOR = 4096;
 static_assert(sizeof(ICON_MAGIC) + MACRO_ICON_BYTES <= ICON_SECTOR, "macro icon exceeds 4 KB flash sector");
+
+struct WeatherCacheBlob {
+    uint32_t magic;
+    float lat;
+    float lon;
+    WeatherData data;
+};
+
+struct TickerCacheBlob {
+    uint32_t magic;
+    TickerData data;
+};
+
+struct ValorantCacheBlob {
+    uint32_t magic;
+    ValorantData data;
+};
+
+static_assert(std::is_trivially_copyable_v<WeatherCacheBlob>);
+static_assert(std::is_trivially_copyable_v<TickerCacheBlob>);
+static_assert(std::is_trivially_copyable_v<ValorantCacheBlob>);
+
+bool s_wxSaved = false;
+uint32_t s_wxLastMs = 0;
+WeatherCacheBlob s_wxLastBlob{};
+
+bool s_tkSaved = false;
+uint32_t s_tkLastMs = 0;
+uint8_t s_tkValidMask = 0;
+TickerCacheBlob s_tkLastBlob{};
+
+bool s_valSaved = false;
+bool s_valErased = false;
+uint32_t s_valLastMs = 0;
+ValorantCacheBlob s_valLastBlob{};
+
+bool nvsSaveBlob(const char *key, const void *data, size_t len) {
+    nvs_handle_t h = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, key, data, len) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
 
 void nvsGetStr(nvs_handle_t h, const char *key, char *dst, size_t cap) {
     size_t len = cap;
@@ -202,11 +249,7 @@ bool storageLoadTouchCal(TouchCal &out) {
 }
 
 bool storageSaveTouchCal(const TouchCal &cal) {
-    nvs_handle_t h = 0;
-    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return false;
-    bool ok = nvs_set_blob(h, "tcal", &cal, sizeof(cal)) == ESP_OK && nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    return ok;
+    return nvsSaveBlob("tcal", &cal, sizeof(cal));
 }
 
 bool storageLoadMacroIcon(uint8_t slot, uint8_t out[MACRO_ICON_BYTES]) {
@@ -230,4 +273,150 @@ bool storageSaveMacroIcon(uint8_t slot, const uint8_t *data) {
     // Commit payload first so power loss mid-write never leaves valid magic over 0xFF garbage.
     if (esp_partition_write(pt, off + sizeof(magic), data, MACRO_ICON_BYTES) != ESP_OK) return false;
     return esp_partition_write(pt, off, &magic, sizeof(magic)) == ESP_OK;
+}
+
+void storageLoadFeedCache(const UserSettings &s, WeatherData &w, TickerData &td, ValorantData &v) {
+    nvs_handle_t h = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
+
+    WeatherCacheBlob wb{};
+    if (nvsGetBytesExact(h, "cwx", &wb, sizeof(wb)) && wb.magic == CACHE_MAGIC && wb.data.valid &&
+        std::fabs(wb.lat - s.lat) < 0.01f && std::fabs(wb.lon - s.lon) < 0.01f) {
+        wb.data.error[0] = '\0';
+        w = wb.data;
+        s_wxLastBlob = wb;
+        s_wxSaved = true;
+        s_wxLastMs = 0;
+    }
+
+    TickerCacheBlob tb{};
+    if (nvsGetBytesExact(h, "ctk", &tb, sizeof(tb)) && tb.magic == CACHE_MAGIC) {
+        uint8_t validMask = 0;
+        for (int i = 0; i < TICKER_COUNT; ++i) {
+            auto &it = tb.data.items[i];
+            it.id[sizeof(it.id) - 1] = '\0';
+            it.hist_count = std::min<uint8_t>(it.hist_count, TICKER_HIST_LEN);
+            bool usable = it.valid && std::isfinite(it.price) && it.price > 0.0f;
+            if (usable && strcmp(it.id, s.tickers[i]) == 0) {
+                td.items[i] = it;
+                validMask |= (uint8_t)(1U << i);
+            } else {
+                it = TickerItem{};
+            }
+        }
+        if (validMask) {
+            td.error = false;
+            tb.data.error = false;
+            s_tkLastBlob = tb;
+            s_tkValidMask = validMask;
+            s_tkSaved = true;
+            s_tkLastMs = 0;
+        }
+    }
+
+    ValorantCacheBlob vb{};
+    if (nvsGetBytesExact(h, "cval", &vb, sizeof(vb)) && vb.magic == CACHE_MAGIC &&
+        vb.data.valid && vb.data.configured) {
+        vb.data.rank[sizeof(vb.data.rank) - 1] = '\0';
+        vb.data.tier = std::min<uint8_t>(vb.data.tier, MAX_VAL_TIER);
+        vb.data.rr_hist_count = std::min<uint8_t>(vb.data.rr_hist_count, RR_HIST_LEN);
+        vb.data.updatedMs = 0;
+        vb.data.error[0] = '\0';
+        vb.data.busy = false;
+        v = vb.data;
+        s_valLastBlob = vb;
+        s_valSaved = true;
+        s_valErased = false;
+        s_valLastMs = 0;
+    }
+    nvs_close(h);
+}
+
+void storageSaveWeatherCache(float lat, float lon, const WeatherData &w) {
+    if (!w.valid) return;
+    WeatherCacheBlob wb{};
+    wb.magic = CACHE_MAGIC;
+    wb.lat = lat;
+    wb.lon = lon;
+    wb.data = w;
+    wb.data.error[0] = '\0';
+
+    bool sameCoords = s_wxSaved && std::fabs(lat - s_wxLastBlob.lat) < 0.01f &&
+                      std::fabs(lon - s_wxLastBlob.lon) < 0.01f;
+    if (sameCoords && wb.data == s_wxLastBlob.data) return;
+
+    uint32_t now = millisNow();
+    if (s_wxSaved && sameCoords && s_wxLastMs && now - s_wxLastMs < CACHE_SAVE_INTERVAL_MS) return;
+
+    if (nvsSaveBlob("cwx", &wb, sizeof(wb))) {
+        s_wxLastBlob = wb;
+        s_wxSaved = true;
+        s_wxLastMs = nonZero(now);
+    }
+}
+
+void storageSaveTickersCache(const TickerData &td) {
+    TickerCacheBlob tb{};
+    tb.magic = CACHE_MAGIC;
+    tb.data = td;
+    tb.data.error = false;
+
+    uint8_t validMask = 0;
+    bool idsChanged = false;
+    bool sameItems = s_tkSaved;
+    for (int i = 0; i < TICKER_COUNT; ++i) {
+        if (tb.data.items[i].valid) validMask |= (uint8_t)(1U << i);
+        if (strcmp(s_tkLastBlob.data.items[i].id, tb.data.items[i].id) != 0) idsChanged = true;
+        if (!(tb.data.items[i] == s_tkLastBlob.data.items[i])) sameItems = false;
+    }
+    if (!validMask || sameItems) return;
+
+    uint32_t now = millisNow();
+    bool grew = (validMask & (uint8_t)~s_tkValidMask) != 0;
+    if (s_tkSaved && !idsChanged && !grew && s_tkLastMs && now - s_tkLastMs < CACHE_SAVE_INTERVAL_MS) return;
+
+    if (nvsSaveBlob("ctk", &tb, sizeof(tb))) {
+        s_tkLastBlob = tb;
+        s_tkValidMask = validMask;
+        s_tkSaved = true;
+        s_tkLastMs = nonZero(now);
+    }
+}
+
+void storageSaveValorantCache(const ValorantData &v) {
+    if (!v.configured) {
+        if (s_valErased) return;
+        nvs_handle_t h = 0;
+        if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+        esp_err_t er = nvs_erase_key(h, "cval");
+        if (er == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+        s_valSaved = false;
+        s_valLastMs = 0;
+        s_valErased = true;
+        return;
+    }
+    if (!v.valid) return;
+
+    ValorantCacheBlob vb{};
+    vb.magic = CACHE_MAGIC;
+    vb.data = v;
+    vb.data.busy = false;
+    vb.data.error[0] = '\0';
+    vb.data.updatedMs = 0;
+
+    bool sameVal = s_valSaved &&
+                   static_cast<const cyd::proto::ValorantUpdate &>(vb.data) ==
+                       static_cast<const cyd::proto::ValorantUpdate &>(s_valLastBlob.data);
+    if (sameVal) return;
+
+    uint32_t now = millisNow();
+    if (s_valSaved && s_valLastMs && now - s_valLastMs < CACHE_SAVE_INTERVAL_MS) return;
+
+    if (nvsSaveBlob("cval", &vb, sizeof(vb))) {
+        s_valLastBlob = vb;
+        s_valSaved = true;
+        s_valErased = false;
+        s_valLastMs = nonZero(now);
+    }
 }
