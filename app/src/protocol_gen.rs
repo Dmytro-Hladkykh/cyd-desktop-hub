@@ -128,6 +128,7 @@ impl MediaData {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]
 pub struct ForecastDay {
     pub wday: i8,
     pub code: i16,
@@ -145,6 +146,7 @@ impl ForecastDay {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]
 pub struct TickerItem {
     pub id: String,
     pub valid: bool,
@@ -337,6 +339,7 @@ impl PcUpdate {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]
 pub struct WeatherUpdate {
     pub valid: bool,
     pub temp: f32,
@@ -366,6 +369,7 @@ impl WeatherUpdate {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]
 pub struct ValorantUpdate {
     pub busy: bool,
     pub configured: bool,
@@ -421,6 +425,7 @@ impl ValorantUpdate {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]
 pub struct TickersUpdate {
     pub items: Vec<TickerItem>,
 }

@@ -1,10 +1,14 @@
 //! Hybrid PC-side external API feeds (Weather, Crypto/FX Tickers, VALORANT stats).
 //! Runs with full system TLS on the PC and returns ready-to-send protocol structs for the ESP32.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::config::save_json_atomic;
 use crate::protocol_gen::{ForecastDay, TickerItem, TickersUpdate, ValorantUpdate, WeatherUpdate};
 use crate::utils::{parse_iso_ts, USER_AGENT};
 
@@ -17,6 +21,7 @@ const FX_FALLBACK_HOST: &str = "https://cdn.jsdelivr.net";
 const HENRIK_HOST: &str = "https://api.henrikdev.xyz";
 const RR_HIST_LEN: usize = 20;
 const TICKER_HIST_LEN: usize = 24;
+const MAX_CACHED_TICKERS: usize = 32;
 
 pub const CRYPTO_MAP: &[(&str, &str)] = &[
     ("BTC", "bitcoin"),
@@ -534,6 +539,124 @@ fn local_day_start_unix() -> i64 {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeedCache {
+    weather_key: (i32, i32),
+    weather: Option<WeatherUpdate>,
+    tickers: HashMap<String, TickerItem>,
+    val_key: String,
+    val: Option<ValorantUpdate>,
+}
+
+fn wx_key(lat: f32, lon: f32) -> (i32, i32) {
+    ((lat * 1000.0).round() as i32, (lon * 1000.0).round() as i32)
+}
+
+fn val_account_key(reg: &str, name: &str, tag: &str) -> String {
+    format!("{}:{}#{}", reg.trim(), name.trim(), tag.trim()).to_ascii_lowercase()
+}
+
+fn ticker_usable(t: &TickerItem) -> bool {
+    t.valid && t.price.is_finite() && t.price > 0.0
+}
+
+impl FeedCache {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Err(e) = save_json_atomic(path, self) {
+            log::warn!("feed cache save failed: {e}");
+        }
+    }
+
+    pub fn weather_for(&self, lat: f32, lon: f32) -> Option<WeatherUpdate> {
+        if self.weather_key != wx_key(lat, lon) {
+            return None;
+        }
+        let mut w = self.weather.as_ref().filter(|w| w.valid)?.clone();
+        w.error.clear();
+        Some(w)
+    }
+
+    pub fn put_weather(&mut self, lat: f32, lon: f32, w: &WeatherUpdate) -> bool {
+        if !w.valid {
+            return false;
+        }
+        let mut clean = w.clone();
+        clean.error.clear();
+        self.weather_key = wx_key(lat, lon);
+        self.weather = Some(clean);
+        true
+    }
+
+    pub fn tickers_for(&self, ids: &[String]) -> Option<TickersUpdate> {
+        let mut items = Vec::with_capacity(ids.len().min(4));
+        let mut any = false;
+        for id in ids.iter().take(4) {
+            if let Some(cached) = self.tickers.get(id).filter(|t| ticker_usable(t)) {
+                items.push(cached.clone());
+                any = true;
+            } else {
+                items.push(TickerItem { id: id.clone(), ..Default::default() });
+            }
+        }
+        any.then_some(TickersUpdate { items })
+    }
+
+    /// Merges live tickers with cached entries (preserving sparklines when missing).
+    /// Returns true if at least one item came live from the network.
+    pub fn merge_tickers(&mut self, live: &mut TickersUpdate) -> bool {
+        let mut any_live = false;
+        for it in &mut live.items {
+            if ticker_usable(it) {
+                any_live = true;
+                if it.hist.is_empty() {
+                    if let Some(prev) = self.tickers.get(&it.id).filter(|t| !t.hist.is_empty()) {
+                        it.hist = prev.hist.clone();
+                    }
+                }
+                if self.tickers.len() >= MAX_CACHED_TICKERS && !self.tickers.contains_key(&it.id) {
+                    if let Some(drop_key) = self.tickers.keys().next().cloned() {
+                        self.tickers.remove(&drop_key);
+                    }
+                }
+                self.tickers.insert(it.id.clone(), it.clone());
+            } else if let Some(cached) = self.tickers.get(&it.id).filter(|t| ticker_usable(t)) {
+                *it = cached.clone();
+            }
+        }
+        any_live
+    }
+
+    pub fn val_for(&self, reg: &str, name: &str, tag: &str) -> Option<ValorantUpdate> {
+        if self.val_key != val_account_key(reg, name, tag) {
+            return None;
+        }
+        let mut v = self.val.as_ref().filter(|v| v.valid)?.clone();
+        v.busy = false;
+        v.error.clear();
+        Some(v)
+    }
+
+    pub fn put_val(&mut self, reg: &str, name: &str, tag: &str, v: &ValorantUpdate) -> bool {
+        if !v.valid {
+            return false;
+        }
+        let mut clean = v.clone();
+        clean.busy = false;
+        clean.error.clear();
+        self.val_key = val_account_key(reg, name, tag);
+        self.val = Some(clean);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +704,56 @@ mod tests {
         let fx = json!({"rates": {"USD": 1.0, "EUR": 0.9, "UAH": 41.4}});
         assert!(apply_fiat_rates(&fx, "rates", false, &mut items));
         assert!((items[0].price - 46.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_feed_cache_roundtrip_and_fallback() {
+        let p = std::env::temp_dir().join(format!("cyd_feeds_cache_{}.json", uuid::Uuid::new_v4().as_simple()));
+        let mut c = FeedCache::default();
+
+        let w = WeatherUpdate { valid: true, temp: 5.5, error: "old".into(), ..Default::default() };
+        assert!(c.put_weather(50.45, 30.52, &w));
+        assert!(!c.put_weather(50.45, 30.52, &WeatherUpdate { valid: false, ..Default::default() }));
+
+        let mut live1 = TickersUpdate {
+            items: vec![
+                TickerItem { id: "BTC".into(), valid: true, price: 90000.0, hist: vec![89000.0, 90000.0], ..Default::default() },
+                TickerItem { id: "USD/UAH".into(), valid: false, is_fiat: true, ..Default::default() },
+            ],
+        };
+        assert!(c.merge_tickers(&mut live1));
+
+        let v = ValorantUpdate { configured: true, valid: true, rank: "Ascendant 1".into(), rr: 55, busy: true, error: "x".into(), ..Default::default() };
+        assert!(c.put_val("eu", "Player", "1234", &v));
+        c.save(&p);
+
+        let loaded = FeedCache::load(&p);
+        let _ = std::fs::remove_file(&p);
+
+        let cw = loaded.weather_for(50.45, 30.52).expect("weather hit");
+        assert_eq!((cw.temp, cw.error.as_str()), (5.5, ""));
+        assert!(loaded.weather_for(49.84, 24.03).is_none(), "different city must miss");
+
+        let mut c2 = loaded.clone();
+        let mut live2 = TickersUpdate {
+            items: vec![
+                TickerItem { id: "BTC".into(), valid: true, price: 91000.0, ..Default::default() },
+                TickerItem { id: "ETH".into(), valid: false, ..Default::default() },
+            ],
+        };
+        assert!(c2.merge_tickers(&mut live2));
+        assert_eq!(live2.items[0].hist, vec![89000.0, 90000.0], "sparkline preserved");
+        let off = c2.tickers_for(&["BTC".into(), "ETH".into()]).expect("cached tickers");
+        assert!(off.items[0].valid && !off.items[1].valid);
+
+        let mut all_fail = TickersUpdate {
+            items: vec![TickerItem { id: "BTC".into(), valid: false, ..Default::default() }],
+        };
+        assert!(!c2.merge_tickers(&mut all_fail));
+        assert!(all_fail.items[0].valid && (all_fail.items[0].price - 91000.0).abs() < 0.1);
+
+        let cv = loaded.val_for("EU", "player", "1234").expect("val hit");
+        assert_eq!((cv.rank.as_str(), cv.busy, cv.error.as_str()), ("Ascendant 1", false, ""));
+        assert!(loaded.val_for("na", "player", "1234").is_none());
     }
 }

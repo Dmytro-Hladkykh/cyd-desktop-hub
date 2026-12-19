@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio;
 use crate::autostart;
-use crate::config::{SharedConfig, SLIDE_SECS};
+use crate::config::{feeds_cache_path, SharedConfig, SLIDE_SECS};
 use crate::discord::{DiscordLink, DiscordSnapshot};
-use crate::feeds::FeedClient;
+use crate::feeds::{FeedCache, FeedClient};
 use crate::i18n::set_lang;
 use crate::macros::{execute_action, execute_media_cmd};
 use crate::media::MediaWatcher;
@@ -75,6 +75,7 @@ pub struct AgentSnapshot {
 #[derive(Default)]
 struct FeedTrigger {
     connected: bool,
+    conn_gen: u64,
     force_weather: bool,
     force_tickers: bool,
     force_val: bool,
@@ -363,6 +364,7 @@ impl Agent {
         let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
         g.connected = on;
         if on {
+            g.conn_gen += 1;
             g.force_weather = true;
             g.force_tickers = true;
             g.force_val = true;
@@ -477,19 +479,22 @@ impl Agent {
 
     fn feeds_loop(&self) {
         let feeds = FeedClient::new();
+        let cache_file = feeds_cache_path();
+        let mut cache = FeedCache::load(&cache_file);
+        let mut pushed_gen = 0u64;
         let mut next_wx: Option<Instant> = None;
         let mut next_tk: Option<Instant> = None;
         let mut next_val: Option<Instant> = None;
 
         while !self.stop.load(Ordering::Relaxed) {
-            let (connected, fw, ft, fv) = {
+            let (connected, conn_gen, fw, ft, fv) = {
                 let (l, cv) = &*self.feed_sig;
                 let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
                 if !g.connected && !self.stop.load(Ordering::Relaxed) {
                     let _ = cv.wait_timeout(g, Duration::from_secs(2));
                     continue;
                 }
-                let res = (g.connected, g.force_weather, g.force_tickers, g.force_val);
+                let res = (g.connected, g.conn_gen, g.force_weather, g.force_tickers, g.force_val);
                 g.force_weather = false;
                 g.force_tickers = false;
                 g.force_val = false;
@@ -505,12 +510,42 @@ impl Agent {
                 continue;
             };
             let mask = s.screen_mask();
+            let need_wx = mask & BIT_WEATHER != 0 || s.night_clock || s.pc_off_clock;
+
+            if conn_gen != pushed_gen {
+                pushed_gen = conn_gen;
+                if need_wx {
+                    if let Some(wx) = cache.weather_for(s.lat, s.lon) {
+                        self.push_outbox(proto::encode_frame(&proto::ToBoard::WeatherUpdate(wx)));
+                    }
+                }
+                if mask & BIT_TICKER != 0 {
+                    if let Some(tk) = cache.tickers_for(&s.tickers) {
+                        self.push_outbox(proto::encode_frame(&proto::ToBoard::TickersUpdate(tk)));
+                    }
+                }
+                if mask & BIT_VALORANT != 0 {
+                    let c = self.cfg.snapshot();
+                    if c.valorant_configured() {
+                        if let Some(val) = cache.val_for(&c.riot_region, &c.riot_name, &c.riot_tag) {
+                            self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(val)));
+                        }
+                    }
+                }
+            }
+
             let now = Instant::now();
 
-            if (mask & BIT_WEATHER != 0 || s.night_clock || s.pc_off_clock) && (fw || next_wx.is_none_or(|t| now >= t)) {
+            if need_wx && (fw || next_wx.is_none_or(|t| now >= t)) {
                 let wx = feeds.fetch_weather(s.lat, s.lon);
                 let ok = wx.valid;
-                self.push_outbox(proto::encode_frame(&proto::ToBoard::WeatherUpdate(wx)));
+                if ok {
+                    cache.put_weather(s.lat, s.lon, &wx);
+                    cache.save(&cache_file);
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::WeatherUpdate(wx)));
+                } else if cache.weather_for(s.lat, s.lon).is_none() {
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::WeatherUpdate(wx)));
+                }
                 next_wx = Some(Instant::now() + if ok { WEATHER_EVERY } else { FEED_RETRY });
             }
 
@@ -519,10 +554,16 @@ impl Agent {
             }
 
             if (mask & BIT_TICKER != 0) && (ft || next_tk.is_none_or(|t| Instant::now() >= t)) {
-                let tk = feeds.fetch_tickers(&s.tickers);
-                let ok = tk.items.iter().any(|it| it.valid);
-                self.push_outbox(proto::encode_frame(&proto::ToBoard::TickersUpdate(tk)));
-                next_tk = Some(Instant::now() + if ok { TICKERS_EVERY } else { FEED_RETRY });
+                let mut tk = feeds.fetch_tickers(&s.tickers);
+                let had_cached = cache.tickers_for(&s.tickers).is_some();
+                let got_live = cache.merge_tickers(&mut tk);
+                if got_live {
+                    cache.save(&cache_file);
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::TickersUpdate(tk)));
+                } else if !had_cached || ft {
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::TickersUpdate(tk)));
+                }
+                next_tk = Some(Instant::now() + if got_live { TICKERS_EVERY } else { FEED_RETRY });
             }
 
             if self.stop.load(Ordering::Relaxed) {
@@ -531,13 +572,27 @@ impl Agent {
 
             if (mask & BIT_VALORANT != 0) && (fv || next_val.is_none_or(|t| Instant::now() >= t)) {
                 let c = self.cfg.snapshot();
-                if c.valorant_configured() {
+                let cached_val = if c.valorant_configured() {
+                    cache.val_for(&c.riot_region, &c.riot_name, &c.riot_tag)
+                } else {
+                    None
+                };
+                if c.valorant_configured() && (fv || cached_val.is_none()) {
                     let busy = proto::ValorantUpdate { busy: true, ..Default::default() };
                     self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(busy)));
                 }
                 let val = feeds.fetch_valorant(&c.riot_region, &c.riot_name, &c.riot_tag, &c.henrik_key);
                 let ok = val.valid || !val.configured;
-                self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(val)));
+                if val.valid {
+                    cache.put_val(&c.riot_region, &c.riot_name, &c.riot_tag, &val);
+                    cache.save(&cache_file);
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(val)));
+                } else if let Some(mut cached) = cached_val.filter(|_| val.configured) {
+                    cached.error = val.error;
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(cached)));
+                } else {
+                    self.push_outbox(proto::encode_frame(&proto::ToBoard::ValorantUpdate(val)));
+                }
                 next_val = Some(Instant::now() + if ok { VAL_EVERY } else { FEED_RETRY });
             }
 

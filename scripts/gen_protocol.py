@@ -491,7 +491,7 @@ def gen_rust(schema: dict) -> str:
             continue
         # Shared structs are what the UI edits, so they also cross the daemon <-> UI IPC as JSON.
         lines.append("#[derive(Debug, Clone, Default, PartialEq)]")
-        if name in enc and name in dec:
+        if (name in enc and name in dec) or name in ("ForecastDay", "WeatherUpdate", "TickerItem", "TickersUpdate", "ValorantUpdate"):
             lines.append("#[cfg_attr(not(proto_standalone), derive(serde::Serialize, serde::Deserialize))]")
         lines.append(f"pub struct {name} {{")
         for fname, spec in fields:

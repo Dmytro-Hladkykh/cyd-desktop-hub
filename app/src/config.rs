@@ -36,6 +36,10 @@ pub fn cache_path() -> PathBuf {
     data_dir().join("valorant_cache.json")
 }
 
+pub fn feeds_cache_path() -> PathBuf {
+    data_dir().join("feeds_cache.json")
+}
+
 pub fn log_path() -> PathBuf {
     data_dir().join("agent.log")
 }
@@ -160,17 +164,17 @@ impl SharedConfig {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut g);
         g.ip = normalize_host(&g.ip);
-        if let Err(e) = save_atomic(&self.path, &g) {
+        if let Err(e) = save_json_atomic(&self.path, &*g) {
             log::warn!("config save failed: {e}");
         }
     }
 }
 
-fn save_atomic(path: &PathBuf, cfg: &ConfigData) -> std::io::Result<()> {
+pub fn save_json_atomic<T: Serialize>(path: &std::path::Path, val: &T) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let payload = serde_json::to_string_pretty(cfg)
+    let payload = serde_json::to_string_pretty(val)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = path.with_extension(format!(
         "json.{}.{}.tmp",
@@ -191,7 +195,7 @@ fn save_atomic(path: &PathBuf, cfg: &ConfigData) -> std::io::Result<()> {
     file.sync_all()?;
     drop(file);
 
-    // Retry briefly for transient Windows Defender locks on config.json
+    // Retry briefly for transient Windows Defender locks on JSON files
     let mut last_err = None;
     for attempt in 0..4 {
         match fs::rename(&tmp, path) {
