@@ -18,7 +18,7 @@ inline uint32_t millisNow() { return (uint32_t)(esp_timer_get_time() / 1000LL); 
 inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 
 #ifndef FW_VERSION
-#define FW_VERSION       "3.2.0"
+#define FW_VERSION       "3.2.1"
 #endif
 #ifdef CONFIG_CYD_PANEL_INVERT
 #define BOARD_VARIANT    "cyd2usb"
