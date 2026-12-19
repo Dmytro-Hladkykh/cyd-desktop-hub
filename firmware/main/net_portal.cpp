@@ -606,7 +606,7 @@ void handleSettingsPushFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     if (std::isfinite(bs.lat) && bs.lat >= -90.0f && bs.lat <= 90.0f) s.lat = bs.lat;
     if (std::isfinite(bs.lon) && bs.lon >= -180.0f && bs.lon <= 180.0f) s.lon = bs.lon;
     if (std::fabs(s.lat - oldLat) > 1e-4f || std::fabs(s.lon - oldLon) > 1e-4f) {
-        g_state.weather = WeatherData{};
+        memset(&g_state.weather, 0, sizeof(g_state.weather));
         g_state.dirtyWeather = true;
     }
     if (bs.tz[0]) sanitizeText(bs.tz, s.tz, sizeof(s.tz));
