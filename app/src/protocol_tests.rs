@@ -73,6 +73,13 @@ fn to_board() -> Vec<ToBoard> {
         ToBoard::GetSettings,
         ToBoard::TriggerTouchCal,
         ToBoard::Slideshow(Slideshow { on: true, secs: 300 }),
+        ToBoard::EcoflowSettings(EcoflowSettings {
+            on: true, set_keys: true, host: 1, access: "test-access".into(), secret: "test-secret".into(), sn: "R331TEST0000001".into(),
+        }),
+        ToBoard::EcoflowUpdate(EcoflowUpdate {
+            valid: true, online: true, soc: 87, in_w: 1200, out_w: 340, remain: -245, ac_w: 300, dc_w: 40, pv_w: 210, temp: -4,
+            error: String::new(),
+        }),
     ]
 }
 
@@ -82,6 +89,7 @@ fn to_pc() -> Vec<ToPc> {
         ToPc::BoardHello(BoardHello { proto: PROTO_VERSION, id: "aabbccddeeff".into(), fw: "3.0.0".into(), settings }),
         ToPc::SettingsAck(SettingsAck { ok: true }),
         ToPc::BoardCmd(BoardCmd { cmd: "refresh:val".into() }),
+        ToPc::EcoflowInfo(EcoflowInfo { on: true, configured: false }),
     ]
 }
 

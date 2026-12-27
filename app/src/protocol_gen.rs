@@ -12,9 +12,12 @@ pub const OP_SETTINGS_PUSH: u8 = 0x14;
 pub const OP_GET_SETTINGS: u8 = 0x15;
 pub const OP_TRIGGER_TOUCH_CAL: u8 = 0x16;
 pub const OP_SLIDESHOW: u8 = 0x17;
+pub const OP_ECOFLOW_SETTINGS: u8 = 0x18;
+pub const OP_ECOFLOW_UPDATE: u8 = 0x19;
 pub const OP_BOARD_HELLO: u8 = 0x20;
 pub const OP_SETTINGS_ACK: u8 = 0x21;
 pub const OP_BOARD_CMD: u8 = 0x22;
+pub const OP_ECOFLOW_INFO: u8 = 0x23;
 
 pub const PC_FLAG_GAME_VAL: u8 = 1 << 0;
 pub const PC_FLAG_HAS_AUDIO: u8 = 1 << 1;
@@ -467,6 +470,58 @@ impl Slideshow {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub struct EcoflowSettings {
+    pub on: bool,
+    pub set_keys: bool,
+    pub host: u8,
+    pub access: String,
+    pub secret: String,
+    pub sn: String,
+}
+
+impl EcoflowSettings {
+    fn encode_fields(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.on));
+        out.push(u8::from(self.set_keys));
+        out.push(self.host);
+        write_str(out, &self.access, 63);
+        write_str(out, &self.secret, 63);
+        write_str(out, &self.sn, 31);
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EcoflowUpdate {
+    pub valid: bool,
+    pub online: bool,
+    pub soc: u8,
+    pub in_w: u16,
+    pub out_w: u16,
+    pub remain: i16,
+    pub ac_w: u16,
+    pub dc_w: u16,
+    pub pv_w: u16,
+    pub temp: i8,
+    pub error: String,
+}
+
+impl EcoflowUpdate {
+    fn encode_fields(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.valid));
+        out.push(u8::from(self.online));
+        out.push(self.soc);
+        out.extend_from_slice(&self.in_w.to_le_bytes());
+        out.extend_from_slice(&self.out_w.to_le_bytes());
+        out.extend_from_slice(&self.remain.to_le_bytes());
+        out.extend_from_slice(&self.ac_w.to_le_bytes());
+        out.extend_from_slice(&self.dc_w.to_le_bytes());
+        out.extend_from_slice(&self.pv_w.to_le_bytes());
+        out.push(self.temp as u8);
+        write_str(out, &self.error, 47);
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BoardHello {
     pub proto: u8,
     pub id: String,
@@ -508,6 +563,20 @@ impl BoardCmd {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EcoflowInfo {
+    pub on: bool,
+    pub configured: bool,
+}
+
+impl EcoflowInfo {
+    fn decode_fields(r: &mut Reader<'_>) -> Option<Self> {
+        let on = r.bool()?;
+        let configured = r.bool()?;
+        Some(Self { on, configured })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToBoard {
     PcUpdate(PcUpdate),
@@ -518,6 +587,8 @@ pub enum ToBoard {
     GetSettings,
     TriggerTouchCal,
     Slideshow(Slideshow),
+    EcoflowSettings(EcoflowSettings),
+    EcoflowUpdate(EcoflowUpdate),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -525,6 +596,7 @@ pub enum ToPc {
     BoardHello(BoardHello),
     SettingsAck(SettingsAck),
     BoardCmd(BoardCmd),
+    EcoflowInfo(EcoflowInfo),
 }
 
 pub fn encode_frame(frame: &ToBoard) -> Vec<u8> {
@@ -538,6 +610,8 @@ pub fn encode_frame(frame: &ToBoard) -> Vec<u8> {
         ToBoard::GetSettings => out.push(OP_GET_SETTINGS),
         ToBoard::TriggerTouchCal => out.push(OP_TRIGGER_TOUCH_CAL),
         ToBoard::Slideshow(v) => { out.push(OP_SLIDESHOW); v.encode_fields(&mut out); }
+        ToBoard::EcoflowSettings(v) => { out.push(OP_ECOFLOW_SETTINGS); v.encode_fields(&mut out); }
+        ToBoard::EcoflowUpdate(v) => { out.push(OP_ECOFLOW_UPDATE); v.encode_fields(&mut out); }
     }
     out
 }
@@ -548,6 +622,7 @@ pub fn decode_frame(data: &[u8]) -> Option<ToPc> {
         OP_BOARD_HELLO => ToPc::BoardHello(BoardHello::decode_fields(&mut r)?),
         OP_SETTINGS_ACK => ToPc::SettingsAck(SettingsAck::decode_fields(&mut r)?),
         OP_BOARD_CMD => ToPc::BoardCmd(BoardCmd::decode_fields(&mut r)?),
+        OP_ECOFLOW_INFO => ToPc::EcoflowInfo(EcoflowInfo::decode_fields(&mut r)?),
         _ => return None,
     };
     (r.pos == r.buf.len()).then_some(frame)

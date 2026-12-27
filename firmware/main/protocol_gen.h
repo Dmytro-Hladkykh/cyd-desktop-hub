@@ -18,9 +18,12 @@ inline constexpr uint8_t OP_SETTINGS_PUSH = 0x14;
 inline constexpr uint8_t OP_GET_SETTINGS = 0x15;
 inline constexpr uint8_t OP_TRIGGER_TOUCH_CAL = 0x16;
 inline constexpr uint8_t OP_SLIDESHOW = 0x17;
+inline constexpr uint8_t OP_ECOFLOW_SETTINGS = 0x18;
+inline constexpr uint8_t OP_ECOFLOW_UPDATE = 0x19;
 inline constexpr uint8_t OP_BOARD_HELLO = 0x20;
 inline constexpr uint8_t OP_SETTINGS_ACK = 0x21;
 inline constexpr uint8_t OP_BOARD_CMD = 0x22;
+inline constexpr uint8_t OP_ECOFLOW_INFO = 0x23;
 
 inline constexpr uint8_t PC_FLAG_GAME_VAL = 1u << 0;
 inline constexpr uint8_t PC_FLAG_HAS_AUDIO = 1u << 1;
@@ -283,6 +286,31 @@ struct Slideshow {
     bool operator==(const Slideshow &) const = default;
 };
 
+struct EcoflowSettings {
+    bool on = false;
+    bool set_keys = false;
+    uint8_t host = 0;
+    char access[64]{};
+    char secret[64]{};
+    char sn[32]{};
+    bool operator==(const EcoflowSettings &) const = default;
+};
+
+struct EcoflowUpdate {
+    bool valid = false;
+    bool online = false;
+    uint8_t soc = 0;
+    uint16_t in_w = 0;
+    uint16_t out_w = 0;
+    int16_t remain = 0;
+    uint16_t ac_w = 0;
+    uint16_t dc_w = 0;
+    uint16_t pv_w = 0;
+    int8_t temp = 0;
+    char error[48]{};
+    bool operator==(const EcoflowUpdate &) const = default;
+};
+
 struct BoardHello {
     uint8_t proto = 0;
     char id[13]{};
@@ -299,6 +327,12 @@ struct SettingsAck {
 struct BoardCmd {
     char cmd[24]{};
     bool operator==(const BoardCmd &) const = default;
+};
+
+struct EcoflowInfo {
+    bool on = false;
+    bool configured = false;
+    bool operator==(const EcoflowInfo &) const = default;
 };
 
 inline void decode_fields(detail::Reader &r, LivePlayer &v) {
@@ -514,6 +548,29 @@ inline void decode_fields(detail::Reader &r, Slideshow &v) {
     v.secs = r.u16();
 }
 
+inline void decode_fields(detail::Reader &r, EcoflowSettings &v) {
+    v.on = r.b();
+    v.set_keys = r.b();
+    v.host = r.u8();
+    r.str(v.access, 63);
+    r.str(v.secret, 63);
+    r.str(v.sn, 31);
+}
+
+inline void decode_fields(detail::Reader &r, EcoflowUpdate &v) {
+    v.valid = r.b();
+    v.online = r.b();
+    v.soc = r.u8();
+    v.in_w = r.u16();
+    v.out_w = r.u16();
+    v.remain = r.i16();
+    v.ac_w = r.u16();
+    v.dc_w = r.u16();
+    v.pv_w = r.u16();
+    v.temp = r.i8();
+    r.str(v.error, 47);
+}
+
 inline void encode_fields(detail::Writer &w, const BoardHello &v) {
     w.u8(v.proto);
     w.str(v.id, 12);
@@ -527,6 +584,11 @@ inline void encode_fields(detail::Writer &w, const SettingsAck &v) {
 
 inline void encode_fields(detail::Writer &w, const BoardCmd &v) {
     w.str(v.cmd, 23);
+}
+
+inline void encode_fields(detail::Writer &w, const EcoflowInfo &v) {
+    w.b(v.on);
+    w.b(v.configured);
 }
 
 inline bool decode(const uint8_t *buf, size_t len, PcUpdate &out) {
@@ -577,6 +639,22 @@ inline bool decode(const uint8_t *buf, size_t len, Slideshow &out) {
     return r.ok && r.pos == r.len;
 }
 
+inline bool decode(const uint8_t *buf, size_t len, EcoflowSettings &out) {
+    out = EcoflowSettings{};
+    detail::Reader r{buf, len};
+    if (r.u8() != OP_ECOFLOW_SETTINGS || !r.ok) return false;
+    decode_fields(r, out);
+    return r.ok && r.pos == r.len;
+}
+
+inline bool decode(const uint8_t *buf, size_t len, EcoflowUpdate &out) {
+    out = EcoflowUpdate{};
+    detail::Reader r{buf, len};
+    if (r.u8() != OP_ECOFLOW_UPDATE || !r.ok) return false;
+    decode_fields(r, out);
+    return r.ok && r.pos == r.len;
+}
+
 inline size_t encode(const BoardHello &v, uint8_t *buf, size_t cap) {
     detail::Writer w{buf, cap};
     w.u8(OP_BOARD_HELLO);
@@ -594,6 +672,13 @@ inline size_t encode(const SettingsAck &v, uint8_t *buf, size_t cap) {
 inline size_t encode(const BoardCmd &v, uint8_t *buf, size_t cap) {
     detail::Writer w{buf, cap};
     w.u8(OP_BOARD_CMD);
+    encode_fields(w, v);
+    return w.ok ? w.pos : 0;
+}
+
+inline size_t encode(const EcoflowInfo &v, uint8_t *buf, size_t cap) {
+    detail::Writer w{buf, cap};
+    w.u8(OP_ECOFLOW_INFO);
     encode_fields(w, v);
     return w.ok ? w.pos : 0;
 }

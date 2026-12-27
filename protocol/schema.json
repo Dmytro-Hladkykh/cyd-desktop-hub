@@ -187,6 +187,37 @@
       ]
     },
     {
+      "name": "EcoflowSettings",
+      "op": 24,
+      "dir": "to_board",
+      "fields": [
+        ["on", "bool"],
+        ["set_keys", "bool"],
+        ["host", "u8"],
+        ["access", "str[63]"],
+        ["secret", "str[63]"],
+        ["sn", "str[31]"]
+      ]
+    },
+    {
+      "name": "EcoflowUpdate",
+      "op": 25,
+      "dir": "to_board",
+      "fields": [
+        ["valid", "bool"],
+        ["online", "bool"],
+        ["soc", "u8"],
+        ["in_w", "u16"],
+        ["out_w", "u16"],
+        ["remain", "i16"],
+        ["ac_w", "u16"],
+        ["dc_w", "u16"],
+        ["pv_w", "u16"],
+        ["temp", "i8"],
+        ["error", "str[47]"]
+      ]
+    },
+    {
       "name": "BoardHello",
       "op": 32,
       "dir": "to_pc",
@@ -211,6 +242,15 @@
       "dir": "to_pc",
       "fields": [
         ["cmd", "str[23]"]
+      ]
+    },
+    {
+      "name": "EcoflowInfo",
+      "op": 35,
+      "dir": "to_pc",
+      "fields": [
+        ["on", "bool"],
+        ["configured", "bool"]
       ]
     }
   ]

@@ -103,6 +103,11 @@ int main(int argc, char **argv) {
         BoardCmd cmd{};
         std::snprintf(cmd.cmd, sizeof(cmd.cmd), "refresh:val");
         emit(f, cmd);
+
+        EcoflowInfo eco{};
+        eco.on = true;
+        eco.configured = false;
+        emit(f, eco);
         std::fclose(f);
         return 0;
     }
@@ -211,6 +216,28 @@ int main(int argc, char **argv) {
     slide.on = true;
     slide.secs = 300;
     expect(in, slide);
+
+    EcoflowSettings es{};
+    es.on = true;
+    es.set_keys = true;
+    es.host = 1;
+    std::snprintf(es.access, sizeof(es.access), "test-access");
+    std::snprintf(es.secret, sizeof(es.secret), "test-secret");
+    std::snprintf(es.sn, sizeof(es.sn), "R331TEST0000001");
+    expect(in, es);
+
+    EcoflowUpdate eu{};
+    eu.valid = true;
+    eu.online = true;
+    eu.soc = 87;
+    eu.in_w = 1200;
+    eu.out_w = 340;
+    eu.remain = -245;
+    eu.ac_w = 300;
+    eu.dc_w = 40;
+    eu.pv_w = 210;
+    eu.temp = -4;
+    expect(in, eu);
     return 0;
 }
 """
