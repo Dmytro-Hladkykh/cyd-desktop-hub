@@ -182,6 +182,8 @@ void storageLoad(UserSettings &s) {
         s.screenMask = m ? m : (uint8_t)(1U << SCR_WEATHER);
     }
 
+    s.ecoOn = nvsGetBool(h, "ecoon", s.ecoOn);
+
     char tk[TICKER_COUNT][12];
     if (nvsGetBytesExact(h, "ticks", tk, sizeof(tk))) {
         for (int i = 0; i < TICKER_COUNT; ++i) {
@@ -230,6 +232,7 @@ bool storageSave(const UserSettings &s) {
     check(nvs_set_blob(h, "ctheme", s.customColors, sizeof(s.customColors)));
     check(nvs_set_blob(h, "sord", s.screenOrder, sizeof(s.screenOrder)));
     check(nvs_set_u8(h, "smask", s.screenMask));
+    check(nvs_set_u8(h, "ecoon", s.ecoOn ? 1 : 0));
     check(nvs_set_blob(h, "ticks", s.tickers, sizeof(s.tickers)));
     check(nvs_set_blob(h, "macros2", s.macros, sizeof(s.macros)));
     check(nvs_set_blob(h, "paired", s.paired, sizeof(s.paired)));
@@ -239,6 +242,16 @@ bool storageSave(const UserSettings &s) {
     if (err != ESP_OK) ESP_LOGW(TAG, "NVS save failed: %s", esp_err_to_name(err));
     return err == ESP_OK;
 }
+
+void storageLoadEcoKeys(EcoKeys &k) {
+    nvs_handle_t h = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
+    if (!nvsGetBytesExact(h, "ecokeys", &k, sizeof(k))) k = EcoKeys{};
+    nvs_close(h);
+    k.access[sizeof(k.access) - 1] = k.secret[sizeof(k.secret) - 1] = k.sn[sizeof(k.sn) - 1] = '\0';
+}
+
+bool storageSaveEcoKeys(const EcoKeys &k) { return nvsSaveBlob("ecokeys", &k, sizeof(k)); }
 
 bool storageLoadTouchCal(TouchCal &out) {
     nvs_handle_t h = 0;

@@ -62,6 +62,19 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_CHART_PRICE_SUB,  "7-day trend",                                             "Тренд за 7 днів") \
     X(S_CHART_PRICE_NONE, "No chart data for this ticker",                           "Немає графіка для цього тікера") \
     X(S_TICKER_LOADING,   "Loading...",                                              "Завантаження...") \
+    X(S_ECO_IN,           "IN",                                                      "ВХІД") \
+    X(S_ECO_OUT,          "OUT",                                                     "ВИХІД") \
+    X(S_ECO_W_FMT,        "%u W",                                                    "%u Вт") \
+    X(S_ECO_SOLAR_FMT,    "Solar  %u",                                               "Сонце  %u") \
+    X(S_ECO_HM_FMT,       "%d h %02d min",                                           "%d г %02d хв") \
+    X(S_ECO_M_FMT,        "%d min",                                                  "%d хв") \
+    X(S_ECO_CHARGING,     "Charging",                                                "Заряджається") \
+    X(S_ECO_DISCHARGING,  "Discharging",                                             "Розряджається") \
+    X(S_ECO_IDLE,         "No load",                                                 "Без навантаж.") \
+    X(S_ECO_OFFLINE,      "Offline",                                                 "Не в мережі") \
+    X(S_ECO_WAITING,      "Waiting for EcoFlow",                                     "Очікування EcoFlow") \
+    X(S_ECO_NOT_SET,      "EcoFlow not set up",                                      "EcoFlow не налаштовано") \
+    X(S_ECO_NOT_SET_HINT, "Add the keys in the PC app",                              "Додайте ключі в застосунку на ПК") \
     X(S_MASCOT_SLEEP,     "Sleeping...",                                             "Спить...") \
     X(S_MASCOT_VIBE,      "Vibing to music",                                         "Слухає музику") \
     X(S_MASCOT_WORK,      "Working hard!",                                           "Працює щосили!") \

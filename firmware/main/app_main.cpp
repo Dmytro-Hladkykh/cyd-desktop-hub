@@ -189,6 +189,13 @@ void applyRemoteUpdates() {
         for (const auto &it : td.items) any |= it.valid;
         if (any) storageSaveTickersCache(td);
     }
+    if (g_state.dirtyEco) {
+        stateLock();
+        g_state.dirtyEco = false;
+        EcoData e = g_state.eco;
+        stateUnlock();
+        uiSetEcoflow(e);
+    }
 }
 
 void applyUpdates() {
@@ -373,6 +380,8 @@ extern "C" void app_main(void) {
 
     s_mutex = xSemaphoreCreateMutex();
     storageLoad(g_state.settings);
+    storageLoadEcoKeys(g_state.ecoKeys);
+    g_state.eco.configured = g_state.ecoKeys.configured();
 
     s_rotation = g_state.settings.rotation & 3;
     displayInit(s_rotation, 0);
@@ -401,6 +410,7 @@ extern "C" void app_main(void) {
     uiSetMacroIcons(g_state.macroIcons, g_state.macroIconMask);
     uiSetMacroState(g_state.macroActiveMask);
     uiSetTickers(g_state.tickers);
+    uiSetEcoflow(g_state.eco);
     uiSetMascotState(false, 0, -1, false, "");
 
     bool wasCal = false;

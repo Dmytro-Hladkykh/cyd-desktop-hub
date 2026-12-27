@@ -93,6 +93,8 @@ inline uint32_t nonZero(uint32_t ms) { return ms ? ms : 1; }
 #define VAL_REFRESH_COOLDOWN_MS 10000UL
 #define TICKER_INTERVAL_MS      (5UL * 60UL * 1000UL)
 #define TICKER_RETRY_MS         (60UL * 1000UL)
+#define ECO_INTERVAL_MS         (60UL * 1000UL)
+#define ECO_PC_SILENT_MS        (150UL * 1000UL)
 #define PC_TIMEOUT_MS           5000UL
 #define PC_OFFLINE_HOME_MS      5000UL
 #define TEMP_HIST_INTERVAL_MS   3000UL
@@ -146,7 +148,9 @@ enum ScreenId : uint8_t {
     SCR_DECK     = 5,
     SCR_TICKER   = 6,
     SCR_MASCOT   = 7,
-    SCREEN_COUNT = 8,
+    SCREEN_COUNT = 8,  // screens the user can reorder: the size is part of the wire and NVS formats
+    SCR_ECO      = 8,  // optional, always the last tab
+    SCREEN_TOTAL = 9,
 };
 
 #define SCREEN_MASK_ALL     ((uint8_t)((1U << SCREEN_COUNT) - 1U))
@@ -189,9 +193,24 @@ struct UserSettings {
     uint32_t customColors[CUSTOM_COLOR_COUNT];
     uint8_t screenOrder[SCREEN_COUNT];
     uint8_t screenMask;
+    bool    ecoOn;
     char    tickers[TICKER_COUNT][12];
     MacroSlot macros[MACRO_COUNT];
     PairedPc paired[MAX_PAIRED];
+};
+
+struct EcoKeys {
+    char    access[64];
+    char    secret[64];
+    char    sn[32];
+    uint8_t host;
+    bool configured() const { return access[0] && secret[0] && sn[0]; }
+};
+
+struct EcoData {
+    cyd::proto::EcoflowUpdate d;
+    bool     configured = false;
+    uint32_t updatedMs = 0;
 };
 
 using WeatherData = cyd::proto::WeatherUpdate;
@@ -243,6 +262,8 @@ struct AppState {
     WeatherData  weather;
     ValorantData val;
     TickerData   tickers;
+    EcoKeys      ecoKeys;
+    EcoData      eco;
     PcData       pc;
     LiveData     live;
     MediaData    media;
@@ -250,6 +271,7 @@ struct AppState {
     volatile bool dirtyWeather;
     volatile bool dirtyValorant;
     volatile bool dirtyTickers;
+    volatile bool dirtyEco;
     volatile bool dirtyPc;
     volatile bool dirtyLive;
     volatile bool dirtyMedia;
@@ -260,6 +282,7 @@ struct AppState {
     volatile bool wsConnected;
     volatile uint32_t weatherPcMs;
     volatile uint32_t tickersPcMs;
+    volatile uint32_t ecoPcMs;
     cyd::proto::Slideshow slideshow;  // sent by the PC app after every connect
     bool     mediaArtValid;
     uint8_t  mediaArt[MEDIA_ART_BYTES];
@@ -289,6 +312,14 @@ struct AppState {
 extern AppState g_state;
 void stateLock();
 void stateUnlock();
+
+/// Takes a fresh reading or an error. Old numbers stay on the screen after an error. Callers must hold stateLock().
+inline void ecoApplyUpdate(const cyd::proto::EcoflowUpdate &u) {
+    EcoData &e = g_state.eco;
+    if (u.valid || !e.d.valid) e.d = u;
+    if (u.valid) e.updatedMs = nonZero(millisNow());
+    g_state.dirtyEco = true;
+}
 
 // Callers must hold stateLock().
 inline void pushPendingCmd(const char *cmd) {

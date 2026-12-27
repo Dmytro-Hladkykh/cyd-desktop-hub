@@ -1,5 +1,6 @@
 #include "net_feeds.h"
 #include "config.h"
+#include "ecoflow.h"
 #include "net_portal.h"
 #include <algorithm>
 #include <cJSON.h>
@@ -12,9 +13,11 @@
 #include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_sntp.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <sys/time.h>
 
 namespace {
 
@@ -33,6 +36,7 @@ UserSettings s_netSettings;
 // Static: too big for the net task's stack next to a TLS session.
 WeatherData s_weather;
 TickerData s_tickers;
+EcoKeys s_ecoKeys;
 
 double jNum(cJSON *o, const char *k, double def) {
     cJSON *it = o ? cJSON_GetObjectItemCaseSensitive(o, k) : nullptr;
@@ -44,7 +48,29 @@ const char *jStr(cJSON *o, const char *k) {
     return (cJSON_IsString(it) && it->valuestring) ? it->valuestring : "";
 }
 
-int httpsGetJson(const char *url, cJSON *&doc) {
+/// Adds the signature headers of the EcoFlow API to a request.
+bool ecoAuthorize(esp_http_client_handle_t client, const EcoKeys &k, const char *query) {
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    char nonce[8], ts[24], sign[65];
+    snprintf(nonce, sizeof(nonce), "%u", (unsigned)(100000 + esp_random() % 900000));
+    snprintf(ts, sizeof(ts), "%lld", (long long)tv.tv_sec * 1000LL + tv.tv_usec / 1000);
+    if (!ecoSign(k, query, nonce, ts, sign)) return false;
+    esp_http_client_set_header(client, "accessKey", k.access);
+    esp_http_client_set_header(client, "nonce", nonce);
+    esp_http_client_set_header(client, "timestamp", ts);
+    esp_http_client_set_header(client, "sign", sign);
+    return true;
+}
+
+struct EcoRequest {
+    const EcoKeys &keys;
+    const char *query;  // the part of the URL after "?", it is signed too
+    EcoScan &scan;
+};
+
+/// With `eco` the request is signed and the reply goes to its scanner instead of `doc`.
+int httpsGetJson(const char *url, cJSON *&doc, EcoRequest *eco = nullptr) {
     doc = nullptr;
     if (!netWifiConnected() || g_state.otaBusy) return -1;
 
@@ -76,6 +102,11 @@ int httpsGetJson(const char *url, cJSON *&doc) {
     esp_http_client_set_header(client, "Accept-Encoding", "identity");
     esp_http_client_set_header(client, "Accept", "application/json");
 
+    if (eco && !ecoAuthorize(client, eco->keys, eco->query)) {
+        esp_http_client_cleanup(client);
+        return -1;
+    }
+
     esp_err_t err = esp_http_client_open(client, 0);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "open failed (%s): %s", esp_err_to_name(err), url);
@@ -94,7 +125,12 @@ int httpsGetJson(const char *url, cJSON *&doc) {
     char *buf = nullptr;
     size_t len = 0;
     size_t cap = 0;
-    if (code == 200) {
+    if (code == 200 && eco) {
+        static char chunk[512];  // only the net task gets here
+        int r;
+        while ((r = esp_http_client_read(client, chunk, sizeof(chunk))) > 0) eco->scan.feed(chunk, (size_t)r);
+        if (r < 0) code = -1;
+    } else if (code == 200) {
         cap = 2048;
         buf = (char *)malloc(cap + 1);
         while (buf) {
@@ -323,14 +359,46 @@ bool fetchTickers(const UserSettings &s) {
     return anyOk;
 }
 
+/// One signed call. EcoFlow replies with HTTP 200 and its own status in "code". False = `err` is filled in.
+bool ecoGet(const EcoKeys &k, const char *path, const char *query, EcoScan &scan, char *err, size_t errCap) {
+    char url[160];
+    snprintf(url, sizeof(url), "%s/iot-open/sign/device/%s%s%s", ecoHost(k.host), path, query[0] ? "?" : "", query);
+    EcoRequest req{k, query, scan};
+    cJSON *none = nullptr;
+    int http = httpsGetJson(url, none, &req);
+    if (http != 200) snprintf(err, errCap, "EcoFlow error %d", http);
+    else if (strcmp(scan.code, "0") != 0) snprintf(err, errCap, "EcoFlow error %s", scan.code);
+    else return true;
+    return false;
+}
+
+void fetchEcoflow(const EcoKeys &k) {
+    cyd::proto::EcoflowUpdate u{};
+    // The quota call keeps returning the last known numbers of a switched off station, so ask if it is online.
+    EcoScan list(k.sn);
+    if (ecoGet(k, "list", "", list, u.error, sizeof(u.error))) {
+        u.online = list.online;
+        char query[48];
+        snprintf(query, sizeof(query), "sn=%s", k.sn);
+        EcoScan quota(k.sn);
+        if (ecoGet(k, "quota/all", query, quota, u.error, sizeof(u.error)) && !quota.result(u)) {
+            strlcpy(u.error, "Station not supported", sizeof(u.error));
+        }
+    }
+    stateLock();
+    if (strcmp(k.sn, g_state.ecoKeys.sn) == 0) ecoApplyUpdate(u);
+    stateUnlock();
+}
+
 void netTask(void *) {
     uint32_t lastWeather = 0, lastTickers = 0;
     bool weatherDone = false, tickersDone = false;
+    uint32_t lastEco = 0;
     uint32_t weatherRetry = WEATHER_INTERVAL_MS;
     uint32_t tickerRetry = TICKER_INTERVAL_MS;
 
     for (;;) {
-        if (!s_netReady || !netWifiConnected() || g_state.otaBusy || webWsConnected()) {
+        if (!s_netReady || !netWifiConnected() || g_state.otaBusy) {
             vTaskDelay(pdMS_TO_TICKS(WIFI_WAIT_MS));
             continue;
         }
@@ -340,6 +408,8 @@ void netTask(void *) {
         s = g_state.settings;
         uint32_t wxPcMs = g_state.weatherPcMs;
         uint32_t tkPcMs = g_state.tickersPcMs;
+        uint32_t ecoPcMs = g_state.ecoPcMs;
+        s_ecoKeys = g_state.ecoKeys;
         stateUnlock();
 
         uint32_t now = millisNow();
@@ -360,6 +430,15 @@ void netTask(void *) {
             lastTickers = millisNow();
             tickersDone = true;
             tickerRetry = ok ? TICKER_INTERVAL_MS : TICKER_RETRY_MS;
+        }
+
+        now = millisNow();
+        // A connected PC may run the app without the keys: take over when it stays silent.
+        bool ecoFromPc = webWsConnected() ? now - ecoPcMs < ECO_PC_SILENT_MS : ecoPcMs && now - ecoPcMs < ECO_INTERVAL_MS;
+        // The signature needs the real time, so wait for NTP.
+        if (!g_state.otaBusy && !ecoFromPc && s.ecoOn && s_ecoKeys.configured() && time(nullptr) > TIME_VALID_EPOCH && (!lastEco || now - lastEco >= ECO_INTERVAL_MS)) {
+            fetchEcoflow(s_ecoKeys);
+            lastEco = nonZero(millisNow());
         }
 
         vTaskDelay(pdMS_TO_TICKS(NET_LOOP_POLL_MS));

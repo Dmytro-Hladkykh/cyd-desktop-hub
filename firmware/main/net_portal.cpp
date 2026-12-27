@@ -654,6 +654,53 @@ void handleSlideshowFrame(const uint8_t *buf, size_t len) {
     stateUnlock();
 }
 
+void sendEcoflowInfo(httpd_req_t *req) {
+    stateLock();
+    cyd::proto::EcoflowInfo info{g_state.settings.ecoOn, g_state.ecoKeys.configured()};
+    stateUnlock();
+    uint8_t tx[8];
+    size_t n = cyd::proto::encode(info, tx, sizeof(tx));
+    if (n) wsSendBin(req, tx, n);
+}
+
+void handleEcoflowSettingsFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
+    cyd::proto::EcoflowSettings msg;
+    if (!cyd::proto::decode(buf, len, msg)) return;
+
+    EcoKeys k{};
+    if (msg.set_keys) {
+        strlcpy(k.access, msg.access, sizeof(k.access));
+        strlcpy(k.secret, msg.secret, sizeof(k.secret));
+        strlcpy(k.sn, msg.sn, sizeof(k.sn));
+        k.host = msg.host;
+        if (!storageSaveEcoKeys(k)) ESP_LOGW(TAG, "EcoFlow keys not saved");
+    }
+    stateLock();
+    if (msg.set_keys) {
+        if (strcmp(k.sn, g_state.ecoKeys.sn) != 0) g_state.eco = EcoData{};
+        g_state.ecoKeys = k;
+        g_state.eco.configured = k.configured();
+        g_state.dirtyEco = true;
+    }
+    g_state.settings.ecoOn = msg.on;
+    g_state.dirtySettings = true;
+    UserSettings copy = g_state.settings;
+    stateUnlock();
+    storageSave(copy);
+    sendEcoflowInfo(req);
+}
+
+void handleEcoflowUpdateFrame(const uint8_t *buf, size_t len) {
+    cyd::proto::EcoflowUpdate msg;
+    if (!cyd::proto::decode(buf, len, msg)) return;
+    msg.soc = std::min<uint8_t>(msg.soc, 100);
+    sanitizeText(msg.error, msg.error, sizeof(msg.error));
+    stateLock();
+    ecoApplyUpdate(msg);
+    if (msg.valid) g_state.ecoPcMs = nonZero(millisNow());
+    stateUnlock();
+}
+
 void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
     if (len < 1) return;
     uint8_t op = buf[0];
@@ -706,7 +753,9 @@ void handleBinaryFrame(httpd_req_t *req, const uint8_t *buf, size_t len) {
         case cyd::proto::OP_TICKERS_UPDATE:   handleTickersUpdateFrame(buf, len); break;
         case cyd::proto::OP_SETTINGS_PUSH:    handleSettingsPushFrame(req, buf, len); break;
         case cyd::proto::OP_SLIDESHOW:        handleSlideshowFrame(buf, len); break;
-        case cyd::proto::OP_GET_SETTINGS:     wsSendHello(req); break;
+        case cyd::proto::OP_ECOFLOW_SETTINGS: handleEcoflowSettingsFrame(req, buf, len); break;
+        case cyd::proto::OP_ECOFLOW_UPDATE:   handleEcoflowUpdateFrame(buf, len); break;
+        case cyd::proto::OP_GET_SETTINGS:     wsSendHello(req); sendEcoflowInfo(req); break;
         case cyd::proto::OP_TRIGGER_TOUCH_CAL:
             if (!g_state.otaBusy) g_state.startTouchCal = true;
             break;
@@ -747,6 +796,7 @@ esp_err_t handleWs(httpd_req_t *req) {
         g_state.dirtyPc = true;
         stateUnlock();
         wsSendHello(req);
+        sendEcoflowInfo(req);
         ESP_LOGI(TAG, "ws PC connected (slot %d, fd %d)", slot, fd);
         return ESP_OK;
     }

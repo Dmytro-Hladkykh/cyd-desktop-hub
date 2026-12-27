@@ -55,12 +55,13 @@ struct UiShared {
 
     uint8_t screenOrder[SCREEN_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
     uint8_t screenMask = SCREEN_MASK_DEFAULT;
+    bool ecoOn = false;
     uint8_t visCount = 0;
-    uint8_t visScreens[SCREEN_COUNT]{};
-    int8_t tileForScreen[SCREEN_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    uint8_t visScreens[SCREEN_TOTAL]{};
+    int8_t tileForScreen[SCREEN_TOTAL] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
 
-    lv_obj_t *tiles[SCREEN_COUNT]{};
-    bool tileBuilt[SCREEN_COUNT]{};
+    lv_obj_t *tiles[SCREEN_TOTAL]{};
+    bool tileBuilt[SCREEN_TOTAL]{};
     uint8_t refreshMask = 0;
 
     lv_obj_t *tabLiveDot = nullptr;
@@ -71,7 +72,7 @@ struct UiShared {
 
 extern UiShared g_ui;
 
-inline bool tileBuilt(uint8_t scr) { return scr < SCREEN_COUNT && g_ui.tileBuilt[scr]; }
+inline bool tileBuilt(uint8_t scr) { return scr < SCREEN_TOTAL && g_ui.tileBuilt[scr]; }
 
 /// Layout constant for the current orientation.
 template <typename T>
@@ -146,6 +147,11 @@ void uiMediaSetOverlayIp(const char *ipTxt);
 void uiTickerBuild(lv_obj_t *tile);
 void uiTickerReset();
 void uiTickerApplyCache();
+
+void uiEcoBuild(lv_obj_t *tile);
+void uiEcoReset();
+void uiEcoTick();
+void uiEcoApplyCache();
 
 void uiMascotBuild(lv_obj_t *tile);
 void uiMascotReset();

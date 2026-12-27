@@ -13,6 +13,9 @@ void storageDefaults(UserSettings &s);
 void storageLoad(UserSettings &s);
 bool storageSave(const UserSettings &s);
 
+void storageLoadEcoKeys(EcoKeys &k);
+bool storageSaveEcoKeys(const EcoKeys &k);
+
 bool storageLoadTouchCal(TouchCal &out);
 bool storageSaveTouchCal(const TouchCal &cal);
 

@@ -20,9 +20,9 @@ bool s_nightAwake = false;
 lv_obj_t *sb_wifi = nullptr, *sb_ip = nullptr, *sb_time = nullptr, *sb_pc = nullptr;
 char s_ipText[20] = "";
 
-lv_obj_t *tv = nullptr, *tabs[SCREEN_COUNT]{}, *tabImg[SCREEN_COUNT]{};
-lv_image_dsc_t s_tabIconDsc[SCREEN_COUNT]{};
-uint32_t s_tabAccent[SCREEN_COUNT]{};
+lv_obj_t *tv = nullptr, *tabs[SCREEN_TOTAL]{}, *tabImg[SCREEN_TOTAL]{};
+lv_image_dsc_t s_tabIconDsc[SCREEN_TOTAL]{};
+uint32_t s_tabAccent[SCREEN_TOTAL]{};
 
 lv_obj_t *s_pairBox = nullptr;
 lv_obj_t *s_otaBox = nullptr, *s_otaBar = nullptr, *s_otaPctLbl = nullptr;
@@ -98,12 +98,13 @@ void clearPtrsFor(uint8_t id) {
         case SCR_DECK:     uiDeckReset();    break;
         case SCR_TICKER:   uiTickerReset();  break;
         case SCR_MASCOT:   uiMascotReset();  break;
+        case SCR_ECO:      uiEcoReset();     break;
         default: break;
     }
 }
 
 void clearScreenPtrs() {
-    for (int i = 0; i < SCREEN_COUNT; ++i) {
+    for (int i = 0; i < SCREEN_TOTAL; ++i) {
         tabs[i] = tabImg[i] = nullptr;
         g_ui.tiles[i] = nullptr;
         g_ui.tileBuilt[i] = false;
@@ -121,6 +122,7 @@ void afterTileBuilt(uint8_t id) {
         case SCR_DECK:   uiDeckApplyAll();     break;
         case SCR_TICKER: uiTickerApplyCache(); break;
         case SCR_MASCOT: uiMascotApplySub();   break;
+        case SCR_ECO:    uiEcoApplyCache();    break;
         default: break;
     }
     g_ui.refreshMask |= (uint8_t)(1U << id);
@@ -140,6 +142,7 @@ void buildTile(int idx) {
         case SCR_DECK:     uiDeckBuild(t);    break;
         case SCR_TICKER:   uiTickerBuild(t);  break;
         case SCR_MASCOT:   uiMascotBuild(t);  break;
+        case SCR_ECO:      uiEcoBuild(t);     break;
         default: return;
     }
     g_ui.tileBuilt[id] = true;
@@ -275,9 +278,9 @@ void buildTabs(lv_obj_t *scr, int startTile = 0) {
         lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     }
 
-    const uint32_t accents[SCREEN_COUNT] = {
+    const uint32_t accents[SCREEN_TOTAL] = {
         th.blue, th.mauve, th.red, th.peach,
-        th.teal, th.yellow, th.green, th.lavender,
+        th.teal, th.yellow, th.green, th.lavender, th.sky,
     };
     for (int i = 0; i < g_ui.visCount; ++i) {
         uint8_t sid = g_ui.visScreens[i];
@@ -380,12 +383,13 @@ void buildSetup() {
     styleSetupPill(mkLabel(c, F16, th.green, AP_IP));
 }
 
-void rebuildScreenList(const uint8_t order[SCREEN_COUNT], uint8_t mask) {
+void rebuildScreenList(const uint8_t order[SCREEN_COUNT], uint8_t mask, bool ecoOn) {
     memcpy(g_ui.screenOrder, order, SCREEN_COUNT);
     g_ui.screenMask = mask & SCREEN_MASK_ALL;
     if (!g_ui.screenMask) g_ui.screenMask = (uint8_t)(1U << SCR_WEATHER);
+    g_ui.ecoOn = ecoOn;
     g_ui.visCount = 0;
-    for (int i = 0; i < SCREEN_COUNT; ++i) g_ui.tileForScreen[i] = -1;
+    for (int i = 0; i < SCREEN_TOTAL; ++i) g_ui.tileForScreen[i] = -1;
     for (int i = 0; i < SCREEN_COUNT; ++i) {
         uint8_t id = g_ui.screenOrder[i];
         if (id < SCREEN_COUNT && (g_ui.screenMask & (1U << id))) {
@@ -397,6 +401,10 @@ void rebuildScreenList(const uint8_t order[SCREEN_COUNT], uint8_t mask) {
         g_ui.tileForScreen[SCR_WEATHER] = 0;
         g_ui.visScreens[0] = SCR_WEATHER;
         g_ui.visCount = 1;
+    }
+    if (ecoOn) {
+        g_ui.tileForScreen[SCR_ECO] = (int8_t)g_ui.visCount;
+        g_ui.visScreens[g_ui.visCount++] = SCR_ECO;
     }
 }
 
@@ -684,7 +692,7 @@ void uiInit(const UserSettings &s, bool portrait) {
     i18nSet(s.lang);
     g_ui.curTheme = s.theme < THEME_COUNT ? s.theme : 0;
     memcpy(g_ui.curCustom, s.customColors, sizeof(g_ui.curCustom));
-    rebuildScreenList(s.screenOrder, s.screenMask);
+    rebuildScreenList(s.screenOrder, s.screenMask, s.ecoOn);
     setLayoutMode(portrait);
     initStyles();
     buildAll();
@@ -695,7 +703,7 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     uint8_t theme = s.theme < THEME_COUNT ? s.theme : 0;
     bool customDiff = (theme == THEME_CUSTOM) &&
                       memcmp(g_ui.curCustom, s.customColors, sizeof(g_ui.curCustom)) != 0;
-    bool screensDiff = (s.screenMask != g_ui.screenMask) ||
+    bool screensDiff = (s.screenMask != g_ui.screenMask) || (s.ecoOn != g_ui.ecoOn) ||
                        memcmp(g_ui.screenOrder, s.screenOrder, SCREEN_COUNT) != 0;
     if (s.lang == i18nLang() && theme == g_ui.curTheme && !customDiff && !screensDiff && portrait == g_ui.portrait) {
         return false;
@@ -707,7 +715,7 @@ bool uiSetAppearance(const UserSettings &s, bool portrait) {
     i18nSet(s.lang);
     g_ui.curTheme = theme;
     memcpy(g_ui.curCustom, s.customColors, sizeof(g_ui.curCustom));
-    rebuildScreenList(s.screenOrder, s.screenMask);
+    rebuildScreenList(s.screenOrder, s.screenMask, s.ecoOn);
     setLayoutMode(portrait);
 
     if (s_ipTimer) {
@@ -773,6 +781,7 @@ void uiTick() {
     }
 
     uiValTick();
+    uiEcoTick();
     uiMascotTick();
     uiMediaTick();
 }
@@ -799,7 +808,7 @@ void uiSetStatus(bool wifi, int rssi, const char *ip, bool pcOnline) {
 }
 
 void uiShowScreen(int screen) {
-    if (screen < 0 || screen >= SCREEN_COUNT) return;
+    if (screen < 0 || screen >= SCREEN_TOTAL) return;
     int tile = g_ui.tileForScreen[screen];
     if (tile >= 0) goTile(tile);
 }
@@ -822,7 +831,7 @@ void uiAutoScreen(int screen, bool enabled) {
         goTile(tile);
     } else {
         uint8_t cur = activeScreen();
-        if (s_returnScreen >= 0 && s_returnScreen < SCREEN_COUNT &&
+        if (s_returnScreen >= 0 && s_returnScreen < SCREEN_TOTAL &&
             (cur == SCR_VALORANT || cur == SCR_LIVE)) {
             int retTile = g_ui.tileForScreen[s_returnScreen];
             if (retTile >= 0) goTile(retTile);

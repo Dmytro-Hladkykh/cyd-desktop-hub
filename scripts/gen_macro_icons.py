@@ -94,7 +94,7 @@ def main():
     c.append("};")
     c.append("")
     c.append("// Tab bar icons, indexed by ScreenId.")
-    c.append("const uint8_t TAB_ICONS[SCREEN_COUNT][%d] = {" % (TAB_SIZE * TAB_SIZE))
+    c.append("const uint8_t TAB_ICONS[SCREEN_TOTAL][%d] = {" % (TAB_SIZE * TAB_SIZE))
     for n in man["tabs"]:
         rows = ["0x%02x" % b for b in render(n, TAB_SIZE).tobytes()]
         c.append("    {  // %s" % n)
@@ -104,7 +104,7 @@ def main():
     c.append("};")
     c.append("")
     c.append("static_assert(MACRO_ICON_COUNT == %d, \"MACRO_ICON_COUNT mismatch\");" % len(man["icons"]))
-    c.append("static_assert(SCREEN_COUNT == %d, \"SCREEN_COUNT mismatch\");" % len(man["tabs"]))
+    c.append("static_assert(SCREEN_TOTAL == %d, \"SCREEN_TOTAL mismatch\");" % len(man["tabs"]))
     c.append("")
     with open(os.path.join(ROOT, "firmware", "main", "macro_icons.cpp"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(c))

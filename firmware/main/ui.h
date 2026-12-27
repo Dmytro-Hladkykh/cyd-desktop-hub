@@ -18,6 +18,7 @@ void uiSetDeckConfig(const MacroSlot macros[MACRO_COUNT]);
 void uiSetMacroIcons(uint8_t *const icons[MACRO_COUNT], uint8_t mask);
 void uiSetMacroState(uint8_t activeMask);
 void uiSetTickers(const TickerData &td);
+void uiSetEcoflow(const EcoData &e);
 void uiSetMascotState(bool pcOnline, float cpu, float gpu, bool musicPlaying, const char *track);
 void uiSetOtaProgress(bool active, uint8_t pct);
 
