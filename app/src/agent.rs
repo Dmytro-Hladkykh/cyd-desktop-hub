@@ -46,6 +46,7 @@ const WS_POLL_SLICE: Duration = Duration::from_millis(40);
 const WEATHER_EVERY: Duration = Duration::from_secs(20 * 60);
 const TICKERS_EVERY: Duration = Duration::from_secs(5 * 60);
 const VAL_EVERY: Duration = Duration::from_secs(3 * 60);
+const ECOFLOW_EVERY: Duration = Duration::from_secs(30);
 const FEED_RETRY: Duration = Duration::from_secs(60);
 const MAX_OUTBOX: usize = 32;
 
@@ -54,6 +55,18 @@ impl BoardSettings {
         let mask = self.screens.iter().filter(|s| s.on && s.id < 8).fold(0u8, |m, s| m | 1 << s.id);
         if mask == 0 { 1 } else { mask }
     }
+}
+
+/// `supported` = the firmware has the screen; `on` and `configured` are the board's own state.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EcoflowSnapshot {
+    pub supported: bool,
+    pub on: bool,
+    pub configured: bool,
+    pub online: bool,
+    /// Last reading: charge, watts in, watts out.
+    pub reading: Option<(u8, u16, u16)>,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +80,7 @@ pub struct AgentSnapshot {
     pub live_enabled: bool,
     pub board_live_enabled: bool,
     pub discord: DiscordSnapshot,
+    pub ecoflow: EcoflowSnapshot,
     pub settings: Option<BoardSettings>,
     pub settings_rev: u64,
     pub settings_rejects: u64,
@@ -79,6 +93,7 @@ struct FeedTrigger {
     force_weather: bool,
     force_tickers: bool,
     force_val: bool,
+    force_eco: bool,
 }
 
 struct AgentInner {
@@ -91,6 +106,7 @@ struct AgentInner {
     settings_rev: u64,
     settings_rejects: u64,
     telemetry: PcTelemetry,
+    ecoflow: EcoflowSnapshot,
     game_running: bool,
     outbox: VecDeque<Vec<u8>>,
     on_change: Vec<Arc<dyn Fn() + Send + Sync>>,
@@ -132,6 +148,7 @@ impl Agent {
             settings_rev: 0,
             settings_rejects: 0,
             telemetry: PcTelemetry::default(),
+            ecoflow: EcoflowSnapshot::default(),
             game_running: false,
             outbox: VecDeque::new(),
             on_change: Vec::new(),
@@ -206,6 +223,7 @@ impl Agent {
             live_enabled: self.live.is_enabled(),
             board_live_enabled: self.live.is_board_enabled(),
             discord: self.discord.snapshot(),
+            ecoflow: g.ecoflow.clone(),
             settings: g.settings.clone(),
             settings_rev: g.settings_rev,
             settings_rejects: g.settings_rejects,
@@ -280,6 +298,122 @@ impl Agent {
         self.fire_change();
     }
 
+    /// Empty `access` or `secret` keep the saved key. The station itself is looked up by the feeds thread.
+    pub fn save_ecoflow(&self, access: String, secret: String, sn: String) {
+        self.cfg.update_and_save(|c| {
+            if !access.is_empty() {
+                c.eco_access = access;
+            }
+            if !secret.is_empty() {
+                c.eco_secret = secret;
+            }
+            c.eco_sn = sn;
+            c.eco_host = -1;
+        });
+        self.reset_ecoflow_reading();
+        self.trigger_ecoflow();
+        self.fire_change();
+    }
+
+    pub fn clear_ecoflow(&self) {
+        self.cfg.update_and_save(|c| {
+            c.eco_access.clear();
+            c.eco_secret.clear();
+            c.eco_sn.clear();
+            c.eco_host = -1;
+            c.eco_pending = true;
+        });
+        self.reset_ecoflow_reading();
+        self.push_ecoflow_keys();
+        self.fire_change();
+    }
+
+    pub fn set_ecoflow_screen(&self, on: bool) {
+        let msg = proto::EcoflowSettings { on, ..Default::default() };
+        self.push_outbox(proto::encode_frame(&proto::ToBoard::EcoflowSettings(msg)));
+        self.trigger_ecoflow();
+    }
+
+    fn reset_ecoflow_reading(&self) {
+        let e = &mut self.inner.lock().unwrap_or_else(|e| e.into_inner()).ecoflow;
+        e.reading = None;
+        e.error.clear();
+    }
+
+    /// Hands the keys (or their removal) to a connected board; otherwise they wait for its next hello.
+    fn push_ecoflow_keys(&self) {
+        let c = self.cfg.snapshot();
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.status != "connected" || !g.ecoflow.supported {
+                return;
+            }
+            let msg = proto::EcoflowSettings {
+                on: c.ecoflow_configured(),
+                set_keys: true,
+                host: c.eco_host.max(0) as u8,
+                access: c.eco_access,
+                secret: c.eco_secret,
+                sn: c.eco_sn,
+            };
+            g.enqueue(proto::encode_frame(&proto::ToBoard::EcoflowSettings(msg)));
+        }
+        self.cfg.update_and_save(|c| c.eco_pending = false);
+    }
+
+    fn trigger_ecoflow(&self) {
+        let (l, cv) = &*self.feed_sig;
+        l.lock().unwrap_or_else(|e| e.into_inner()).force_eco = true;
+        cv.notify_all();
+    }
+
+    /// Reads the station and passes it to the board. Looks the station up first when that was not done yet.
+    fn update_ecoflow(&self, feeds: &FeedClient) {
+        let mut c = self.cfg.snapshot();
+        let up = if c.eco_host < 0 || c.eco_sn.is_empty() {
+            match feeds.find_ecoflow(&c.eco_access, &c.eco_secret, &c.eco_sn) {
+                Ok((host, sn)) => {
+                    let mut stale = false;
+                    self.cfg.update_and_save(|cur| {
+                        // The keys may have been changed during the lookup.
+                        stale = cur.eco_access != c.eco_access || cur.eco_secret != c.eco_secret || cur.eco_sn != c.eco_sn;
+                        if !stale {
+                            cur.eco_host = host;
+                            cur.eco_sn = sn.clone();
+                            cur.eco_pending = true;
+                        }
+                    });
+                    if stale {
+                        return;
+                    }
+                    (c.eco_host, c.eco_sn) = (host, sn);
+                    self.push_ecoflow_keys();
+                    feeds.fetch_ecoflow(c.eco_host, &c.eco_access, &c.eco_secret, &c.eco_sn)
+                }
+                Err(error) => proto::EcoflowUpdate { error, ..Default::default() },
+            }
+        } else {
+            feeds.fetch_ecoflow(c.eco_host, &c.eco_access, &c.eco_secret, &c.eco_sn)
+        };
+        let now = self.cfg.snapshot();
+        if now.eco_access != c.eco_access || now.eco_secret != c.eco_secret || now.eco_sn != c.eco_sn {
+            return;
+        }
+        if !up.error.is_empty() {
+            log::warn!("ecoflow: {}", up.error);
+        }
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.ecoflow.error = up.error.clone();
+            if up.valid {
+                g.ecoflow.reading = Some((up.soc, up.in_w, up.out_w));
+                g.ecoflow.online = up.online;
+            }
+            g.enqueue(proto::encode_frame(&proto::ToBoard::EcoflowUpdate(up)));
+        }
+        self.fire_change();
+    }
+
     pub fn push_settings(&self, s: BoardSettings, preview: bool) -> bool {
         let payload = proto::encode_frame(&proto::ToBoard::SettingsPush(proto::SettingsPush {
             preview,
@@ -348,6 +482,7 @@ impl Agent {
 
     pub fn refresh_all_feeds(&self) {
         self.trigger_feeds(true, true, true);
+        self.trigger_ecoflow();
     }
 
     fn trigger_feeds(&self, weather: bool, tickers: bool, val: bool) {
@@ -368,6 +503,7 @@ impl Agent {
             g.force_weather = true;
             g.force_tickers = true;
             g.force_val = true;
+            g.force_eco = true;
         }
         cv.notify_all();
     }
@@ -385,6 +521,7 @@ impl Agent {
             g.board_ip = norm_ip;
             g.board_token = token;
             g.settings = None;
+            g.ecoflow = EcoflowSnapshot::default();
             g.outbox.clear();
             g.status = "searching".into();
         }
@@ -485,19 +622,21 @@ impl Agent {
         let mut next_wx: Option<Instant> = None;
         let mut next_tk: Option<Instant> = None;
         let mut next_val: Option<Instant> = None;
+        let mut next_eco: Option<Instant> = None;
 
         while !self.stop.load(Ordering::Relaxed) {
-            let (connected, conn_gen, fw, ft, fv) = {
+            let (connected, conn_gen, fw, ft, fv, fe) = {
                 let (l, cv) = &*self.feed_sig;
                 let mut g = l.lock().unwrap_or_else(|e| e.into_inner());
                 if !g.connected && !self.stop.load(Ordering::Relaxed) {
                     let _ = cv.wait_timeout(g, Duration::from_secs(2));
                     continue;
                 }
-                let res = (g.connected, g.conn_gen, g.force_weather, g.force_tickers, g.force_val);
+                let res = (g.connected, g.conn_gen, g.force_weather, g.force_tickers, g.force_val, g.force_eco);
                 g.force_weather = false;
                 g.force_tickers = false;
                 g.force_val = false;
+                g.force_eco = false;
                 res
             };
             if !connected || self.stop.load(Ordering::Relaxed) {
@@ -596,9 +735,22 @@ impl Agent {
                 next_val = Some(Instant::now() + if ok { VAL_EVERY } else { FEED_RETRY });
             }
 
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let eco = self.inner.lock().unwrap_or_else(|e| e.into_inner()).ecoflow.clone();
+            let c = self.cfg.snapshot();
+            // A lookup runs with the screen off too: the board turns it on when it gets the keys.
+            let eco_wanted = eco.supported && c.ecoflow_configured() && (eco.on || c.eco_host < 0 || c.eco_pending);
+            if eco_wanted && (fe || next_eco.is_none_or(|t| Instant::now() >= t)) {
+                self.update_ecoflow(&feeds);
+                next_eco = Some(Instant::now() + ECOFLOW_EVERY);
+            }
+
             let (l, cv) = &*self.feed_sig;
             let g = l.lock().unwrap_or_else(|e| e.into_inner());
-            if !g.force_weather && !g.force_tickers && !g.force_val && !self.stop.load(Ordering::Relaxed) {
+            if !g.force_weather && !g.force_tickers && !g.force_val && !g.force_eco && !self.stop.load(Ordering::Relaxed) {
                 let _ = cv.wait_timeout(g, Duration::from_secs(5));
             }
         }
@@ -618,6 +770,8 @@ impl Agent {
                     }
                     if !h.fw.is_empty() { g.board_fw = h.fw; }
                     g.settings = Some(h.settings);
+                    // Older firmware sends no EcoflowInfo after this.
+                    g.ecoflow.supported = false;
                     g.settings_rev += 1;
                     (g.board_ip.clone(), g.board_fw.clone())
                 };
@@ -641,6 +795,24 @@ impl Agent {
                     self.push_outbox(proto::encode_frame(&proto::ToBoard::GetSettings));
                     self.fire_change();
                 }
+            }
+            proto::ToPc::EcoflowInfo(i) => {
+                {
+                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.board_gen != gen {
+                        return;
+                    }
+                    g.ecoflow.supported = true;
+                    g.ecoflow.on = i.on;
+                    g.ecoflow.configured = i.configured;
+                }
+                let c = self.cfg.snapshot();
+                let ready = c.ecoflow_configured() && c.eco_host >= 0;
+                if ready && (c.eco_pending || !i.configured) || c.eco_pending && !c.ecoflow_configured() {
+                    self.push_ecoflow_keys();
+                }
+                self.trigger_ecoflow();
+                self.fire_change();
             }
             proto::ToPc::BoardCmd(c) => {
                 let cmd = c.cmd.as_str();

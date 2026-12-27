@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::save_json_atomic;
-use crate::protocol_gen::{ForecastDay, TickerItem, TickersUpdate, ValorantUpdate, WeatherUpdate};
+use crate::protocol_gen::{EcoflowUpdate, ForecastDay, TickerItem, TickersUpdate, ValorantUpdate, WeatherUpdate};
 use crate::utils::{parse_iso_ts, USER_AGENT};
 
 const OPEN_METEO_HOST: &str = "https://api.open-meteo.com";
@@ -19,6 +19,8 @@ const BINANCE_HOST: &str = "https://api.binance.com";
 const FX_HOST: &str = "https://open.er-api.com";
 const FX_FALLBACK_HOST: &str = "https://cdn.jsdelivr.net";
 const HENRIK_HOST: &str = "https://api.henrikdev.xyz";
+/// Index = the `host` byte the board gets, see ecoHost() in firmware/main/ecoflow.h.
+const ECOFLOW_HOSTS: [&str; 2] = ["https://api-e.ecoflow.com", "https://api.ecoflow.com"];
 const RR_HIST_LEN: usize = 20;
 const TICKER_HIST_LEN: usize = 24;
 const MAX_CACHED_TICKERS: usize = 32;
@@ -46,6 +48,7 @@ pub const CRYPTO_MAP: &[(&str, &str)] = &[
 
 pub struct FeedClient {
     http: ureq::Agent,
+    ecoflow_hosts: [String; 2],
 }
 
 impl FeedClient {
@@ -55,7 +58,7 @@ impl FeedClient {
             .timeout_read(Duration::from_secs(12))
             .user_agent(USER_AGENT)
             .build();
-        Self { http }
+        Self { http, ecoflow_hosts: ECOFLOW_HOSTS.map(String::from) }
     }
 
     fn get_json(&self, url: &str, auth: Option<&str>) -> Result<Value, (i32, String)> {
@@ -210,6 +213,61 @@ impl FeedClient {
         }
 
         TickersUpdate { items }
+    }
+
+    /// One signed EcoFlow call -> its "data". Failures come back with HTTP 200 and a non-zero "code".
+    fn ecoflow_get(&self, host: i64, access: &str, secret: &str, path: &str, query: &str) -> Result<Value, String> {
+        let base = &self.ecoflow_hosts[usize::from(host == 1)];
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nonce = (100_000 + now.subsec_nanos() % 900_000).to_string();
+        let ts = now.as_millis().to_string();
+        let sep = if query.is_empty() { "" } else { "?" };
+        let req = self
+            .http
+            .get(&format!("{base}/iot-open/sign/device/{path}{sep}{query}"))
+            .set("accessKey", access)
+            .set("nonce", &nonce)
+            .set("timestamp", &ts)
+            .set("sign", &ecoflow_sign(secret, query, access, &nonce, &ts));
+        let doc = match req.call() {
+            Ok(r) => r.into_json::<Value>().map_err(|_| "EcoFlow error: bad reply".to_string())?,
+            Err(ureq::Error::Status(code, _)) => return Err(format!("EcoFlow error {code}")),
+            Err(_) => return Err("EcoFlow error: no connection".into()),
+        };
+        let code = doc["code"].as_str().map(str::to_string).unwrap_or_else(|| doc["code"].to_string());
+        if code != "0" {
+            return Err(format!("EcoFlow error {code}: {}", doc["message"].as_str().unwrap_or("")));
+        }
+        Ok(doc["data"].clone())
+    }
+
+    /// Finds the station (any of them when `sn` is empty) in both API regions -> (host, serial number).
+    pub fn find_ecoflow(&self, access: &str, secret: &str, sn: &str) -> Result<(i64, String), String> {
+        let mut err = String::new();
+        for host in 0..self.ecoflow_hosts.len() as i64 {
+            match self.ecoflow_get(host, access, secret, "list", "") {
+                Ok(list) => match pick_station(&list, sn) {
+                    Some(found) => return Ok((host, found)),
+                    None => err = "Station not found".into(),
+                },
+                // The other region rejects foreign keys: keep the more useful answer.
+                Err(e) if err.is_empty() => err = e,
+                Err(_) => {}
+            }
+        }
+        Err(err)
+    }
+
+    pub fn fetch_ecoflow(&self, host: i64, access: &str, secret: &str, sn: &str) -> EcoflowUpdate {
+        let read = || -> Result<EcoflowUpdate, String> {
+            // Quotas of a switched off station are its last ones, only the list tells that it is offline.
+            let list = self.ecoflow_get(host, access, secret, "list", "")?;
+            let online = list.as_array().into_iter().flatten().any(|d| d["sn"] == sn && d["online"].as_i64() == Some(1));
+            let data = self.ecoflow_get(host, access, secret, "quota/all", &format!("sn={sn}"))?;
+            let up = parse_ecoflow(&data).ok_or("Station not supported")?;
+            Ok(EcoflowUpdate { online, ..up })
+        };
+        read().unwrap_or_else(|error| EcoflowUpdate { error, ..Default::default() })
     }
 
     pub fn fetch_valorant(&self, region: &str, name: &str, tag: &str, api_key: &str) -> ValorantUpdate {
@@ -382,6 +440,46 @@ impl FeedClient {
             error: err_str,
         }
     }
+}
+
+fn pick_station(list: &Value, sn: &str) -> Option<String> {
+    let all: Vec<&Value> = list.as_array()?.iter().filter(|d| d["sn"].as_str().is_some_and(|s| !s.is_empty())).collect();
+    let hit = if sn.is_empty() {
+        let delta2 = |d: &&&Value| ["productName", "deviceName"].iter().any(|k| d[*k].as_str().unwrap_or("").to_uppercase().contains("DELTA 2"));
+        all.iter().find(delta2).or(all.first())
+    } else {
+        all.iter().find(|d| d["sn"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(sn)))
+    };
+    hit.and_then(|d| d["sn"].as_str()).map(str::to_string)
+}
+
+/// Lowercase hex HMAC-SHA256 of "<query>&accessKey=..&nonce=..&timestamp=..", the way EcoFlow signs GET requests.
+fn ecoflow_sign(secret: &str, query: &str, access: &str, nonce: &str, ts: &str) -> String {
+    let sep = if query.is_empty() { "" } else { "&" };
+    let msg = format!("{query}{sep}accessKey={access}&nonce={nonce}&timestamp={ts}");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    ring::hmac::sign(&key, msg.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `data` of /quota/all of a DELTA 2 style station. Keep in step with EcoScan in firmware/main/ecoflow.h.
+fn parse_ecoflow(data: &Value) -> Option<EcoflowUpdate> {
+    let num = |k: &str| data[k].as_f64().unwrap_or(0.0);
+    let soc = data["pd.soc"].as_f64()?;
+    let dc = ["pd.carWatts", "pd.usb1Watts", "pd.usb2Watts", "pd.qcUsb1Watts", "pd.qcUsb2Watts", "pd.typec1Watts", "pd.typec2Watts"];
+    // Float to int casts saturate.
+    Some(EcoflowUpdate {
+        valid: true,
+        online: true,
+        soc: soc.clamp(0.0, 100.0) as u8,
+        in_w: num("pd.wattsInSum") as u16,
+        out_w: num("pd.wattsOutSum") as u16,
+        remain: num("pd.remainTime") as i16,
+        ac_w: num("inv.outputWatts") as u16,
+        dc_w: dc.iter().map(|k| num(k)).sum::<f64>() as u16,
+        pv_w: (num("pd.wattsInSum") - num("inv.inputWatts")) as u16, // all the input that is not from the wall
+        temp: num("bms_bmsStatus.temp") as i8,
+        error: String::new(),
+    })
 }
 
 fn crypto_gecko_id(sym: &str) -> Option<&'static str> {
@@ -670,6 +768,66 @@ mod tests {
         for bad in ["", "btc", "FOO", "USD/USD", "USD/", "USDT/UAH", "USD/UAH/EUR"] {
             assert!(!valid_ticker(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn test_ecoflow() {
+        // Computed with Python hmac/hashlib.
+        assert_eq!(ecoflow_sign("SECRET", "sn=R331TEST", "ACCESS", "123456", "1700000000000"), "a114740bb63bfb7023cca4e3ddeae434231aebb8f3fce6b804db442efe871177");
+        assert_eq!(ecoflow_sign("SECRET", "", "ACCESS", "123456", "1700000000000"), "adfe1dc1b47e5dbe9c2cf9fb859d7725f7f083fbaf7b3b61969c1aa19983a07e");
+
+        let data = serde_json::json!({
+            "pd.soc": 76, "pd.wattsInSum": 500, "pd.wattsOutSum": 145, "pd.remainTime": -372, "inv.inputWatts": 300,
+            "inv.outputWatts": 100, "pd.carWatts": 20, "pd.usb1Watts": 5, "pd.typec1Watts": 20, "bms_bmsStatus.temp": 27, "pd.model": 81,
+        });
+        let u = parse_ecoflow(&data).unwrap();
+        assert_eq!((u.soc, u.in_w, u.out_w, u.remain), (76, 500, 145, -372));
+        assert_eq!((u.ac_w, u.dc_w, u.pv_w, u.temp), (100, 45, 200, 27));
+        assert!(parse_ecoflow(&serde_json::json!({"20_1.batSoc": 5})).is_none());
+
+        let list = serde_json::json!([{"sn": "GL1", "productName": "GLACIER"}, {"sn": "R331A", "productName": "DELTA 2", "online": 1}]);
+        assert_eq!(pick_station(&list, "").as_deref(), Some("R331A"));
+        assert_eq!(pick_station(&list, "gl1").as_deref(), Some("GL1"));
+        assert_eq!(pick_station(&list, "nope"), None);
+    }
+
+    /// Fake EcoFlow server that checks the signature like the real one and knows one switched off station.
+    fn fake_ecoflow() -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in srv.incoming().flatten() {
+                let lines: Vec<String> = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let head = |k: &str| lines.iter().find_map(|l| l.split_once(": ").filter(|h| h.0.eq_ignore_ascii_case(k))).map_or("", |h| h.1).to_string();
+                let path = lines[0].split(' ').nth(1).unwrap();
+                let query = path.split_once('?').map_or("", |p| p.1);
+                let signed = head("sign") == ecoflow_sign("SECRET", query, &head("accessKey"), &head("nonce"), &head("timestamp"));
+                let body = if !signed {
+                    r#"{"code":"8521","message":"signature is wrong"}"#
+                } else if path.ends_with("/device/list") {
+                    r#"{"code":"0","message":"Success","data":[{"sn":"R331A","deviceName":"DELTA 2-1","online":0}]}"#
+                } else {
+                    r#"{"code":"0","message":"Success","data":{"pd.soc":64,"pd.wattsInSum":0,"pd.wattsOutSum":120}}"#
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn test_ecoflow_requests() {
+        let mut fc = FeedClient::new();
+        // The first region does not answer, the second one has the station.
+        fc.ecoflow_hosts = ["http://127.0.0.1:1".into(), fake_ecoflow()];
+        assert_eq!(fc.find_ecoflow("ACCESS", "SECRET", ""), Ok((1, "R331A".to_string())));
+        let u = fc.fetch_ecoflow(1, "ACCESS", "SECRET", "R331A");
+        assert_eq!((u.valid, u.online, u.soc, u.out_w, u.error.as_str()), (true, false, 64, 120, ""));
+
+        fc.ecoflow_hosts.swap(0, 1);
+        assert_eq!(fc.find_ecoflow("ACCESS", "WRONG", ""), Err("EcoFlow error 8521: signature is wrong".into()));
+        assert!(!fc.fetch_ecoflow(0, "ACCESS", "WRONG", "R331A").valid);
     }
 
     #[test]

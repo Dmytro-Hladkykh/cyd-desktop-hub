@@ -67,6 +67,14 @@ pub struct ConfigData {
     pub riot_name: String,
     pub riot_tag: String,
     pub henrik_key: String,
+    /// EcoFlow developer keys. The board gets a copy to read the station while the PC is off.
+    pub eco_access: String,
+    pub eco_secret: String,
+    pub eco_sn: String,
+    /// API region where the station was found, -1 = not looked up yet.
+    pub eco_host: i64,
+    /// The board does not have the latest keys yet.
+    pub eco_pending: bool,
     pub board_variant: String,
 }
 
@@ -89,6 +97,11 @@ impl Default for ConfigData {
             riot_name: String::new(),
             riot_tag: String::new(),
             henrik_key: String::new(),
+            eco_access: String::new(),
+            eco_secret: String::new(),
+            eco_sn: String::new(),
+            eco_host: -1,
+            eco_pending: false,
             board_variant: String::new(),
         }
     }
@@ -105,6 +118,10 @@ impl ConfigData {
 
     pub fn valorant_configured(&self) -> bool {
         !self.riot_name.trim().is_empty() && !self.riot_tag.trim().is_empty() && !self.henrik_key.trim().is_empty()
+    }
+
+    pub fn ecoflow_configured(&self) -> bool {
+        !self.eco_access.is_empty() && !self.eco_secret.is_empty()
     }
 
     /// Tolerant load: a value of the wrong type (e.g. `discord_expires: null`) keeps its default, the rest still loads.
@@ -126,6 +143,9 @@ impl ConfigData {
         }
         if !SLIDE_SECS.contains(&cfg.slide_secs) {
             cfg.slide_secs = Self::default().slide_secs; // also when the key is missing (older config)
+        }
+        if !(0..=1).contains(&cfg.eco_host) || !saved["eco_host"].is_number() {
+            cfg.eco_host = -1;
         }
         if !matches!(cfg.board_variant.as_str(), "" | "cyd2usb" | "cyd") {
             cfg.board_variant.clear();
@@ -302,6 +322,8 @@ mod tests {
         let bad = ConfigData::from_json_str(r#"{"token":"t","slide_secs":-5,"board_variant":"other"}"#);
         assert_eq!((bad.token.as_str(), bad.slide_secs, bad.board_variant.as_str()), ("t", 15, ""));
         assert_eq!(ConfigData::from_json_str(r#"{"board_variant":"cyd"}"#).board_variant, "cyd");
+        assert_eq!(ConfigData::from_json_str(r#"{"token":"t"}"#).eco_host, -1);
+        assert_eq!(ConfigData::from_json_str(r#"{"eco_host":1}"#).eco_host, 1);
     }
 
     #[test]

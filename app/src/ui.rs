@@ -49,6 +49,7 @@ const RAM_COL: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
 const ICON: f32 = 24.0;
 const LOGO: f32 = 32.0;
 const HENRIK_DASHBOARD: &str = "https://api.henrikdev.xyz/dashboard/";
+const ECOFLOW_PORTAL: &str = "https://developer-eu.ecoflow.com/";
 const DISCORD_PORTAL: &str = "https://discord.com/developers/applications";
 /// Space between groups.
 const GAP: f32 = 16.0;
@@ -63,6 +64,7 @@ const SCREEN_NAMES: &[(&str, &str)] = &[
     ("Macro Deck", "Макроси"),
     ("Tickers", "Курси"),
     ("Bongo Cat", "Bongo Cat"),
+    ("EcoFlow", "EcoFlow"),
 ];
 
 const THEME_NAMES: &[(&str, &str)] = &[
@@ -174,6 +176,7 @@ enum Tab {
     Tickers,
     Valorant,
     Discord,
+    Ecoflow,
     Updates,
 }
 
@@ -181,6 +184,7 @@ enum Tab {
 enum Guide {
     Henrik,
     Discord,
+    Ecoflow,
 }
 
 enum PairOpMsg {
@@ -330,6 +334,11 @@ struct ControlCenterApp {
     dc_id: String,
     dc_secret: String,
     show_dc_secret: bool,
+    eco_access: String,
+    eco_secret: String,
+    eco_sn: String,
+    show_eco_keys: bool,
+    eco_tried: bool,
 
     // Pairing state (separate channels so scan & connect never lock each other out)
     scanning: bool,
@@ -375,6 +384,11 @@ impl ControlCenterApp {
             dc_id: initial.discord_id.clone(),
             dc_secret: initial.discord_secret.clone(),
             show_dc_secret: false,
+            eco_access: String::new(),
+            eco_secret: String::new(),
+            eco_sn: initial.eco_sn.clone(),
+            show_eco_keys: false,
+            eco_tried: false,
             pair_ip: initial.agent.ip.clone(),
             last_rejects: initial.agent.settings_rejects,
             snap: initial,
@@ -548,6 +562,10 @@ impl ControlCenterApp {
                 Ok(DaemonEvent::State(s)) => {
                     if s.lang != self.snap.lang {
                         set_lang(&s.lang);
+                    }
+                    // The app fills the number in by itself when it finds the station.
+                    if self.eco_sn == self.snap.eco_sn {
+                        self.eco_sn = s.eco_sn.clone();
                     }
                     self.snap = *s;
                     if self.snap.agent.settings_rejects != self.last_rejects {
@@ -852,9 +870,17 @@ impl ControlCenterApp {
             "need_auth" | "authorizing" => Some(AMBER),
             _ => None,
         };
+        let eco = &snap.agent.ecoflow;
+        let eco_badge = match (snap.has_eco_keys, eco.error.is_empty(), &eco.reading) {
+            (false, ..) => None,
+            (_, false, _) => Some(RED),
+            (_, _, Some(_)) => Some(if eco.online { GREEN } else { AMBER }),
+            _ => None,
+        };
         for (tab, icon, label, badge) in [
             (Tab::Valorant, self.screen_icons.get(2).map(|t| t.id()), "Valorant", val_badge),
             (Tab::Discord, self.macro_icons.get(10).map(|t| t.0.id()), "Discord", dc_badge),
+            (Tab::Ecoflow, self.screen_icons.get(8).map(|t| t.id()), "EcoFlow", eco_badge),
         ] {
             if nav_item(ui, icon, label, self.tab == tab, badge).clicked() {
                 self.tab = tab;
@@ -1451,6 +1477,7 @@ impl ControlCenterApp {
         let (title, url, steps) = match guide {
             Guide::Henrik => ("key_how", HENRIK_DASHBOARD, [("key_1", "key_1_hint"), ("key_2", "key_2_hint"), ("key_3", "key_3_hint"), ("key_4", "key_4_hint")]),
             Guide::Discord => ("dcg_how", DISCORD_PORTAL, [("dcg_1", "dcg_1_hint"), ("dcg_2", "dcg_2_hint"), ("dcg_3", "dcg_3_hint"), ("dcg_4", "dcg_4_hint")]),
+            Guide::Ecoflow => ("ecg_how", ECOFLOW_PORTAL, [("ecg_1", "ecg_1_hint"), ("ecg_2", "ecg_2_hint"), ("ecg_3", "ecg_3_hint"), ("ecg_4", "ecg_4_hint")]),
         };
         let frame = Frame::window(&ctx.style()).fill(BG).inner_margin(Margin::same(16));
         let modal = egui::Modal::new("guide".into()).frame(frame).show(ctx, |ui| {
@@ -1521,6 +1548,85 @@ impl ControlCenterApp {
                 });
             });
         });
+    }
+
+    fn render_ecoflow(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
+        page_title(ui, "EcoFlow", tr("sub_eco"));
+        let eco = &snap.agent.ecoflow;
+        let connected = snap.agent.status == "connected";
+        let (txt, col) = if !snap.has_eco_keys {
+            (tr("eco_off").to_string(), SUB)
+        } else if !connected {
+            (tr("eco_no_display").to_string(), SUB)
+        } else if !eco.supported {
+            (tr("eco_old_fw").to_string(), AMBER)
+        } else if !eco.error.is_empty() {
+            (tr_fmt("dc_error", &[("{err}", &eco.error)]), RED)
+        } else if let Some((soc, w_in, w_out)) = eco.reading {
+            let vals = [("{soc}", soc.to_string()), ("{in}", w_in.to_string()), ("{out}", w_out.to_string())];
+            let vals = [(vals[0].0, vals[0].1.as_str()), (vals[1].0, vals[1].1.as_str()), (vals[2].0, vals[2].1.as_str())];
+            (tr_fmt(if eco.online { "eco_ok" } else { "eco_offline" }, &vals), if eco.online { GREEN } else { AMBER })
+        } else {
+            (tr("eco_wait").to_string(), SUB)
+        };
+        card(ui, None, |ui| {
+            lead_row(ui, RowLead::Dot(col), tr("eco_state"), TEXT, Some((&txt, col)), |ui| {
+                if snap.has_eco_keys && confirm_btn(ui, "eco_clear", tr("val_key_clear")) {
+                    let _ = self.ipc.send(UiCmd::ClearEcoflow);
+                    self.eco_access.clear();
+                    self.eco_secret.clear();
+                    self.eco_sn.clear();
+                }
+            });
+            let tried = self.eco_tried;
+            let no_access = self.eco_access.trim().is_empty() && !snap.has_eco_keys;
+            let no_secret = self.eco_secret.trim().is_empty() && !snap.has_eco_keys;
+            let hint = if snap.has_eco_keys { tr("val_key_kept") } else { "" };
+            let show = self.show_eco_keys;
+            row(ui, "Access Key", (tried && no_access).then(|| (tr("val_no_key"), RED)), |ui| {
+                add_field(ui, field(&mut self.eco_access, 232.0).password(!show).hint_text(RichText::new(hint).color(MUTED)), tried && no_access);
+            });
+            row(ui, "Secret Key", (tried && no_secret).then(|| (tr("val_no_key"), RED)), |ui| {
+                add_field(ui, field(&mut self.eco_secret, 232.0).password(!show).hint_text(RichText::new(hint).color(MUTED)), tried && no_secret);
+            });
+            row(ui, tr("eco_sn"), Some((tr("eco_sn_hint"), SUB)), |ui| {
+                add_field(ui, field(&mut self.eco_sn, 232.0).hint_text(RichText::new(tr("eco_sn_auto")).color(MUTED)), false);
+            });
+            row(ui, "", None, |ui| {
+                group(ui, |ui| {
+                    if ui.add(egui::Link::new(RichText::new(tr("ecg_how")).color(ACCENT))).clicked() {
+                        self.guide = Some(Guide::Ecoflow);
+                    }
+                    ui.add_space(8.0);
+                    if btn(ui, tr(if show { "btn_hide_key" } else { "btn_show" })).clicked() {
+                        self.show_eco_keys = !show;
+                    }
+                    if primary_btn(ui, tr("dc_connect")).clicked() {
+                        self.eco_tried = no_access || no_secret;
+                        if !self.eco_tried {
+                            let _ = self.ipc.send(UiCmd::SaveEcoflow {
+                                access: self.eco_access.trim().to_string(),
+                                secret: self.eco_secret.trim().to_string(),
+                                sn: self.eco_sn.trim().to_uppercase(),
+                            });
+                            self.eco_access.clear();
+                            self.eco_secret.clear();
+                            self.toast(tr("eco_saved"));
+                        }
+                    }
+                });
+            });
+        });
+        if connected && eco.supported {
+            card(ui, None, |ui| {
+                row(ui, tr("eco_screen"), Some((tr("eco_screen_hint"), SUB)), |ui| {
+                    let mut on = eco.on;
+                    if toggle(ui, &mut on).changed() {
+                        let _ = self.ipc.send(UiCmd::SetEcoflowScreen(on));
+                    }
+                });
+            });
+        }
     }
 
     fn render_updates(&mut self, ui: &mut egui::Ui, snap: &UiSnapshot) {
@@ -1827,6 +1933,7 @@ impl eframe::App for ControlCenterApp {
                     (_, Tab::Tickers) => self.render_tickers(ui, &snap),
                     (_, Tab::Valorant) => self.render_valorant(ui, &snap),
                     (_, Tab::Discord) => self.render_discord(ui, &snap),
+                    (_, Tab::Ecoflow) => self.render_ecoflow(ui, &snap),
                     (_, Tab::Updates) => self.render_updates(ui, &snap),
                 });
             });
