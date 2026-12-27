@@ -254,6 +254,39 @@ pub fn valid_action(action: &str) -> bool {
         || ["media:", "url:https://", "url:http://"].iter().any(|p| action.strip_prefix(p).is_some_and(|rest| !rest.is_empty()))
 }
 
+fn is_discord_exe(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+    matches!(name.as_str(), "discord.exe" | "discordptb.exe" | "discordcanary.exe" | "vesktop.exe")
+}
+
+#[cfg(windows)]
+fn discord_is_foreground() -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        ok && is_discord_exe(&String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+#[cfg(not(windows))]
+fn discord_is_foreground() -> bool {
+    false
+}
+
 pub fn execute_action(action: &str, discord: &DiscordLink) -> bool {
     let act = action.trim();
     if act.is_empty() {
@@ -273,7 +306,12 @@ pub fn execute_action(action: &str, discord: &DiscordLink) -> bool {
                 log::info!("macro discord:{sub} via RPC");
                 return true;
             }
-            // Fallback to Discord default keybinds when RPC isn't configured
+            // Without RPC only Discord's own window understands these keys: in a browser
+            // Ctrl+Shift+D bookmarks all tabs, so never type them into another program.
+            if !discord_is_foreground() {
+                log::warn!("macro discord:{sub} skipped: Discord is not connected in the app and its window is not active");
+                return false;
+            }
             let fallback = if sub == "mute" { "ctrl+shift+m" } else { "ctrl+shift+d" };
             let vks = parse_hotkey(fallback);
             let ok = send_hotkey(&vks);
@@ -312,6 +350,20 @@ mod tests {
         for bad in ["ctrl+m", "hotkey:", "hotkey:ctrl+nokey", "url:ftp://x", "media:", "sys:format"] {
             assert!(!valid_action(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn test_discord_keys_only_go_to_discord() {
+        assert!(is_discord_exe(r"C:\Users\me\AppData\Local\Discord\app-1.0.9\Discord.exe"));
+        assert!(is_discord_exe("DiscordCanary.exe"));
+        for other in [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Discord\notes.exe", ""] {
+            assert!(!is_discord_exe(other), "{other}");
+        }
+        // No Discord on a test machine: the macro must not press anything.
+        let cfg = crate::config::SharedConfig::load_from(std::env::temp_dir().join("cyd_no_such_config.json"));
+        let link = DiscordLink::new(cfg, std::sync::Arc::new(|| {}));
+        assert!(!execute_action("discord:deafen", &link));
+        assert!(LAST_HOTKEY.lock().unwrap().is_none());
     }
 
     #[test]

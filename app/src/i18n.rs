@@ -223,7 +223,7 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("m_logs", "Open log folder", "Відкрити теку логів"),
     ("m_quit", "Quit", "Вийти"),
     ("sec_telemetry", "Live from this PC", "Показники ПК"),
-    ("dc_off", "Not configured (optional)", "Не налаштовано (опціонально)"),
+    ("dc_off", "Not connected: the buttons work only while the Discord window is active", "Не підключено: кнопки діють, лише коли вікно Discord активне"),
     ("dc_no_discord", "Discord is not running", "Discord не запущено"),
     ("dc_need_auth", "Press Connect, then allow access in Discord", "Натисніть «Підключити» і дозвольте доступ у Discord"),
     ("dc_authorizing", "Waiting for you to allow access in Discord...", "Чекаю, поки ви дозволите доступ у Discord..."),
