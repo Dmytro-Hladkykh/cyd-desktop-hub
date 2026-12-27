@@ -57,12 +57,11 @@ impl BoardSettings {
     }
 }
 
-/// `supported` = the firmware has the screen; `on` and `configured` are the board's own state.
+/// `supported` = the firmware has the screen; `on` is the board's own state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EcoflowSnapshot {
     pub supported: bool,
     pub on: bool,
-    pub configured: bool,
     pub online: bool,
     /// Last reading: charge, watts in, watts out.
     pub reading: Option<(u8, u16, u16)>,
@@ -804,7 +803,6 @@ impl Agent {
                     }
                     g.ecoflow.supported = true;
                     g.ecoflow.on = i.on;
-                    g.ecoflow.configured = i.configured;
                 }
                 let c = self.cfg.snapshot();
                 let ready = c.ecoflow_configured() && c.eco_host >= 0;
@@ -1088,5 +1086,40 @@ impl Agent {
             self.live.set_game_running(false);
             self.set_status("unpaired");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ecoflow_keys_reach_the_board_once() {
+        let path = std::env::temp_dir().join(format!("cyd_eco_test_{}.json", uuid::Uuid::new_v4().as_simple()));
+        let cfg = SharedConfig::load_from(path.clone());
+        cfg.update_and_save(|c| {
+            (c.eco_access, c.eco_secret, c.eco_sn) = ("a".into(), "s".into(), "R331A".into());
+            c.eco_host = 1;
+        });
+        let agent = Agent::new(cfg);
+        agent.inner.lock().unwrap().status = "connected".into();
+        let info = |configured: bool| {
+            agent.handle_ws_binary(&[proto::OP_ECOFLOW_INFO, 1, u8::from(configured)], 1, &mut false);
+            agent.inner.lock().unwrap().outbox.drain(..).collect::<Vec<_>>()
+        };
+        let keys = |on, host, access: &str, secret: &str, sn: &str| {
+            let msg = proto::EcoflowSettings { on, set_keys: true, host, access: access.into(), secret: secret.into(), sn: sn.into() };
+            vec![proto::encode_frame(&proto::ToBoard::EcoflowSettings(msg))]
+        };
+        assert_eq!(info(false), keys(true, 1, "a", "s", "R331A"), "a board without keys gets them");
+        assert!(info(true).is_empty(), "and only once");
+
+        // Removed while the board was away: it hears about it when it is back.
+        agent.inner.lock().unwrap().status = "offline".into();
+        agent.clear_ecoflow();
+        agent.inner.lock().unwrap().status = "connected".into();
+        assert_eq!(info(true), keys(false, 0, "", "", ""));
+        assert!(info(false).is_empty());
+        let _ = std::fs::remove_file(path);
     }
 }

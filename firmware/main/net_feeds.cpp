@@ -129,7 +129,8 @@ int httpsGetJson(const char *url, cJSON *&doc, EcoRequest *eco = nullptr) {
         static char chunk[512];  // only the net task gets here
         int r;
         while ((r = esp_http_client_read(client, chunk, sizeof(chunk))) > 0) eco->scan.feed(chunk, (size_t)r);
-        if (r < 0) code = -1;
+        // A cut reply would show the missing values as zeros.
+        if (r < 0 || !esp_http_client_is_complete_data_received(client)) code = -1;
     } else if (code == 200) {
         cap = 2048;
         buf = (char *)malloc(cap + 1);
@@ -367,6 +368,7 @@ bool ecoGet(const EcoKeys &k, const char *path, const char *query, EcoScan &scan
     cJSON *none = nullptr;
     int http = httpsGetJson(url, none, &req);
     if (http != 200) snprintf(err, errCap, "EcoFlow error %d", http);
+    else if (strcmp(scan.code, "8521") == 0) strlcpy(err, "EcoFlow keys rejected", errCap);
     else if (strcmp(scan.code, "0") != 0) snprintf(err, errCap, "EcoFlow error %s", scan.code);
     else return true;
     return false;
@@ -376,7 +378,9 @@ void fetchEcoflow(const EcoKeys &k) {
     cyd::proto::EcoflowUpdate u{};
     // The quota call keeps returning the last known numbers of a switched off station, so ask if it is online.
     EcoScan list(k.sn);
-    if (ecoGet(k, "list", "", list, u.error, sizeof(u.error))) {
+    if (ecoGet(k, "list", "", list, u.error, sizeof(u.error)) && !list.found) {
+        strlcpy(u.error, "Station not found", sizeof(u.error));
+    } else if (!u.error[0]) {
         u.online = list.online;
         char query[48];
         snprintf(query, sizeof(query), "sn=%s", k.sn);

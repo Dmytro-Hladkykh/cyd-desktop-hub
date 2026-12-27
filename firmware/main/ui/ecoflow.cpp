@@ -50,7 +50,9 @@ void apply() {
 
     const uint32_t ageMs = millisNow() - s_eco.updatedMs;
     const bool stale = !d.online || ageMs >= STALE_MS;
-    const bool charging = d.in_w > d.out_w;
+    // Running from the wall counts as charging: the battery is not being used.
+    const bool charging = d.in_w && d.in_w >= d.out_w;
+    const bool full = charging && d.soc >= 100;
     uint32_t level = d.soc <= 15 ? th.red : d.soc <= 35 ? th.yellow : th.green;
     if (stale) level = th.overlay0;
 
@@ -65,7 +67,7 @@ void apply() {
         lv_label_set_text(S.state, T(S_ECO_OFFLINE));
         lv_obj_set_style_text_color(S.state, COL(th.red), 0);
     } else {
-        lv_label_set_text(S.state, T(charging ? S_ECO_CHARGING : d.out_w ? S_ECO_DISCHARGING : S_ECO_IDLE));
+        lv_label_set_text(S.state, T(full ? S_ECO_FULL : charging ? S_ECO_CHARGING : d.out_w ? S_ECO_DISCHARGING : S_ECO_IDLE));
         lv_obj_set_style_text_color(S.state, COL(charging ? th.green : th.subtext0), 0);
     }
 
@@ -73,7 +75,7 @@ void apply() {
     int mins = std::abs((int)d.remain);
     buf[0] = '\0';
     if (stale && ageMs >= 60000UL) snprintf(buf, sizeof(buf), T(S_MIN_AGO_FMT), (unsigned long)(ageMs / 60000UL));
-    else if (!stale && (d.in_w || d.out_w) && mins > 0 && mins < REMAIN_MAX_MIN) {
+    else if (!stale && !full && (d.in_w || d.out_w) && mins > 0 && mins < REMAIN_MAX_MIN) {
         if (mins >= 60) snprintf(buf, sizeof(buf), T(S_ECO_HM_FMT), mins / 60, mins % 60);
         else snprintf(buf, sizeof(buf), T(S_ECO_M_FMT), mins);
     }

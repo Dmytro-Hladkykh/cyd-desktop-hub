@@ -69,6 +69,7 @@ enum Lang : uint8_t { LANG_EN = 0, LANG_UK = 1 };
     X(S_ECO_HM_FMT,       "%d h %02d min",                                           "%d г %02d хв") \
     X(S_ECO_M_FMT,        "%d min",                                                  "%d хв") \
     X(S_ECO_CHARGING,     "Charging",                                                "Заряджається") \
+    X(S_ECO_FULL,         "Full",                                                    "Заряджено") \
     X(S_ECO_DISCHARGING,  "Discharging",                                             "Розряджається") \
     X(S_ECO_IDLE,         "No load",                                                 "Без навантаж.") \
     X(S_ECO_OFFLINE,      "Offline",                                                 "Не в мережі") \

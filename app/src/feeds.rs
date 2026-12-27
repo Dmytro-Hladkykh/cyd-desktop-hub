@@ -235,6 +235,9 @@ impl FeedClient {
             Err(_) => return Err("EcoFlow error: no connection".into()),
         };
         let code = doc["code"].as_str().map(str::to_string).unwrap_or_else(|| doc["code"].to_string());
+        if code == "8521" {
+            return Err("EcoFlow keys rejected".into());
+        }
         if code != "0" {
             return Err(format!("EcoFlow error {code}: {}", doc["message"].as_str().unwrap_or("")));
         }
@@ -262,7 +265,7 @@ impl FeedClient {
         let read = || -> Result<EcoflowUpdate, String> {
             // Quotas of a switched off station are its last ones, only the list tells that it is offline.
             let list = self.ecoflow_get(host, access, secret, "list", "")?;
-            let online = list.as_array().into_iter().flatten().any(|d| d["sn"] == sn && d["online"].as_i64() == Some(1));
+            let online = list.as_array().into_iter().flatten().find(|d| d["sn"] == sn).ok_or("Station not found")?["online"].as_i64() == Some(1);
             let data = self.ecoflow_get(host, access, secret, "quota/all", &format!("sn={sn}"))?;
             let up = parse_ecoflow(&data).ok_or("Station not supported")?;
             Ok(EcoflowUpdate { online, ..up })
@@ -826,7 +829,7 @@ mod tests {
         assert_eq!((u.valid, u.online, u.soc, u.out_w, u.error.as_str()), (true, false, 64, 120, ""));
 
         fc.ecoflow_hosts.swap(0, 1);
-        assert_eq!(fc.find_ecoflow("ACCESS", "WRONG", ""), Err("EcoFlow error 8521: signature is wrong".into()));
+        assert_eq!(fc.find_ecoflow("ACCESS", "WRONG", ""), Err("EcoFlow keys rejected".into()));
         assert!(!fc.fetch_ecoflow(0, "ACCESS", "WRONG", "R331A").valid);
     }
 

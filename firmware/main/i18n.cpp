@@ -45,6 +45,8 @@ const char *i18nError(const char *en) {
         {"Weather parse error", "Помилка розбору погоди"},
         {"Matches parse error", "Помилка розбору матчів"},
         {"Matches error", "Помилка матчів"},
+        {"Station not found", "Станцію не знайдено"},
+        {"EcoFlow keys rejected", "EcoFlow відхилив ключі"},
         {"Station not supported", "Станція не підтримується"},
         {"EcoFlow error", "Помилка EcoFlow"},
         {"Weather error", "Помилка погоди"},

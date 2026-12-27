@@ -871,7 +871,7 @@ impl ControlCenterApp {
             _ => None,
         };
         let eco = &snap.agent.ecoflow;
-        let eco_badge = match (snap.has_eco_keys, eco.error.is_empty(), &eco.reading) {
+        let eco_badge = match (snap.has_eco_keys && snap.agent.status == "connected", eco.error.is_empty(), &eco.reading) {
             (false, ..) => None,
             (_, false, _) => Some(RED),
             (_, _, Some(_)) => Some(if eco.online { GREEN } else { AMBER }),
@@ -1561,17 +1561,24 @@ impl ControlCenterApp {
         } else if !eco.supported {
             (tr("eco_old_fw").to_string(), AMBER)
         } else if !eco.error.is_empty() {
-            (tr_fmt("dc_error", &[("{err}", &eco.error)]), RED)
+            let text = match eco.error.as_str() {
+                "EcoFlow keys rejected" => tr("eco_err_keys").to_string(),
+                "Station not found" => tr("eco_err_sn").to_string(),
+                "Station not supported" => tr("eco_err_model").to_string(),
+                "EcoFlow error: no connection" => tr("eco_err_net").to_string(),
+                other => tr_fmt("dc_error", &[("{err}", other)]),
+            };
+            (text, RED)
         } else if let Some((soc, w_in, w_out)) = eco.reading {
-            let vals = [("{soc}", soc.to_string()), ("{in}", w_in.to_string()), ("{out}", w_out.to_string())];
-            let vals = [(vals[0].0, vals[0].1.as_str()), (vals[1].0, vals[1].1.as_str()), (vals[2].0, vals[2].1.as_str())];
-            (tr_fmt(if eco.online { "eco_ok" } else { "eco_offline" }, &vals), if eco.online { GREEN } else { AMBER })
+            let (soc, w_in, w_out) = (soc.to_string(), w_in.to_string(), w_out.to_string());
+            let key = if eco.online { "eco_ok" } else { "eco_offline" };
+            (tr_fmt(key, &[("{soc}", &soc), ("{in}", &w_in), ("{out}", &w_out)]), if eco.online { GREEN } else { AMBER })
         } else {
             (tr("eco_wait").to_string(), SUB)
         };
         card(ui, None, |ui| {
             lead_row(ui, RowLead::Dot(col), tr("eco_state"), TEXT, Some((&txt, col)), |ui| {
-                if snap.has_eco_keys && confirm_btn(ui, "eco_clear", tr("val_key_clear")) {
+                if snap.has_eco_keys && confirm_btn(ui, "eco_clear", tr("dc_disconnect")) {
                     let _ = self.ipc.send(UiCmd::ClearEcoflow);
                     self.eco_access.clear();
                     self.eco_secret.clear();
