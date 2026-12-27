@@ -27,7 +27,7 @@ lv_obj_t *wattCard(lv_obj_t *tile, int x, int y, int w, int h, uint32_t col, con
 
 lv_obj_t *centered(lv_obj_t *card, const lv_font_t *font, uint32_t col, int y) {
     lv_obj_t *l = mkLabel(card, font, col, "");
-    lv_obj_set_width(l, pl(96, 134));
+    lv_obj_set_width(l, pl(96, 122));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     lv_obj_align(l, pl(LV_ALIGN_RIGHT_MID, LV_ALIGN_TOP_MID), 0, y);
@@ -102,7 +102,7 @@ void uiEcoReset() { S = Widgets{}; }
 
 void uiEcoBuild(lv_obj_t *tile) {
     const ThemePalette &th = g_ui.th;
-    lv_obj_t *c = mkCard(tile, pl(5, 7), pl(5, 7), pl(230, 150), pl(126, 170));
+    lv_obj_t *c = mkCard(tile, pl(5, 7), pl(5, 7), pl(230, 138), pl(126, 170));
     S.arc = lv_arc_create(c);
     lv_obj_remove_flag(S.arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_style(S.arc, nullptr, LV_PART_KNOB);
@@ -119,10 +119,10 @@ void uiEcoBuild(lv_obj_t *tile) {
     S.state = centered(c, pl(F12, F14), th.subtext0, pl(-14, 108));
     S.time = centered(c, F16, th.text, pl(10, 132));
 
-    S.in = wattCard(tile, pl(5, 163), pl(136, 7), pl(112, 150), pl(58, 50), th.green, LV_SYMBOL_DOWN, T(S_ECO_IN));
-    S.out = wattCard(tile, pl(123, 163), pl(136, 62), pl(112, 150), pl(58, 50), th.peach, LV_SYMBOL_UP, T(S_ECO_OUT));
+    S.in = wattCard(tile, pl(5, 150), pl(136, 7), pl(112, 163), pl(58, 50), th.green, LV_SYMBOL_DOWN, T(S_ECO_IN));
+    S.out = wattCard(tile, pl(123, 150), pl(136, 62), pl(112, 163), pl(58, 50), th.peach, LV_SYMBOL_UP, T(S_ECO_OUT));
 
-    lv_obj_t *g = mkCard(tile, pl(5, 163), pl(199, 117), pl(230, 150), pl(60, 60));
+    lv_obj_t *g = mkCard(tile, pl(5, 150), pl(199, 117), pl(230, 163), pl(60, 60));
     S.ac = mkLabel(g, F12, th.text, "");
     S.dc = mkLabel(g, F12, th.text, "");
     S.pv = mkLabel(g, F12, th.text, "");
